@@ -223,8 +223,8 @@ def test_missing_aggregate_on_a_non_column_expression_goes_to_genie():
 def test_deterministic_patch_never_wraps_unquoted_names_with_spaces():
     evaluation = {
         "scorecards": [
-            {"failure_codes": ["AGGREGATION_MISMATCH"], "target": {"name": "Margin", "expr": "profit margin"}},
-            {"failure_codes": ["AGGREGATION_MISMATCH"], "target": {"name": "Cost", "expr": "`unit cost`"}},
+            {"failure_codes": ["AGGREGATION_MISMATCH"], "repair_route": "DETERMINISTIC_METRIC_PATCH", "target": {"name": "Margin", "expr": "profit margin"}},
+            {"failure_codes": ["AGGREGATION_MISMATCH"], "repair_route": "DETERMINISTIC_METRIC_PATCH", "target": {"name": "Cost", "expr": "`unit cost`"}},
         ]
     }
 
@@ -504,3 +504,65 @@ def test_any_sql_aggregate_satisfies_a_per_row_formula():
 
     assert evaluation["scorecards"][0]["status"] == "PASS_SEMANTIC_ONLY"
     assert evaluation["needs_genie"] is False
+
+
+def _number_check(measure_name, status, *, trusted=True, suggested=None, candidate="SUM(price)"):
+    check = {"grouped_by": None, "status": "MISMATCH" if status == "FAILED_VALUE" else "EXACT",
+             "values": [{"group": "total", "candidate": 10, "reference": 12}],
+             "differences": [{"group": "total", "candidate": 10, "reference": 12}] if status == "FAILED_VALUE" else []}
+    outcome = {"measure": measure_name, "status": status, "checks": [check], "trusted_reference": trusted,
+               "candidate_expression": candidate, "reference_sql": "AVG(`price`)"}
+    if suggested:
+        outcome["suggested_expression"] = suggested
+    return {"outcomes": [outcome], "summary": {}}
+
+
+def _evaluate_with(number_check, source_measure, expression):
+    return evaluate_candidate(
+        source_metric_irs=[{"measures": [source_measure]}],
+        metric_view={"source": ORDERS, "measures": [{"name": source_measure["display_name"], "expr": expression}]},
+        target_profile=PROFILE,
+        query_results={source_measure["display_name"].casefold(): {"status": "PASS"}},
+        parity=number_check,
+    )
+
+
+def test_matching_numbers_override_a_heuristic_aggregation_flag():
+    evaluation = _evaluate_with(_number_check("Price", "PASS_EXACT"), field_measure("Price", "AVG"), "SUM(price)")
+
+    scorecard = evaluation["scorecards"][0]
+    assert scorecard["status"] == "PASS_EXACT" and scorecard["evidence_level"] == "EXACT"
+    assert scorecard["failure_codes"] == [] and evaluation["needs_genie"] is False
+
+
+def test_a_rewrite_verified_by_numbers_is_applied_by_the_code():
+    evaluation = _evaluate_with(
+        _number_check("Price", "FAILED_VALUE", suggested="AVG(price)"), field_measure("Price", "SUM"), "SUM(price)"
+    )
+
+    scorecard = evaluation["scorecards"][0]
+    assert scorecard["failure_codes"] == ["VALUE_MISMATCH"]
+    assert scorecard["repair_route"] == "DETERMINISTIC_METRIC_PATCH"
+    patch = build_deterministic_patch(evaluation, {"measures": []})
+    assert [item["after"] for item in patch["operations"]] == ["AVG(price)"]
+
+
+def test_trusted_mismatch_goes_to_genie_and_untrusted_to_a_person():
+    trusted = _evaluate_with(_number_check("Price", "FAILED_VALUE", trusted=True), field_measure("Price", "SUM"), "SUM(price)")
+    untrusted = _evaluate_with(_number_check("Price", "FAILED_VALUE", trusted=False), field_measure("Price", "SUM"), "SUM(price)")
+
+    assert trusted["scorecards"][0]["repair_route"] == "GENIE_PATCH" and trusted["needs_genie"] is True
+    assert "Metric View 10 vs extract 12 in total" in trusted["genie_decision"]["genie_items"][0]["why"]
+    assert untrusted["scorecards"][0]["repair_route"] == "HUMAN_DECISION" and untrusted["needs_genie"] is False
+    assert "complex formula" in untrusted["genie_decision"]["waiting_for_people"][0]["why"]
+    assert untrusted["readiness"] != "READY"
+
+
+def test_rewrite_alternatives_cover_single_aggregates_only():
+    from datasource_semantic_migration.number_check import rewrite_alternatives
+
+    assert rewrite_alternatives("SUM(source.price)") == [
+        "AVG(source.price)", "MIN(source.price)", "MAX(source.price)", "COUNT(source.price)", "COUNT(DISTINCT source.price)",
+    ]
+    assert "SUM(CASE WHEN a THEN b END)" in rewrite_alternatives("AVG(CASE WHEN a THEN b END)")
+    assert rewrite_alternatives("SUM(a) / SUM(b)") == [] and rewrite_alternatives("try_divide(SUM(a), 2)") == []

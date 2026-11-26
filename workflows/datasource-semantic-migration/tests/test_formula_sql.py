@@ -86,7 +86,7 @@ def test_measure_references_total_row_level_calculations_once(translator):
     # Aggregated only through the calculations it references: not wrapped in SUM again.
     assert translator.measure_reference(_measure("[Calculation_3]", "ROW_LEVEL"))[0].startswith("(SUM(")
     field = {"expression": {"kind": "field_aggregate", "field_id": "[Amount]"}, "aggregation": "AVG"}
-    assert translator.measure_reference(field) == ("AVG(`Amount`)", "AVG")
+    assert translator.measure_reference(field) == ("AVG(`Amount`)", "AVG", True)
     with pytest.raises(Untranslatable, match="LOD"):
         translator.measure_reference(_measure("x", "LOD_FIXED"))
 
@@ -111,3 +111,15 @@ def test_formulas_name_fields_by_id_even_when_a_calculation_has_the_same_caption
     assert translator.translate("[Calculation_7]") == "(CAST(DATEDIFF(DAY, `Order Date`, `Ship Date`) AS INT))"
     # The shift is applied once.
     assert translator.translate("[Calculation_9]") == "(`Order Date` + 365 + 365 + 365 + 365)"
+
+
+
+def test_references_with_nested_calculations_parameters_or_dates_are_not_trusted(translator):
+    simple = translator.measure_reference(_measure("SUM(IF [Metric Type]='Actual' THEN [Amount] END)", "AGGREGATE"))
+    nested = translator.measure_reference(_measure("[Calculation_3]", "ROW_LEVEL"))
+    parameter = translator.measure_reference(_measure("SUM(IF [Parameters].[Parameter 1] = 'x' THEN [Amount] END)", "AGGREGATE"))
+
+    assert simple[2] is True
+    assert nested[2] is False and parameter[2] is False
+    shifted = translator.measure_reference(_measure("SUM(IF YEAR([Ship Date]) = 2024 THEN [Amount] END)", "AGGREGATE"))
+    assert shifted[2] is False

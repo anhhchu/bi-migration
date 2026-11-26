@@ -245,17 +245,21 @@ def evaluate_candidate(
     policy: dict[str, Any] | None = None,
     excluded_measures: Iterable[str] = (),
     allowed_tables: Iterable[str] | None = None,
+    parity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score each source measure against the candidate.
 
     excluded_measures names measures the import left out on purpose, with a reason; they need a
     person's decision, so repair does not try to translate them. allowed_tables, when given, are
-    the approved mapping's tables; reading any other table blocks the candidate.
+    the approved mapping's tables; reading any other table blocks the candidate. parity is a number check
+    result for this candidate (number_check.run_number_check): matching numbers are the strongest
+    evidence, and a mismatch is routed by how far its reference can be trusted.
     """
     policy = {**DEFAULT_POLICY, **(policy or {})}
     # Match query results by normalized name, however the caller keyed them.
     query_results = {normalized_name(str(name)): result for name, result in (query_results or {}).items()}
     excluded = {normalized_name(name) for name in excluded_measures}
+    parity_by_measure = {normalized_name(item.get("measure")): item for item in (parity or {}).get("outcomes", [])}
     source_measures, conflicting_measures = _source_measure_index(source_metric_irs)
     target_measures = _target_measure_index(metric_view)
     scorecards = []
@@ -304,6 +308,11 @@ def evaluate_candidate(
                 repair_route = "EVALUATOR_CHECK"
             else:
                 status = "PASS_SEMANTIC_ONLY"
+        number_check = parity_by_measure.get(normalized_name((target or {}).get("name"))) if target else None
+        if number_check and failure_codes != ["MEASURE_QUERY_FAILED"]:
+            status, failure_codes, repair_route, differences = _apply_number_check(
+                number_check, status, failure_codes, repair_route, differences, str(target.get("expr", ""))
+            )
         scorecards.append(
             {
                 "metric_id": source.get("measure_id"),
@@ -311,7 +320,7 @@ def evaluate_candidate(
                 "target_name": (target or {}).get("name"),
                 "criticality": "standard",
                 "status": status,
-                "evidence_level": "SEMANTIC_ONLY",
+                "evidence_level": {"PASS_EXACT": "EXACT", "PASS_WITH_TOLERANCE": "EXACT"}.get(status, "SEMANTIC_ONLY"),
                 "translation": {"status": "PRESENT" if target else "MISSING", "differences": differences},
                 "relationship_safety": {"status": "PASS"},
                 "queryability": query_status,
@@ -321,6 +330,7 @@ def evaluate_candidate(
                 "dependencies": source.get("dependencies", []),
                 "source": source,
                 "target": target,
+                "number_check": _number_check_summary(number_check) if number_check else None,
             }
         )
 
@@ -439,8 +449,70 @@ def import_exclusions(import_result_path: str | Path) -> list[str]:
     return [name for entry in document.get("items_not_translated") or [] for name in entry_names(entry)]
 
 
+def _number_check_summary(outcome: dict[str, Any]) -> dict[str, Any]:
+    """What a scorecard keeps of a number check: the result, both expressions, and a few values."""
+    return {
+        "status": outcome.get("status"),
+        "reason": outcome.get("reason"),
+        "trusted_reference": outcome.get("trusted_reference", False),
+        "candidate_expression": outcome.get("candidate_expression"),
+        "reference_sql": outcome.get("reference_sql"),
+        "suggested_expression": outcome.get("suggested_expression"),
+        "checks": [
+            {
+                "grouped_by": check.get("grouped_by"),
+                "status": check.get("status"),
+                "differences": (check.get("differences") or [])[:3],
+                "values": (check.get("values") or [])[:5],
+            }
+            for check in outcome.get("checks", [])
+        ],
+    }
+
+
+def _apply_number_check(
+    outcome: dict[str, Any],
+    status: str,
+    failure_codes: list[str],
+    repair_route: str,
+    differences: list[dict[str, Any]],
+    expression: str,
+) -> tuple[str, list[str], str, list[dict[str, Any]]]:
+    """Numbers outrank the structural checks: a match passes, a mismatch fails, routed by trust.
+
+    Guards: a mismatch is rewritten automatically only with a rewrite the numbers verified; it goes to
+    Genie only when its reference is trusted (simple formula); otherwise a person decides which side is
+    right, because the reference translation can be the wrong side.
+    """
+    if outcome.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}:
+        return outcome["status"], [], "NONE", differences
+    if outcome.get("status") != "FAILED_VALUE":
+        return status, failure_codes, repair_route, differences
+    codes = ["VALUE_MISMATCH", *[code for code in failure_codes if code != "VALUE_MISMATCH"]]
+    if outcome.get("suggested_expression"):
+        differences = [*differences, {"field": "value", "source": "numbers", "target": expression,
+                                      "suggested": outcome["suggested_expression"]}]
+        return "FAILED_VALUE", codes, "DETERMINISTIC_METRIC_PATCH", differences
+    if outcome.get("trusted_reference"):
+        return "FAILED_VALUE", codes, "GENIE_PATCH", differences
+    return "FAILED_VALUE", codes, "HUMAN_DECISION", differences
+
+
+def _first_difference(scorecard: dict[str, Any]) -> str:
+    for check in (scorecard.get("number_check") or {}).get("checks", []):
+        for difference in check.get("differences", []):
+            where = "in total" if not check.get("grouped_by") else f"for {check['grouped_by']} = {difference.get('group')}"
+            return f"Metric View {difference.get('candidate')} vs extract {difference.get('reference')} {where}"
+    return "numbers differ from the extract"
+
+
 def _why_genie(scorecard: dict[str, Any]) -> str:
     codes = set(scorecard.get("failure_codes", []))
+    if "VALUE_MISMATCH" in codes:
+        return (
+            f"Its numbers differ from the Tableau extract ({_first_difference(scorecard)}), no simple rewrite "
+            "reproduces them, and its reference comes from a simple formula, so Genie gets both numbers as evidence."
+        )
     if "MISSING_TARGET_MEASURE" in codes:
         return "The Metric View has no measure for it; writing a new definition needs Genie."
     if "MEASURE_QUERY_FAILED" in codes:
@@ -482,12 +554,18 @@ def genie_decision(
         deterministic.append(item(scorecard, f"Rewritten by the code: `{target}` → `{rewrite.get('suggested') or 'SUM(...)'}`."))
     candidates = [item(scorecard, _why_genie(scorecard)) for scorecard in blocking if scorecard.get("repair_route") == "GENIE_PATCH"]
     mapping_blockers = [scorecard for scorecard in blocking if scorecard.get("status") == "BLOCKED_UNRESOLVED_MAPPING"]
-    waiting = [
-        item(scorecard, "Left out by the import with a reason; a person decides." if scorecard.get("status") == "EXCLUDED_BY_IMPORT"
-             else "Needs a person's decision, not a repair.")
-        for scorecard in scorecards
-        if scorecard.get("repair_route") == "HUMAN_DECISION"
-    ]
+    def waiting_reason(scorecard: dict[str, Any]) -> str:
+        if scorecard.get("status") == "EXCLUDED_BY_IMPORT":
+            return "Left out by the import with a reason; a person decides."
+        if "VALUE_MISMATCH" in scorecard.get("failure_codes", []):
+            return (
+                f"Its numbers differ from the Tableau extract ({_first_difference(scorecard)}), but the reference comes "
+                "from a complex formula (nested calculations, parameters, or dates), which the translation may get "
+                "wrong. A person compares both SQL expressions in the report and decides which side is right."
+            )
+        return "Needs a person's decision, not a repair."
+
+    waiting = [item(scorecard, waiting_reason(scorecard)) for scorecard in scorecards if scorecard.get("repair_route") == "HUMAN_DECISION"]
     blocked_by = [str(entry.get("name") or "relationship") for entry in relationship_blockers] + [
         f"{scorecard.get('source_name')} (unmapped datasource)" for scorecard in mapping_blockers
     ]
@@ -596,14 +674,17 @@ def evaluate_progress(before: dict[str, Any], after: dict[str, Any]) -> dict[str
 def build_deterministic_patch(evaluation: dict[str, Any], metric_view: dict[str, Any]) -> dict[str, Any]:
     operations = []
     for scorecard in evaluation.get("scorecards", []):
-        if "AGGREGATION_MISMATCH" not in scorecard.get("failure_codes", []):
+        codes = set(scorecard.get("failure_codes", []))
+        if scorecard.get("repair_route") != "DETERMINISTIC_METRIC_PATCH" or not codes & {"AGGREGATION_MISMATCH", "VALUE_MISMATCH"}:
             continue
         target = scorecard.get("target") or {}
         expression = str(target.get("expr", "")).strip()
+        # A rewrite the numbers verified wins over one inferred from aggregate names.
         suggestions = [
             item.get("suggested")
+            for field in ("value", "aggregation")
             for item in scorecard.get("translation", {}).get("differences", [])
-            if item.get("field") == "aggregation" and item.get("suggested")
+            if item.get("field") == field and item.get("suggested")
         ]
         # Older evaluations carry no suggestion; a bare column still gets the SUM default.
         after = suggestions[0] if suggestions else (f"SUM({expression})" if _is_bare_column(expression) else None)
@@ -614,7 +695,7 @@ def build_deterministic_patch(evaluation: dict[str, Any], metric_view: dict[str,
                     "measure": target.get("name"),
                     "before": expression,
                     "after": after,
-                    "failure_codes": ["AGGREGATION_MISMATCH"],
+                    "failure_codes": sorted(codes & {"AGGREGATION_MISMATCH", "VALUE_MISMATCH"}),
                 }
             )
     return {

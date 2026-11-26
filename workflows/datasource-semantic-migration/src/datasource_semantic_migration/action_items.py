@@ -133,6 +133,8 @@ def _scorecard_item(
             "Correct the expression in groups/<group>/metric-view.yaml, then run the Datasource semantic repair Job.",
             blocking=True, **extra,
         )
+    if "VALUE_MISMATCH" in codes:
+        return "number_checks", _value_mismatch_item(name, scorecard.get("number_check") or {}, source, repair_status)
     if "DUPLICATE_MEASURE_NAME" in codes:
         return "business_definition", _item(
             name, f"Two {source} datasources in this group define a measure with this name differently; a Metric View can hold only one.",
@@ -215,8 +217,36 @@ def _difference_text(check: dict[str, Any]) -> str:
     return f"Metric View {first.get('candidate')} vs extract {first.get('reference')} {where}" + (f" (and {more} more)" if more > 0 else "")
 
 
+def _value_mismatch_item(name: str, number_check: dict[str, Any], source: str, repair_status: str | None) -> dict[str, Any]:
+    """A measure whose numbers differ from the extract: the numbers, both SQL expressions, who acts."""
+    check = next((item for item in number_check.get("checks", []) if item.get("status") == "MISMATCH"), {})
+    numbers = _difference_text(check) if check else "numbers differ"
+    trusted = number_check.get("trusted_reference")
+    detail = (
+        f"Numbers differ from the {source} extract: {numbers}. Metric View: {number_check.get('candidate_expression') or '—'}. "
+        f"Reference from the {source} formula: {number_check.get('reference_sql') or '—'}."
+    )
+    if trusted:
+        what_to_do = (
+            "The reference comes from a simple formula, so the Metric View is most likely wrong: correct its expression in "
+            "metric-view.yaml, then run the Datasource semantic repair Job."
+            + (f" Automatic repair stopped with {repair_status}." if repair_status and repair_status != "READY" else "")
+        )
+    else:
+        what_to_do = (
+            f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
+            "side may be wrong. Compare the two expressions: if the Metric View is wrong, correct it in metric-view.yaml "
+            "and run repair; if the reference is wrong, report it so the translation can be fixed."
+        )
+    return _item(name, detail, what_to_do, blocking=True)
+
+
 def _add_parity_items(
-    buckets: dict[str, list[dict[str, Any]]], automatic: list[dict[str, str]], parity: dict[str, Any] | None, source: str
+    buckets: dict[str, list[dict[str, Any]]],
+    automatic: list[dict[str, str]],
+    parity: dict[str, Any] | None,
+    source: str,
+    already_reported: set[str] = frozenset(),
 ) -> None:
     """Number-check results: mismatches need a fix, unverified measures need evidence, matches are done."""
     if not parity:
@@ -231,18 +261,9 @@ def _add_parity_items(
         return
     outcomes = parity.get("outcomes") or []
     for outcome in outcomes:
-        if outcome["status"] == "FAILED_VALUE":
-            check = next(item for item in outcome["checks"] if item["status"] == "MISMATCH")
-            # Reported under Number checks (the Parity stage), not Calculation, so Design does not block twice.
-            buckets["number_checks"].append(
-                _item(
-                    outcome["measure"],
-                    f"Numbers differ from the {source} extract: {_difference_text(check)}.",
-                    "Correct the expression in groups/<group>/metric-view.yaml, run the Datasource semantic repair Job, "
-                    "then the number check again.",
-                    blocking=True,
-                )
-            )
+        # Reported under Number checks (the Parity stage), not Calculation, so Design does not block twice.
+        if outcome["status"] == "FAILED_VALUE" and outcome["measure"].casefold() not in already_reported:
+            buckets["number_checks"].append(_value_mismatch_item(outcome["measure"], outcome, source, None))
     unverified = [item for item in outcomes if item["status"] == "NOT_COMPARABLE"]
     for outcome in unverified:
         buckets["number_checks"].append(
@@ -432,7 +453,12 @@ def build_action_groups(
     if repair.get("candidate_changed") and not repair.get("rolled_back"):
         automatic.append({"title": "Automatic repair", "detail": f"Repair changed the Metric View ({repair_status})."})
 
-    _add_parity_items(buckets, automatic, parity, source)
+    value_mismatches = {
+        str(item.get("target_name") or item.get("source_name") or "").casefold()
+        for item in (scorecard_evaluation or {}).get("blocking_findings", [])
+        if "VALUE_MISMATCH" in item.get("failure_codes", [])
+    }
+    _add_parity_items(buckets, automatic, parity, source, value_mismatches)
     buckets["sign_off"].append(
         _item(
             "Certify for production",

@@ -16,6 +16,7 @@ from datasource_semantic_migration.metric_repair import (
     target_lineage,
 )
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
+from datasource_semantic_migration.number_check import read_extract_record, run_number_check
 from datasource_semantic_migration.parity import load_parity
 from datasource_semantic_migration.reporting import (
     build_group_review,
@@ -39,6 +40,8 @@ for widget_name in (
     "max_attempts",
     "repair_job_id",
     "requested_by",
+    "catalog",
+    "staging_schema",
 ):
     dbutils.widgets.text(widget_name, "")
 
@@ -105,6 +108,24 @@ for measure in candidate.get("measures", []):
 initial_exclusions = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8")).get(
     "excluded_measures"
 ) or import_exclusions(group_internal_path / "importbi-result.json")
+group_mapping_path = group_path / "mapping.yaml"
+group_mapping_document = (yaml.safe_load(group_mapping_path.read_text(encoding="utf-8")) or {}) if group_mapping_path.is_file() else {}
+number_check_before_path = attempt_dir / "parity-before.json"
+number_check_before = json.loads(number_check_before_path.read_text(encoding="utf-8")) if number_check_before_path.is_file() else None
+number_check = (
+    run_number_check(
+        spark,
+        manifest=manifest,
+        metric_view=candidate,
+        group_mapping=group_mapping_document,
+        extract_record=read_extract_record(group_internal_path),
+        catalog=dbutils.widgets.get("catalog").strip(),
+        staging_schema=dbutils.widgets.get("staging_schema").strip(),
+        label="after",
+    )
+    if changed
+    else number_check_before
+)
 evaluation = evaluate_candidate(
     source_metric_irs=source_metric_irs,
     metric_view=candidate,
@@ -112,6 +133,7 @@ evaluation = evaluate_candidate(
     query_results=query_results,
     excluded_measures=initial_exclusions,
     allowed_tables=manifest["target_tables"],
+    parity=number_check,
 )
 initial_evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
 before_query_results = json.loads((attempt_dir / "query-results-before.json").read_text(encoding="utf-8"))
@@ -119,6 +141,14 @@ regressions = [
     {"measure": name, "before": "PASS", "after": query_results.get(name, {}).get("status", "MISSING")}
     for name, result in before_query_results.items()
     if result.get("status") == "PASS" and query_results.get(name, {}).get("status") != "PASS"
+]
+# A measure whose numbers matched before the patch must still match after it.
+matched = {"PASS_EXACT", "PASS_WITH_TOLERANCE"}
+after_status = {item["measure"]: item["status"] for item in (number_check or {}).get("outcomes", [])}
+regressions += [
+    {"measure": item["measure"], "before": item["status"], "after": after_status.get(item["measure"], "MISSING"), "kind": "numbers"}
+    for item in (number_check_before or {}).get("outcomes", [])
+    if item["status"] in matched and after_status.get(item["measure"]) not in matched
 ]
 rolled_back = False
 rollback_reason = None
@@ -128,7 +158,7 @@ if regressions and changed:
     candidate_hash = before_hash
     changed = False
     rolled_back = True
-    rollback_reason = "QUERY_REGRESSION"
+    rollback_reason = "NUMBER_REGRESSION" if any(item.get("kind") == "numbers" for item in regressions) else "QUERY_REGRESSION"
     evaluation["readiness"] = "REGRESSION_REJECTED"
 
 attempted_evaluation = evaluation
@@ -153,6 +183,12 @@ write_json_artifact(
     attempt_dir / "regression-results.json",
 )
 write_json_artifact(evaluation, attempt_dir / "evaluation-after.json")
+# The group's latest number check describes the candidate that stays deployed.
+final_number_check = number_check_before if rolled_back else number_check
+if number_check is not None:
+    write_json_artifact(number_check, attempt_dir / "parity-after.json")
+if final_number_check is not None:
+    write_json_artifact(final_number_check, group_internal_path / "parity" / "parity-results.json")
 
 next_run_id = None
 decision = next_attempt_decision(initial_evaluation, evaluation, genie_ran=genie_patch is not None)

@@ -7,9 +7,10 @@ import yaml
 from datasource_semantic_migration.metric_repair import evaluate_candidate, import_exclusions, normalized_name
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
+from datasource_semantic_migration.number_check import read_extract_record, run_number_check
 
 
-for widget_name in ("group_path", "repair_series_id", "attempt", "max_attempts", "job_run_id"):
+for widget_name in ("group_path", "repair_series_id", "attempt", "max_attempts", "job_run_id", "catalog", "staging_schema"):
     dbutils.widgets.text(widget_name, "")
 
 group_path = Path(dbutils.widgets.get("group_path").rstrip("/"))
@@ -45,6 +46,23 @@ for measure in metric_view.get("measures", []):
     except Exception as error:
         query_results[normalized_name(name)] = {"status": "FAIL", "sql": query_sql, "error": str(error)[:1000]}
 
+# Numbers first: compare the candidate with the extract loaded by the group Job (none: not compared).
+group_mapping_path = group_path / "mapping.yaml"
+number_check = run_number_check(
+    spark,
+    manifest=manifest,
+    metric_view=metric_view,
+    group_mapping=(yaml.safe_load(group_mapping_path.read_text(encoding="utf-8")) or {}) if group_mapping_path.is_file() else {},
+    extract_record=read_extract_record(group_internal_path),
+    catalog=dbutils.widgets.get("catalog").strip(),
+    staging_schema=dbutils.widgets.get("staging_schema").strip(),
+    label="before",
+    search_rewrites=True,
+)
+write_json_artifact(number_check, attempt_dir / "parity-before.json")
+write_json_artifact(number_check, group_internal_path / "parity" / "parity-results.json")
+print(f"Number check: {number_check['summary']['status']} — {number_check['summary']['compared_count']} of "
+      f"{number_check['summary']['measure_count']} measure(s) compared" + (f" ({number_check['summary']['reason']})" if number_check["summary"].get("reason") else ""))
 evaluation = evaluate_candidate(
     source_metric_irs=source_metric_irs,
     metric_view=metric_view,
@@ -52,6 +70,7 @@ evaluation = evaluate_candidate(
     query_results=query_results,
     excluded_measures=import_exclusions(group_internal_path / "importbi-result.json"),
     allowed_tables=manifest["target_tables"],
+    parity=number_check,
 )
 evaluation.update(
     {

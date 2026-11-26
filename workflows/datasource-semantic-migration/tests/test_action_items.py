@@ -158,3 +158,18 @@ def test_number_check_mismatches_block_and_matches_are_automatic():
     assert any("function X" in item["detail"] for item in number_checks["items"])
     assert any(entry["detail"].startswith("Numbers match") for entry in result["automatic"])
     assert not any(group["category"] == "calculation" for group in result["groups"])
+
+
+def test_a_number_mismatch_is_one_item_with_both_expressions():
+    number_check = {"status": "FAILED_VALUE", "trusted_reference": False, "candidate_expression": "SUM(sales)",
+                    "reference_sql": "SUM(`sales`) * 2",
+                    "checks": [{"status": "MISMATCH", "grouped_by": None, "differences": [{"group": "total", "candidate": 1, "reference": 2}], "difference_count": 1}]}
+    scorecard = {"source_name": "Sales", "target_name": "Sales", "failure_codes": ["VALUE_MISMATCH"], "number_check": number_check}
+    parity = {"summary": {"status": "MISMATCH"}, "outcomes": [{"measure": "Sales", **number_check, "reason": "x"}]}
+
+    result = actions(scorecard_evaluation={"blocking_findings": [scorecard], "relationship_blockers": []}, parity=parity)
+
+    items = [item for group in result["groups"] for item in group["items"] if "Sales" in item.get("names", [item["title"]])]
+    assert len(items) == 1
+    assert "Metric View: SUM(sales)" in items[0]["detail"] and "SUM(`sales`) * 2" in items[0]["detail"]
+    assert "either side may be wrong" in items[0]["what_to_do"]

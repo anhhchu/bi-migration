@@ -21,6 +21,7 @@ Deployment creates four Jobs:
 | `datasource_semantic_migration` | Approve one proposal and migrate every group. |
 | `datasource_semantic_group` | Build and evaluate one candidate Metric View. Invoked by the migration Job. |
 | `datasource_semantic_repair` | Apply bounded deterministic or Genie-assisted repairs. |
+| `datasource_semantic_number_check` | Compare one migrated group's Metric View with its Tableau extract, without repairing. Run it after editing `metric-view.yaml` or adding column mappings. |
 
 Deterministic Python owns file validation, parsing, grouping validation, mapping enforcement, target profiling, evaluation, retry control, rollback, and reports. Genie Code is limited to:
 
@@ -247,6 +248,7 @@ The evaluator checks:
 
    A measure without a recorded query result is `QUERY_NOT_RUN`, not a pass.
 7. **Regression safety** — a repair cannot turn a previously passing measure query into a failing query.
+8. **Numbers** — when the upload includes the extract (TDSX or TWBX), the group Job loads it into the staging schema (`load_extracts`, cached by content), and every repair attempt compares each measure with the extract before and after its patch. The comparison uses a shadow Metric View: the candidate with its `source` replaced by a query over the extract, so measures, dimensions, and filters are tested on Tableau's own data. Reference values come from the Tableau definition through a deterministic formula translation, in total and by up to two low-cardinality dimensions. Matching numbers (`PASS_EXACT`, `PASS_WITH_TOLERANCE`) outrank every structural check; a mismatch is `VALUE_MISMATCH`. LOD expressions, table calculations, and columns the extract lacks are reported as not compared, with the reason. The candidate's own source query (remodeling, joins over Databricks tables) is not tested, because it reads different data.
 
 What these checks do not prove: a passing query shows the measure compiles and runs, not that its numbers match Tableau. A query without dimensions may not exercise joins, and filters and grain are not compared. Same aggregate family does not prove the same arguments, and calculations are not aggregation-checked (for example `SUM(a)/SUM(b)` translated as `SUM(a)` passes). Numeric parity with Tableau is the separate Parity stage.
 
@@ -279,6 +281,7 @@ Repair is deterministic first:
 
 - A bare field with an unambiguous missing aggregate can be patched to `SUM(field)`. Other expressions missing an aggregate go to Genie.
 - Missing supported measures or failed measure expressions may request a structured Genie patch.
+- A `VALUE_MISMATCH` is fixed by the code only with a rewrite the numbers verified: for a single aggregate, the alternatives (SUM, AVG, MIN, MAX, COUNT, COUNT DISTINCT) are tried in a second shadow view, and one is applied only if it reproduces the reference everywhere. Otherwise it goes to Genie, with both numbers, only when its reference comes from a simple formula; a reference built from nested calculations, parameters, or dates may itself be wrong, so those mismatches go to a person with both SQL expressions. A patch that makes a matching measure stop matching is rolled back (`NUMBER_REGRESSION`).
 - Measures the import left out on purpose (`items_not_translated`, with a reason) are scored `EXCLUDED_BY_IMPORT`. They wait for a person's decision; repair never sends them to Genie.
 - External mappings, unsafe relationships, and unsupported metric shapes are not invented. When one of these blocks the evaluation, Genie is not called, because the attempt would stop anyway.
 
@@ -291,7 +294,7 @@ Every attempt snapshots the candidate, deploys changes at the same candidate FQN
 
 Another attempt starts only when it could do something new: there was measurable improvement, the set of failures changed, and at least one remaining failure is new to automatic repair (a deterministic fix, or a finding Genie has not yet seen in this attempt). Otherwise the workflow stops with a specific result such as `NO_PROGRESS`, `BLOCKED_EVIDENCE`, `UNRESOLVABLE_AUTOMATICALLY` (with the reason in `summary.json` → `stop_reason`), `REGRESSION_REJECTED`, or `EXHAUSTED`. The attempt limit is the repair Job's `max_attempts` parameter (default 3).
 
-The current evaluator does not compare Metric View results with Hyper or Tableau worksheet values. See `METRIC-VIEW-EVALUATION-REPAIR-PLAN.md` for planned extensions and current repair limitations.
+Without an extract in the upload, numbers are not compared and the Parity stage says so. See `METRIC-VIEW-EVALUATION-REPAIR-PLAN.md` for planned extensions and current repair limitations.
 
 ## Outputs
 

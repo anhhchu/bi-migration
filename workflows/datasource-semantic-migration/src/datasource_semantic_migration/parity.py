@@ -260,12 +260,13 @@ def plan_measures(
     source_measures: list[dict[str, Any]],
     output_columns: list[tuple[str, str]],
     binding: dict[str, Any],
-    reference_for: Callable[[dict[str, Any]], tuple[str, str]],
+    reference_for: Callable[[dict[str, Any]], tuple[Any, ...]],
 ) -> list[dict[str, Any]]:
     """For every candidate measure: the reference expression, or why it cannot be compared.
 
-    reference_for turns a parsed source measure into (reference SQL over the extract, aggregate
-    family); the source system supplies it and raises ValueError, with the reason, when it cannot.
+    reference_for turns a parsed source measure into (reference SQL over the extract, aggregate family,
+    optionally trusted); the source system supplies it and raises ValueError, with the reason, when it
+    cannot. Only trusted references may drive automatic fixes.
     """
     output_names = [name for name, _ in output_columns]
     # The first definition of a name wins, so callers list the preferred datasource first.
@@ -276,7 +277,10 @@ def plan_measures(
     plans = []
     for measure in metric_view.get("measures", []):
         name = str(measure.get("name"))
-        plan = {"measure": name, "comparable": False, "reason": None, "reference_sql": None, "family": None}
+        plan = {
+            "measure": name, "comparable": False, "reason": None, "reference_sql": None, "family": None,
+            "trusted": False, "candidate_expression": str(measure.get("expr", "")),
+        }
         missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         source = sources.get(normalized_name(name))
         if missing:
@@ -285,11 +289,12 @@ def plan_measures(
             plan["reason"] = "No matching measure in the source definition."
         else:
             try:
-                reference_sql, family = reference_for(source)
+                reference = reference_for(source)
             except ValueError as error:
                 plan["reason"] = f"No reference value: {error}."
             else:
-                plan.update(comparable=True, family=family, reference_sql=reference_sql)
+                trusted = bool(reference[2]) if len(reference) > 2 else False
+                plan.update(comparable=True, family=reference[1], reference_sql=reference[0], trusted=trusted)
         plans.append(plan)
     return plans
 
@@ -432,24 +437,30 @@ def measure_outcomes(plans: list[dict[str, Any]], comparisons: list[dict[str, di
     outcomes = []
     for plan in plans:
         name = plan["measure"]
+        context = {
+            "candidate_expression": plan.get("candidate_expression"),
+            "reference_sql": plan.get("reference_sql"),
+            "trusted_reference": plan.get("trusted", False),
+        }
         if not plan["comparable"]:
-            outcomes.append({"measure": name, "status": "NOT_COMPARABLE", "reason": plan["reason"], "checks": []})
+            outcomes.append({"measure": name, "status": "NOT_COMPARABLE", "reason": plan["reason"], "checks": [], **context})
             continue
         checks = [comparison[name] for comparison in comparisons if name in comparison]
         if checks and all(check["status"] == "EMPTY" for check in checks):
-            outcomes.append({"measure": name, "status": "NOT_COMPARABLE", "reason": ("The measure is empty for every group, in the source definition as well as the Metric View, so nothing "
+            outcomes.append({**context, "measure": name, "status": "NOT_COMPARABLE", "reason": ("The measure is empty for every group, in the source definition as well as the Metric View, so nothing "
                            "could be compared. Check the formula: for example a per-row difference of two fields that are "
                            "never set on the same row is always empty."), "checks": checks})
             continue
         checks = [check for check in checks if check["status"] != "EMPTY"] or checks
         if not checks:
-            outcomes.append({"measure": name, "status": "NOT_COMPARABLE", "reason": "The comparison query did not run.", "checks": []})
+            status, reason = "NOT_COMPARABLE", "The comparison query did not run."
         elif any(check["status"] == "MISMATCH" for check in checks):
-            outcomes.append({"measure": name, "status": "FAILED_VALUE", "reason": "Numbers differ from the extract.", "checks": checks})
+            status, reason = "FAILED_VALUE", "Numbers differ from the extract."
         elif all(check["status"] == "EXACT" for check in checks):
-            outcomes.append({"measure": name, "status": "PASS_EXACT", "reason": None, "checks": checks})
+            status, reason = "PASS_EXACT", None
         else:
-            outcomes.append({"measure": name, "status": "PASS_WITH_TOLERANCE", "reason": None, "checks": checks})
+            status, reason = "PASS_WITH_TOLERANCE", None
+        outcomes.append({"measure": name, "status": status, "reason": reason, "checks": checks, **context})
     return outcomes
 
 

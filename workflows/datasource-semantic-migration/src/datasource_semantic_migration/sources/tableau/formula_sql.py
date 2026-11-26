@@ -156,6 +156,7 @@ class FormulaTranslator:
     """Translates the calculations of one parsed Tableau datasource over one extract's columns."""
 
     def __init__(self, datasource_ir: dict[str, Any], extract_columns: list[str]):
+        self.usage: dict[str, Any] = {"nested_calculations": 0, "parameters": 0, "date_logic": False}
         self.extract_by_key = {_key(name): name for name in extract_columns}
         # Tableau formulas name fields and calculations by internal ID; captions are only a fallback, because a
         # calculation may carry a field's caption (a calculation captioned Order Date that shifts [Order Date]).
@@ -182,6 +183,8 @@ class FormulaTranslator:
         raise Untranslatable(f"field {field.get('name')!r} is not in the extract")
 
     def translate(self, formula: str, *, depth: int = 0, seen: frozenset[str] = frozenset()) -> str:
+        if depth == 0:
+            self.usage = {"nested_calculations": 0, "parameters": 0, "date_logic": False}
         if depth > MAXIMUM_DEPTH:
             raise Untranslatable("calculations are nested too deeply")
         # The shared tokenizer returns whitespace as symbols; it carries no meaning here.
@@ -225,10 +228,12 @@ class FormulaTranslator:
         kind, item = resolved
         if kind == "field":
             return self.field_column(item)
+        self.usage["nested_calculations"] += 1
         calculation_id = str(item.get("calculation_id", "")).casefold()
         return "(" + self.translate(str(item.get("formula") or ""), depth=depth + 1, seen=seen | {calculation_id}) + ")"
 
     def _parameter(self, name: str) -> str:
+        self.usage["parameters"] += 1
         parameter = self.parameters.get(name.casefold())
         if parameter is None or parameter.get("default_value") in (None, ""):
             raise Untranslatable(f"parameter {name} has no default value")
@@ -287,6 +292,8 @@ class FormulaTranslator:
                     if upper not in FUNCTIONS:
                         raise Untranslatable(f"function {upper} is not supported yet")
                     arguments, position = self._arguments(tokens, position + 2, depth=depth, seen=seen)
+                    if upper in DATE_FUNCTIONS or upper.startswith("DATE") or upper in {"YEAR", "QUARTER", "MONTH", "DAY"}:
+                        self.usage["date_logic"] = True
                     if upper in DATE_FUNCTIONS:
                         kinds[len(parts)] = "date"
                     parts.append(FUNCTIONS[upper](arguments))
@@ -317,8 +324,7 @@ class FormulaTranslator:
             position += 1
         return self._date_differences(parts, kinds), position, ("date" if len(parts) == 1 and kinds.get(0) else None)
 
-    @staticmethod
-    def _date_differences(parts: list[str], kinds: dict[int, str]) -> str:
+    def _date_differences(self, parts: list[str], kinds: dict[int, str]) -> str:
         """Tableau's date - date is a number of days; in Databricks it is an interval, so use DATEDIFF."""
         output: list[str] = []
         index = 0
@@ -330,6 +336,7 @@ class FormulaTranslator:
                 and kinds.get(index + 2) == "date"
             ):
                 output.append(f"CAST(DATEDIFF(DAY, {parts[index + 2]}, {parts[index]}) AS INT)")
+                self.usage["date_logic"] = True
                 index += 3
                 continue
             output.append(parts[index])
@@ -352,13 +359,17 @@ class FormulaTranslator:
                 return arguments, position + 1
             position += 1
 
-    def measure_reference(self, source_measure: dict[str, Any]) -> tuple[str, str]:
-        """(reference SQL, aggregate family) for one parsed source measure, or Untranslatable."""
+    def measure_reference(self, source_measure: dict[str, Any]) -> tuple[str, str, bool]:
+        """(reference SQL, aggregate family, trusted) for one parsed source measure, or Untranslatable.
+
+        Trusted references (base fields, row counts, and calculations without nested calculations,
+        parameters, or date logic) may drive automatic fixes; others are for people to judge.
+        """
         expression = source_measure.get("expression") or {}
         aggregation = str(source_measure.get("aggregation") or "").upper()
         if expression.get("kind") == "field_aggregate":
             if aggregation == "ROW_COUNT":
-                return "COUNT(*)", "ROW_COUNT"
+                return "COUNT(*)", "ROW_COUNT", True
             field = self.fields_by_id.get(str(expression.get("field_id") or "").casefold())
             if field is None:
                 raise Untranslatable("field definition not found")
@@ -369,16 +380,18 @@ class FormulaTranslator:
             }
             if aggregation not in templates:
                 raise Untranslatable(f"aggregation {aggregation} is not supported")
-            return templates[aggregation].format(c=column), aggregation
+            return templates[aggregation].format(c=column), aggregation, True
         semantic_type = str((expression.get("classification") or {}).get("semantic_type") or "")
         if semantic_type == "TABLE_CALCULATION":
             raise Untranslatable("table calculations depend on the worksheet layout")
         if semantic_type.startswith("LOD_"):
             raise Untranslatable("LOD expressions are not supported yet")
         translated = self.translate(str(expression.get("formula") or ""))
+        usage = self.usage
+        trusted = not (usage["nested_calculations"] or usage["parameters"] or usage["date_logic"])
         # Decide on the translation, not the formula alone: [CP Profit] / [CP Sales] is aggregated
         # through the calculations it references.
         if SQL_AGGREGATE_PATTERN.search(translated):
-            return translated, "CALCULATION"
+            return translated, "CALCULATION", trusted
         # Row-level calculations are totalled with SUM, Tableau's default for numeric measures.
-        return f"SUM({translated})", "CALCULATION"
+        return f"SUM({translated})", "CALCULATION", trusted
