@@ -2,6 +2,19 @@
 
 Install the semantic migration workflow and this App in four steps.
 
+## Workspace requirements
+
+| Needs                 | Why                                                                                       |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| Unity Catalog         | Metric Views, Volumes, and the mapped tables live there; you need a catalog to install in |
+| Metric Views          | Each group's candidate is a `CREATE VIEW ... WITH METRICS` view                           |
+| Serverless Jobs       | Every workflow task runs on serverless compute                                            |
+| A SQL warehouse       | Metric View DDL and queries; the installer picks one                                      |
+| Genie Code            | Jobs run Genie Code tasks to propose groups, import Metric Views, and repair them         |
+| Databricks Apps       | The App that drives the workflow                                                          |
+
+There is one installation per workspace: the App is always named `bi-migration-review`. If another user already installed it, ask them for access instead of installing again.
+
 ## 1. Install the tools
 
 - [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html) 1.0 or newer (not the legacy `databricks-cli` Python package)
@@ -52,7 +65,6 @@ The script checks your access, picks a SQL warehouse, shows a plan, and asks bef
 | `--schema <name>`                      | Use another or an existing schema           |
 | `--output-volume <catalog.schema.vol>` | Reuse an existing Volume for run artifacts  |
 | `--warehouse-id <id>`                  | Choose the SQL warehouse                    |
-| `--app-name <name>`                    | Name the App (unique per workspace)         |
 | `--upload-volume <catalog.schema.vol>` | Reuse an existing upload Volume             |
 | `--dry-run`                            | See the plan without changing the workspace |
 | `--yes`                                | Skip the confirmation                       |
@@ -78,7 +90,6 @@ python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema>
 Good to know:
 
 - The installer does not check `CREATE TABLE`; a missing grant shows up when the first migration creates a Metric View.
-- Changing `--app-name` on an existing install replaces the App: the old one is deleted and a new one created.
-- Jobs are per user. A second install by the same user in the same workspace, even with another App name, reuses and repoints that user's Jobs.
+- Jobs are per user. Running the installer again in the same workspace reuses and repoints your Jobs and App; it does not create a second copy.
 
 Always needed: `USE CATALOG` and `USE SCHEMA`, `CREATE TABLE` on the schema (Metric Views are created there), `READ VOLUME` and `WRITE VOLUME` on both Volumes, `SELECT` on the Databricks tables your mapping points to, and permission to create Jobs and Apps. Give App users `READ VOLUME` on the run-artifacts Volume.

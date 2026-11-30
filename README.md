@@ -16,6 +16,16 @@ Evaluation checks translation, contract (grain and additivity), design (structur
 
 ## Install
 
+The workspace needs:
+
+- Unity Catalog, with a catalog you can use (`USE CATALOG`), and Metric Views (`CREATE VIEW ... WITH METRICS`).
+- Serverless compute for Jobs: every workflow task runs on serverless.
+- A SQL warehouse; the installer picks a running, serverless, or starter one.
+- Genie Code, which the Jobs run as tasks to propose groups, import Metric Views, and repair them.
+- Databricks Apps.
+
+One installation per workspace: the App is always named `bi-migration-review`.
+
 Prerequisites: [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html) 1.0+, Python 3.11+, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
@@ -34,9 +44,9 @@ python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema>
   --output-volume <catalog>.<schema>.<volume> --upload-volume <catalog>.<schema>.<volume>
 ```
 
-Other options: `--app-name` (the App name must be unique in the workspace), `--warehouse-id`, `--yes`, and `--configure-only` (record settings for an existing install). All options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
+Other options: `--warehouse-id`, `--yes`, and `--configure-only` (record settings for an existing install). All options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
 
-Workspace choices (catalog, schemas, Volumes, warehouse, App name) are saved per CLI profile in `.databricks/bi-migration/<profile>.json` (gitignored), not in `databricks.yml`. To redeploy after code changes:
+Workspace choices (catalog, schemas, Volumes, warehouse) are saved per CLI profile in `.databricks/bi-migration/<profile>.json` (gitignored), not in `databricks.yml`. To redeploy after code changes:
 
 ```bash
 (cd workflows/semantic-migration && uv run python deploy.py --profile my-ws --target dev)  # workflow
