@@ -152,7 +152,7 @@ Provide one Unity Catalog Volume folder with this contract:
 
 Any file name works, and several mapping files are merged. Each entry needs a Tableau source table and a Databricks target table (`catalog.schema.table`); key and column names are flexible, and `version` is optional. See the App's Mapping guide for examples.
 
-The mapping should identify the physical Databricks tables corresponding to Tableau source tables. Add grain, keys, relationships, temporal predicates, current-record filters, and unit conversions when known. See `datasource-samples/table-mapping.yaml`.
+The mapping should identify the physical Databricks tables corresponding to Tableau source tables. Add grain, keys, relationships, temporal predicates, current-record filters, and unit conversions when known. See `tests/fixtures/superstore/table-mapping.yaml`.
 
 The workflow does not substitute unrelated tables or compatibility views. Missing or ambiguous mapping evidence becomes a blocking finding. A row without `datasource` that matches datasources reading different extracts (every extract built outside Tableau names its table `Extract`) stops the run before grouping; give each datasource its own row.
 

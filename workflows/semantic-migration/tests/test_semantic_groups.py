@@ -18,11 +18,12 @@ from datasource_semantic_migration.semantic_groups import (
     semantic_similarity,
 )
 from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource
+from sample_files import sample_file
 
 
 def tableau_artifacts(tmp_path: Path):
-    sample_root = Path(__file__).resolve().parents[1] / "datasource-samples"
-    source = sample_root / "Superstore.tds"
+    source = sample_file("Superstore.tds")
+    sample_root = sample_file("table-mapping.yaml").parent
     datasource_ir = parse_tableau_datasource(
         tds_path=source,
         source_path="/Volumes/main/bi_migration/tableau_datasources/datasources/Superstore.tds",

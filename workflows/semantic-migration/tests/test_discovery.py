@@ -8,10 +8,11 @@ import pytest
 
 from datasource_semantic_migration.sources.tableau.discovery import DiscoveryLimits, UnsafeArchiveError, discover_inputs
 from datasource_semantic_migration.sources.tableau.parser import parse_inventory_asset
+from sample_files import sample_file
 
 
 def _sample_tds() -> Path:
-    return Path(__file__).resolve().parents[1] / "datasource-samples" / "Superstore.tds"
+    return sample_file("Superstore.tds")
 
 
 def test_discovery_inventories_tds_tdsx_extract_and_duplicate(tmp_path):

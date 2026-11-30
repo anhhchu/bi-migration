@@ -8,6 +8,7 @@ from datasource_semantic_migration.artifacts import sha256_file
 from datasource_semantic_migration.sources.tableau.discovery import discover_inputs
 from datasource_semantic_migration.ir_index import consolidate_datasource_ir_index
 from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource, write_asset_ir_result
+from sample_files import sample_file
 
 
 def _root() -> Path:
@@ -29,7 +30,7 @@ def _parse(path: Path):
 
 
 def test_superstore_parser_preserves_datasource_semantics():
-    ir = _parse(_root() / "datasource-samples" / "Superstore.tds")
+    ir = _parse(sample_file("Superstore.tds"))
 
     assert ir["datasource_name"] == "Sample - Superstore"
     assert ir["source_system"] == "tableau"
@@ -90,7 +91,7 @@ def test_parser_preserves_join_tree(tmp_path):
 def test_asset_parse_and_index_are_deterministic(tmp_path):
     datasources = tmp_path / "datasources"
     datasources.mkdir()
-    shutil.copy2(_root() / "datasource-samples" / "Superstore.tds", datasources / "Superstore.tds")
+    shutil.copy2(sample_file("Superstore.tds"), datasources / "Superstore.tds")
     inventory = discover_inputs(
         datasources_path=datasources,
         mappings_path=tmp_path / "mappings",

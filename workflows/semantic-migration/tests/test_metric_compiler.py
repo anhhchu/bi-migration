@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from datasource_semantic_migration.artifacts import sha256_file
 from datasource_semantic_migration.ir_index import consolidate_metric_ir_index
@@ -11,10 +10,11 @@ from datasource_semantic_migration.sources.tableau.metric_compiler import (
     write_metric_ir_result,
 )
 from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource
+from sample_files import sample_file
 
 
 def _superstore_datasource_ir():
-    path = Path(__file__).resolve().parents[1] / "datasource-samples" / "Superstore.tds"
+    path = sample_file("Superstore.tds")
     content_hash = sha256_file(path)
     return parse_tableau_datasource(
         tds_path=path,

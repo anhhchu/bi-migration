@@ -1,0 +1,474 @@
+version: "1.0"
+table_mappings:
+  - source:
+      system: tableau_hyper
+      database: Finance Dashboard
+      schema: Extract
+      datasource: HR Data
+      business_domain: Finance
+      display_name: Finance Data
+      table: Finance Data.csv
+      grain: one row per date, region, business unit, account category, department, and metric type
+      business_keys: [Date, Region, Business Unit, Account Category, Department, Metric Type]
+      event_date: Date
+    target:
+      table: main.tableau_finance.finance_data
+      grain: one row per date, region, business unit, account category, department, and metric type
+      business_keys: [date, region, business_unit, account_category, department, metric_type]
+      temporal_model: none
+      event_date: date
+
+  - source:
+      system: tableau_hyper
+      database: Hospital ER Operation - Healthcare Analytics
+      schema: Hospital ER
+      datasource: Hospital ER
+      table: Hospital ER.csv
+      grain: one emergency-room visit per patient and visit timestamp
+      business_keys: [patient_id, date]
+      event_date: date
+    target:
+      table: main.tableau_hospital_er.er_visits
+      grain: one emergency-room visit per patient and visit timestamp
+      business_keys: [patient_id, date]
+      temporal_model: none
+      event_date: date
+  - source:
+      system: tableau_hyper
+      database: Hospital ER Operation - Healthcare Analytics
+      schema: Hospital ER
+      datasource: Hospital ER
+      table: mock_daily_utilization.csv
+      grain: one utilization observation per date
+      business_keys: [date]
+      event_date: date
+    target:
+      table: main.tableau_hospital_er.daily_utilization
+      grain: one utilization observation per date
+      business_keys: [date]
+      temporal_model: none
+      event_date: date
+  - source:
+      system: tableau_hyper
+      database: Hospital ER Operation - Healthcare Analytics
+      schema: Hospital ER
+      datasource: Hospital ER
+      table: Sheet1
+      grain: one visualization scaffold row per point identifier
+      business_keys: [Point ID]
+    target:
+      table: main.tableau_hospital_er.point_scaffold
+      grain: one visualization scaffold row per point identifier
+      business_keys: [point_id]
+      temporal_model: none
+
+  - source:
+      system: tableau_hyper
+      database: HR Analytics Dashboard
+      schema: employees+ (Employee Performance Dataset_C30_English)
+      datasource: employees+ (Employee Performance Dataset_C30_English)
+      table: business_outcomes
+      grain: one business outcome per store, department, and month
+      business_keys: [Store_Id, Department, Year_Month]
+      event_date: Year_Month
+    target:
+      table: main.tableau_hr_analytics.business_outcomes
+      grain: one business outcome per store, department, and month
+      business_keys: [store_id, department, year_month]
+      temporal_model: none
+      event_date: year_month
+  - source:
+      system: tableau_hyper
+      database: HR Analytics Dashboard
+      schema: employees+ (Employee Performance Dataset_C30_English)
+      datasource: employees+ (Employee Performance Dataset_C30_English)
+      table: employees
+      grain: one row per employee
+      business_keys: [Employee_Id]
+      event_date: Hire_Date
+    target:
+      table: main.tableau_hr_analytics.employees
+      grain: one row per employee
+      business_keys: [employee_id]
+      temporal_model: none
+      event_date: hire_date
+  - source:
+      system: tableau_hyper
+      database: HR Analytics Dashboard
+      schema: employees+ (Employee Performance Dataset_C30_English)
+      datasource: employees+ (Employee Performance Dataset_C30_English)
+      table: monthly_performance
+      grain: one employee performance observation per month
+      business_keys: [Employee_Id, Year_Month]
+      event_date: Year_Month
+    target:
+      table: main.tableau_hr_analytics.monthly_performance
+      grain: one employee performance observation per month
+      business_keys: [employee_id, year_month]
+      temporal_model: none
+      event_date: year_month
+  - source:
+      system: tableau_hyper
+      database: HR Analytics Dashboard
+      schema: employees+ (Employee Performance Dataset_C30_English)
+      datasource: employees+ (Employee Performance Dataset_C30_English)
+      table: role_kpis
+      grain: one employee role-KPI observation per month
+      business_keys: [Employee_Id, Year_Month]
+      event_date: Year_Month
+    target:
+      table: main.tableau_hr_analytics.role_kpis
+      grain: one employee role-KPI observation per month
+      business_keys: [employee_id, year_month]
+      temporal_model: none
+      event_date: year_month
+  - source:
+      system: tableau_hyper
+      database: HR Analytics Dashboard
+      schema: employees+ (Employee Performance Dataset_C30_English)
+      datasource: employees+ (Employee Performance Dataset_C30_English)
+      table: stores
+      grain: one row per store
+      business_keys: [Store_Id]
+      event_date: Opening_Date
+    target:
+      table: main.tableau_hr_analytics.stores
+      grain: one row per store
+      business_keys: [store_id]
+      temporal_model: none
+      event_date: opening_date
+
+  - source:
+      system: tableau_hyper
+      database: Northstar Logistics Operations Control Tower
+      schema: Operations Data (NORTHSTAR_Operations_Control_Tower_Data)
+      datasource: Operations Data (NORTHSTAR_Operations_Control_Tower_Data)
+      table: Operations Data
+      grain: one daily operations observation per warehouse
+      business_keys: [Date, Warehouse]
+      event_date: Date
+    target:
+      table: main.tableau_northstar_logistics.operations_daily
+      grain: one daily operations observation per warehouse
+      business_keys: [date, warehouse]
+      temporal_model: none
+      event_date: date
+    unit_conversions:
+      - source_field: On-Time %
+        target_expression: on_time_pct
+      - source_field: Target On-Time %
+        target_expression: target_on_time_pct
+
+  - source:
+      system: tableau_hyper
+      database: Snow Sports Rental Operations Overview
+      schema: Daily Ops & Insights
+      datasource: Daily Ops & Insights
+      table: Asset_Inventory
+      grain: one row per rental asset
+      business_keys: [Asset_ID]
+    target:
+      table: main.tableau_snow_sports_rental.asset_inventory
+      grain: one row per rental asset
+      business_keys: [asset_id]
+      temporal_model: none
+  - source:
+      system: tableau_hyper
+      database: Snow Sports Rental Operations Overview
+      schema: Daily Ops & Insights
+      datasource: Daily Ops & Insights
+      table: Automated_Insights
+      grain: one automated insight per date, resort, and insight type
+      business_keys: [Insight_Date, Resort, Insight_Type]
+      event_date: Insight_Date
+    target:
+      table: main.tableau_snow_sports_rental.automated_insights
+      grain: one automated insight per date, resort, and insight type
+      business_keys: [insight_date, resort, insight_type]
+      temporal_model: none
+      event_date: insight_date
+  - source:
+      system: tableau_hyper
+      database: Snow Sports Rental Operations Overview
+      schema: Daily Ops & Insights
+      datasource: Daily Ops & Insights
+      table: Daily_Ops_&_Weather
+      grain: one daily operations and weather observation per resort
+      business_keys: [Date, Resort]
+      event_date: Date
+    target:
+      table: main.tableau_snow_sports_rental.daily_ops_weather
+      grain: one daily operations and weather observation per resort
+      business_keys: [date, resort]
+      temporal_model: none
+      event_date: date
+  - source:
+      system: tableau_hyper
+      database: Snow Sports Rental Operations Overview
+      schema: Daily Ops & Insights
+      datasource: Daily Ops & Insights
+      table: Poly
+      grain: one polygon coordinate per source, shape, and point
+      business_keys: [source, shapeid, pointx, pointy]
+    target:
+      table: main.tableau_snow_sports_rental.poly_shapes
+      grain: one polygon coordinate per source, shape, and point
+      business_keys: [source, shapeid, pointx, pointy]
+      temporal_model: none
+  - source:
+      system: tableau_hyper
+      database: Snow Sports Rental Operations Overview
+      schema: Daily Ops & Insights
+      datasource: Daily Ops & Insights
+      table: Transactions_Log
+      grain: one rented asset per transaction
+      business_keys: [Transaction_ID, Asset_ID]
+      event_date: Date
+    target:
+      table: main.tableau_snow_sports_rental.transactions_log
+      grain: one rented asset per transaction
+      business_keys: [transaction_id, asset_id]
+      temporal_model: none
+      event_date: date
+
+  - source:
+      system: tableau_hyper
+      database: Transaction Insights Dashboard
+      schema: international_pos_transactions_10k
+      datasource: international_pos_transactions_10k
+      table: international_pos_transactions_10k.csv
+      grain: one point-of-sale transaction observation per source record
+      event_date: datetime_req
+    target:
+      table: main.tableau_transaction_insights.pos_transactions
+      grain: one point-of-sale transaction observation per source record
+      temporal_model: none
+      event_date: datetime_req
+  - source:
+      system: tableau_hyper
+      database: Transaction Insights Dashboard
+      schema: international_web_transactions_10k
+      datasource: international_web_transactions_10k
+      table: international_web_transactions_10k.csv
+      grain: one web transaction observation per source record
+      event_date: datetime_req
+    target:
+      table: main.tableau_transaction_insights.web_transactions
+      grain: one web transaction observation per source record
+      temporal_model: none
+      event_date: datetime_req
+
+  - source:
+      system: tableau_hyper
+      database: Superstore Workbooks
+      schema: Tableau Superstore
+      table: Orders
+      grain: one row per order line
+      business_keys: [Row ID]
+      event_date: Order Date
+    target:
+      table: main.superstore.sales_order_line_bitemporal
+      grain: one recorded version per sales order line and business-valid interval
+      business_keys: [sales_line_id, business_valid_from, system_recorded_from]
+      temporal_model: bitemporal
+      event_date: business_valid_from
+    unit_conversions:
+      - source_field: Sales
+        target_expression: net_amount_cents / 100.0
+      - source_field: Discount
+        target_expression: discount_amount_cents / CASE WHEN gross_amount_cents = 0 THEN NULL ELSE gross_amount_cents END
+      - source_field: Profit
+        target_expression: (net_amount_cents - cost_amount_cents) / 100.0
+  - source:
+      system: tableau_hyper
+      database: Superstore Workbooks
+      schema: Tableau Superstore
+      table: Orders
+      grain: one row per order line
+      business_keys: [Customer ID]
+      event_date: Order Date
+    target:
+      table: main.superstore.customer_bitemporal
+      grain: one recorded customer version per business-valid interval
+      business_keys: [customer_id, business_valid_from, system_recorded_from]
+      temporal_model: bitemporal
+      event_date: business_valid_from
+  - source:
+      system: tableau_hyper
+      database: Superstore Workbooks
+      schema: Tableau Superstore
+      table: Orders
+      grain: one row per order line
+      business_keys: [Product ID]
+      event_date: Order Date
+    target:
+      table: main.superstore.product_bitemporal
+      grain: one recorded product version per business-valid interval
+      business_keys: [product_id, business_valid_from, system_recorded_from]
+      temporal_model: bitemporal
+      event_date: business_valid_from
+  - source:
+      system: tableau_hyper
+      database: Superstore Workbooks
+      schema: Tableau Superstore
+      table: Returns
+      grain: one row per returned order
+      business_keys: [Order ID]
+    target:
+      table: main.superstore.return_event_bitemporal
+      grain: one recorded return event per returned order and business-valid interval
+      business_keys: [return_id, business_valid_from, system_recorded_from]
+      temporal_model: bitemporal
+      event_date: business_valid_from
+  - source:
+      system: tableau_hyper
+      database: Superstore Workbooks
+      schema: Tableau Superstore
+      table: People
+      grain: one regional manager assignment per region
+      business_keys: [Region]
+    target:
+      table: main.superstore.regional_manager_assignment_bitemporal
+      grain: one recorded regional manager assignment per business-valid interval
+      business_keys: [sales_region, business_valid_from, system_recorded_from]
+      temporal_model: bitemporal
+      event_date: business_valid_from
+
+relationships:
+  - name: er_visit_to_daily_utilization
+    left:
+      table: main.tableau_hospital_er.er_visits
+      columns: [date]
+      unique_key: [patient_id, date]
+    right:
+      table: main.tableau_hospital_er.daily_utilization
+      columns: [date]
+      unique_key: [date]
+    cardinality: many_to_one
+
+  - name: business_outcome_to_store
+    left:
+      table: main.tableau_hr_analytics.business_outcomes
+      columns: [store_id]
+      unique_key: [store_id, department, year_month]
+    right:
+      table: main.tableau_hr_analytics.stores
+      columns: [store_id]
+      unique_key: [store_id]
+    cardinality: many_to_one
+  - name: monthly_performance_to_employee
+    left:
+      table: main.tableau_hr_analytics.monthly_performance
+      columns: [employee_id]
+      unique_key: [employee_id, year_month]
+    right:
+      table: main.tableau_hr_analytics.employees
+      columns: [employee_id]
+      unique_key: [employee_id]
+    cardinality: many_to_one
+  - name: role_kpi_to_employee
+    left:
+      table: main.tableau_hr_analytics.role_kpis
+      columns: [employee_id]
+      unique_key: [employee_id, year_month]
+    right:
+      table: main.tableau_hr_analytics.employees
+      columns: [employee_id]
+      unique_key: [employee_id]
+    cardinality: many_to_one
+  - name: employee_to_store
+    left:
+      table: main.tableau_hr_analytics.employees
+      columns: [store_id]
+      unique_key: [employee_id]
+    right:
+      table: main.tableau_hr_analytics.stores
+      columns: [store_id]
+      unique_key: [store_id]
+    cardinality: many_to_one
+
+  - name: rental_transaction_to_asset
+    left:
+      table: main.tableau_snow_sports_rental.transactions_log
+      columns: [asset_id]
+      unique_key: [transaction_id, asset_id]
+    right:
+      table: main.tableau_snow_sports_rental.asset_inventory
+      columns: [asset_id]
+      unique_key: [asset_id]
+    cardinality: many_to_one
+  - name: automated_insight_to_daily_operations
+    left:
+      table: main.tableau_snow_sports_rental.automated_insights
+      columns: [resort, insight_date]
+      unique_key: [insight_date, resort, insight_type]
+    right:
+      table: main.tableau_snow_sports_rental.daily_ops_weather
+      columns: [resort, date]
+      unique_key: [date, resort]
+    cardinality: many_to_one
+  - name: rental_transaction_to_daily_operations
+    left:
+      table: main.tableau_snow_sports_rental.transactions_log
+      columns: [resort, date]
+      unique_key: [transaction_id, asset_id]
+    right:
+      table: main.tableau_snow_sports_rental.daily_ops_weather
+      columns: [resort, date]
+      unique_key: [date, resort]
+    cardinality: many_to_one
+
+  - name: order_line_to_customer_as_of_order_date
+    left:
+      table: main.superstore.sales_order_line_bitemporal
+      columns: [customer_id]
+      unique_key: [sales_line_id]
+    right:
+      table: main.superstore.customer_bitemporal
+      columns: [customer_id]
+      unique_key: [customer_id, business_valid_from, system_recorded_from]
+    cardinality: many_to_one
+    temporal: &as_of_business_time
+      event_column: business_valid_from
+      valid_from_column: business_valid_from
+      valid_to_column: business_valid_to
+      valid_to_inclusive: false
+    current_record: &current_system_record
+      side: both
+      recorded_to_column: system_recorded_to
+      current_value: "9999-12-31T00:00:00Z"
+  - name: order_line_to_product_as_of_order_date
+    left:
+      table: main.superstore.sales_order_line_bitemporal
+      columns: [product_id]
+      unique_key: [sales_line_id]
+    right:
+      table: main.superstore.product_bitemporal
+      columns: [product_id]
+      unique_key: [product_id, business_valid_from, system_recorded_from]
+    cardinality: many_to_one
+    temporal: *as_of_business_time
+    current_record: *current_system_record
+  - name: order_line_to_return_event
+    left:
+      table: main.superstore.sales_order_line_bitemporal
+      columns: [sales_order_id]
+      unique_key: [sales_line_id]
+    right:
+      table: main.superstore.return_event_bitemporal
+      columns: [sales_order_id]
+      unique_key: [return_id, business_valid_from, system_recorded_from]
+    cardinality: many_to_one
+    current_record: *current_system_record
+  - name: customer_to_regional_manager_as_of_customer_version
+    left:
+      table: main.superstore.customer_bitemporal
+      columns: [sales_region]
+      unique_key: [customer_id, business_valid_from, system_recorded_from]
+    right:
+      table: main.superstore.regional_manager_assignment_bitemporal
+      columns: [sales_region]
+      unique_key: [sales_region, business_valid_from, system_recorded_from]
+    cardinality: many_to_one
+    temporal: *as_of_business_time
+    current_record: *current_system_record

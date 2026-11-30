@@ -12,8 +12,8 @@ from datasource_semantic_migration.sources.tableau.extract_origin import extract
 from datasource_semantic_migration.sources.tableau.metric_compiler import compile_metric_ir
 from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource
 from datasource_semantic_migration.table_mapping import TableMappingError
+from sample_files import sample_file
 
-SAMPLES = Path(__file__).resolve().parents[1] / "datasource-samples"
 
 
 def _extract_is_source(name: str, hyper: str) -> str:
@@ -65,7 +65,7 @@ def test_origin_tells_tableau_extracts_from_extracts_built_elsewhere_and_live_so
     tableau = extract_origin(_ir(tmp_path, "finance", TABLEAU_EXTRACT), ["Data/Finance data.hyper"])
     alteryx = extract_origin(_ir(tmp_path, "sales", _extract_is_source("Sales", "sales_output.hyper")), [])
     superstore = parse_tableau_datasource(
-        tds_path=SAMPLES / "Superstore.tds", source_path="/Volumes/main/bi/in/datasources/Superstore.tds",
+        tds_path=sample_file("Superstore.tds"), source_path="/Volumes/main/bi/in/datasources/Superstore.tds",
         document_path="Superstore.tds", workflow_run_id="run", package_hash="0" * 64, datasource_id="ds-s",
         created_at="2026-11-26T00:00:00Z", inventory_hash="0" * 64,
     )
@@ -131,7 +131,7 @@ def test_rows_qualified_by_datasource_map_each_extract_to_its_own_table(tmp_path
 
 def test_datasources_reading_the_same_file_may_share_a_row(tmp_path):
     # The same Excel file opened by two authors: different local paths, same file and table.
-    document = (SAMPLES / "Superstore.tds").read_text(encoding="utf-8")
+    document = sample_file("Superstore.tds").read_text(encoding="utf-8")
     first = _ir(tmp_path, "first", document)
     original_file = next(item["attributes"]["filename"] for item in first["connections"] if item["attributes"].get("filename"))
     other_directory = "C:/Users/someone/Documents/" + original_file.replace("\\", "/").rsplit("/", 1)[-1]
