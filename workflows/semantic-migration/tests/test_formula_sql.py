@@ -148,8 +148,10 @@ def test_translation_keeps_tableau_meaning_of_division_text_and_if(formula, expe
     assert translator.translate(formula) == expected
 
 
-def test_a_measure_of_only_constants_and_parameters_is_not_totalled(translator):
+def test_a_measure_of_only_parameters_is_not_totalled_but_a_literal_counts_rows(translator):
     constant = {"display_name": "Selected Year", "expression": {"kind": "calculation", "formula": "[Parameters].[Parameter 2]"}}
     assert translator.measure_reference(constant)[0] == "MAX(2024)"
     row_level = {"display_name": "Doubled", "expression": {"kind": "calculation", "formula": "[Amount] * 2"}}
     assert translator.measure_reference(row_level)[0] == "SUM(`Amount` * 2)"
+    records = {"display_name": "Number of Records", "expression": {"kind": "calculation", "formula": "1"}}
+    assert translator.measure_reference(records)[0] == "SUM(1)"

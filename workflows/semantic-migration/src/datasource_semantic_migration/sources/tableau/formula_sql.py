@@ -426,8 +426,9 @@ class FormulaTranslator:
         # through the calculations it references.
         if SQL_AGGREGATE_PATTERN.search(translated):
             return translated, "CALCULATION", trusted
-        # Only constants and parameters (Selected Year = [Year]): Tableau shows the value, it does not total it.
-        if not usage["columns"]:
+        # Built from parameters and no column (Selected Year = [Year]): one chosen value, which a total would
+        # multiply by the row count. A plain literal such as Number of Records = 1 still counts rows.
+        if not usage["columns"] and usage["parameters"]:
             return f"MAX({translated})", "CALCULATION", trusted
         # Row-level calculations are totalled with SUM, Tableau's default for numeric measures.
         return f"SUM({translated})", "CALCULATION", trusted
