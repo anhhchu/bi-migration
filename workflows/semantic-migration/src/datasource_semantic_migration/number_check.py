@@ -15,13 +15,15 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import write_json_artifact
-from .metric_repair import create_metric_view_sql
+from .metric_repair import create_metric_view_sql, normalized_name
 from .parity import (
     bind_columns,
     candidate_dimensions,
     choose_dimensions,
     compare_results,
     comparison_queries,
+    member_labels,
+    member_relation_sql,
     measure_outcomes,
     parity_summary,
     plan_measures,
@@ -58,13 +60,14 @@ def column_mappings(group_mapping: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def locate_extract(manifest: dict[str, Any], inventory: dict[str, Any]) -> dict[str, Any] | None:
-    """The first datasource of the group with an extract in the upload, and that extract."""
+def locate_extracts(manifest: dict[str, Any], inventory: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every datasource of the group with an extract in the upload, each with its first extract."""
+    located = []
     for datasource in manifest["datasources"]:
         extracts = datasource_extracts(inventory, _read(datasource["datasource_ir_path"]))
         if extracts:
-            return {"datasource": datasource, "extract": extracts[0]}
-    return None
+            located.append({"datasource": datasource, "extract": extracts[0]})
+    return located
 
 
 def extract_table_name(catalog: str, staging_schema: str, key: str) -> str:
@@ -111,28 +114,34 @@ def read_extract_record(internal_path: Path) -> dict[str, Any] | None:
 
 
 def prepare_extract(spark: Any, *, group_path: Path, catalog: str, staging_schema: str) -> dict[str, Any]:
-    """Locate and load the group's extract; record which one, or why there is none."""
+    """Locate and load the extract of every datasource in the group; record them, or why there is none.
+
+    The first member's fields are also at the top level of the record, as in records with one extract.
+    """
     internal_path = group_path / "_internal"
     manifest = _read(internal_path / "group-manifest.json")
     run_root = group_path.parents[1]
-    located = locate_extract(manifest, _read(run_root / "_internal" / "inventory" / "input-inventory.json"))
-    if located is None:
+    located = locate_extracts(manifest, _read(run_root / "_internal" / "inventory" / "input-inventory.json"))
+    if not located:
         record = {
             "status": "NO_EXTRACT",
             "reason": "no datasource in this group has an extract in the upload (TDS and TWB files contain no data)",
             "recorded_at": _now(),
         }
     else:
-        extract = located["extract"]
-        table = ensure_extract_table(spark, extract=extract, run_root=run_root, catalog=catalog, staging_schema=staging_schema)
-        record = {
-            "status": "LOADED",
-            "datasource_id": located["datasource"]["datasource_id"],
-            "datasource_name": located["datasource"]["datasource_name"],
-            "extract": {key: extract[key] for key in ("package_path", "member_path", "byte_size", "key")},
-            **table,
-            "recorded_at": _now(),
-        }
+        members = []
+        for item in located:
+            extract = item["extract"]
+            table = ensure_extract_table(spark, extract=extract, run_root=run_root, catalog=catalog, staging_schema=staging_schema)
+            members.append(
+                {
+                    "datasource_id": item["datasource"]["datasource_id"],
+                    "datasource_name": item["datasource"]["datasource_name"],
+                    "extract": {key: extract[key] for key in ("package_path", "member_path", "byte_size", "key")},
+                    **table,
+                }
+            )
+        record = {"status": "LOADED", **members[0], "members": members, "recorded_at": _now()}
     write_extract_record(internal_path, record)
     return record
 
@@ -245,37 +254,61 @@ def run_number_check(
 
     if not extract_record or extract_record.get("status") != "LOADED":
         return finish((extract_record or {}).get("reason") or "the group's extract was not loaded")
-    extract_table = ".".join(quote(part) for part in extract_record["table"].split("."))
-    if not spark.catalog.tableExists(extract_record["table"]):
-        return finish("the cached extract table no longer exists; run the Datasource number check to reload it")
+    # Records written before groups loaded every member's extract hold one extract at the top level.
+    members = list(extract_record.get("members") or [extract_record])
+    for member in members:
+        if not spark.catalog.tableExists(member["table"]):
+            return finish("the cached extract table no longer exists; run the Datasource number check to reload it")
+    primary_table = ".".join(quote(part) for part in members[0]["table"].split("."))
+    for member in members:
+        member["columns"] = list(member.get("columns") or spark.table(member["table"]).columns)
+    extract_columns = members[0]["columns"]
+    # A group that combines datasources (a UNION ALL candidate) is checked on all their extracts together.
+    extract_table = primary_table if len(members) == 1 else member_relation_sql(members, extract_columns)
     suffix = f"_{label}" if label else ""
     shadow_view = (
         f"{quote(catalog)}.{quote(staging_schema)}."
-        + quote(f"shadow_{manifest['group_id'].replace('-', '_')[:36]}_{extract_record['extract']['key'][:8]}{suffix}")
+        + quote(f"shadow_{manifest['group_id'].replace('-', '_')[:36]}_{members[0]['extract']['key'][:8]}{suffix}")
     )
     result.update(
-        datasource=extract_record.get("datasource_name"),
-        extract=extract_record.get("extract"),
-        extract_table=extract_record["table"],
+        datasource=", ".join(str(member.get("datasource_name")) for member in members),
+        extract=members[0].get("extract"),
+        extract_table=members[0]["table"],
+        members=[
+            {"datasource": member.get("datasource_name"), "extract_table": member["table"], "extract": member.get("extract")}
+            for member in members
+        ],
         shadow_metric_view=shadow_view.replace("`", ""),
     )
-    extract_columns = list(extract_record.get("columns") or spark.table(extract_table).columns)
     plans: list[dict[str, Any]] = []
     try:
         output_columns = _output_columns(spark, str(metric_view.get("source") or ""))
         binding = bind_columns(
             output_columns, extract_columns, metric_view=metric_view, column_mappings=column_mappings(group_mapping)
         )
+        # Constants each UNION ALL branch sets (such as source_table) come from which member a row belongs to.
+        labels = member_labels(str(metric_view.get("source") or ""), members, group_mapping, binding["unbound"])
+        for name, expression in labels.items():
+            binding["derived"][name] = expression
+            binding["how"][name] = "label per datasource"
+        binding["unbound"] = [name for name in binding["unbound"] if name not in labels]
+        binding["computed"] = [name for name in binding.get("computed", []) if name not in labels]
         result["binding"] = binding
-        # Measures from every datasource in the group, the one with the extract first; each is translated
-        # with its own definition, over this extract's columns (the datasources share the same fields).
-        primary = extract_record.get("datasource_id")
+        # Measures from every datasource in the group, the first member first; each is translated with its
+        # own definition, over the extract columns (the datasources share the same fields).
+        primary = members[0].get("datasource_id")
         ordered = sorted(manifest["datasources"], key=lambda item: item["datasource_id"] != primary)
+        member_by_datasource = {member.get("datasource_id"): index for index, member in enumerate(members)}
         source_measures, translators = [], []
+        defined_by: dict[str, set[int]] = {}
         for position, item in enumerate(ordered):
             translators.append(FormulaTranslator(_read(item["datasource_ir_path"]), extract_columns))
             for measure in _read(item["metric_ir_path"])["measures"]:
                 source_measures.append({**measure, "_definition": position})
+                if item["datasource_id"] in member_by_datasource:
+                    defined_by.setdefault(normalized_name(measure.get("display_name")), set()).add(
+                        member_by_datasource[item["datasource_id"]]
+                    )
         plans = plan_measures(
             metric_view=metric_view,
             source_measures=source_measures,
@@ -283,6 +316,17 @@ def run_number_check(
             binding=binding,
             reference_for=lambda measure: translators[measure["_definition"]].measure_reference(measure),
         )
+        # Each reference covers the rows of the datasources that define the measure: a row count of one
+        # datasource counts that datasource's rows; a measure every datasource defines covers all rows.
+        everyone = tuple(range(len(members)))
+        for plan in plans:
+            plan["reference_members"] = sorted(defined_by.get(normalized_name(plan["measure"])) or everyone)
+
+        def reference_relation(member_indexes: tuple[int, ...]) -> str:
+            if len(members) == 1 or member_indexes == everyone:
+                return extract_table
+            return member_relation_sql(members, extract_columns, include=set(member_indexes))
+
         source_sql = shadow_source_sql(extract_table, output_columns, binding)
         spark.sql(create_metric_view_sql(shadow_view.replace("`", ""), shadow_metric_view(metric_view, source_sql)))
         dimensions = candidate_dimensions(metric_view, binding)
@@ -298,10 +342,21 @@ def run_number_check(
         result["dimensions"] = chosen
 
         def run(subset: list[dict[str, Any]], dimension: dict[str, str] | None) -> dict[str, Any]:
-            queries = comparison_queries(shadow_view=shadow_view, extract_table=extract_table, plans=subset, dimension=dimension)
-            candidate_rows = [item.asDict() for item in spark.sql(queries["candidate"]).collect()]
-            reference_rows = [item.asDict() for item in spark.sql(queries["reference"]).collect()]
-            return compare_results(subset, candidate_rows, reference_rows, grouped_by=dimension["dimension"] if dimension else None)
+            merged: dict[str, Any] = {}
+            by_members: dict[tuple[int, ...], list[dict[str, Any]]] = {}
+            for plan in subset:
+                by_members.setdefault(tuple(plan.get("reference_members") or everyone), []).append(plan)
+            for member_indexes, group_plans in by_members.items():
+                queries = comparison_queries(
+                    shadow_view=shadow_view, extract_table=reference_relation(member_indexes), plans=group_plans,
+                    dimension=dimension,
+                )
+                candidate_rows = [item.asDict() for item in spark.sql(queries["candidate"]).collect()]
+                reference_rows = [item.asDict() for item in spark.sql(queries["reference"]).collect()]
+                merged.update(
+                    compare_results(group_plans, candidate_rows, reference_rows, grouped_by=dimension["dimension"] if dimension else None)
+                )
+            return merged
 
         comparable = [plan for plan in plans if plan["comparable"]]
         comparisons, query_errors = [], {}
@@ -323,8 +378,12 @@ def run_number_check(
         result["plans"] = plans
         result["outcomes"] = measure_outcomes(plans, comparisons)
         if search_rewrites:
+            # Alternatives are checked against the combined rows, so only for measures that cover every member.
+            whole = [plan for plan in plans if tuple(plan.get("reference_members") or everyone) == everyone]
+            whole_names = {plan["measure"] for plan in whole}
             suggestions = _search_rewrites(
-                spark, metric_view=metric_view, source_sql=source_sql, plans=plans, outcomes=result["outcomes"],
+                spark, metric_view=metric_view, source_sql=source_sql, plans=whole,
+                outcomes=[outcome for outcome in result["outcomes"] if outcome["measure"] in whole_names],
                 dimensions=chosen, extract_table=extract_table, shadow_view=shadow_view,
             )
             for outcome in result["outcomes"]:

@@ -23,6 +23,10 @@ DATE_UNITS = {"year", "quarter", "month", "week", "day", "hour", "minute", "seco
 DATE_TYPES = {"date", "datetime"}
 # Functions whose result is a date, for Tableau's date - date (a number of days).
 DATE_FUNCTIONS = {"DATE", "DATEADD", "DATETRUNC", "MAKEDATE", "TODAY", "NOW"}
+# Functions whose result is text, for Tableau's string + string (concatenation in SQL).
+STRING_FUNCTIONS = {"STR", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "LTRIM", "RTRIM", "REPLACE"}
+STRING_TYPES = {"string"}
+OPERATORS = {"+", "-", "*", "/", "%", "=", "<", ">", "<=", ">=", "!=", "<>", ",", "||"}
 SQL_AGGREGATE_PATTERN = re.compile(
     r"\b(SUM|AVG|COUNT|MIN|MAX|MEDIAN|STDDEV_SAMP|STDDEV_POP|VAR_SAMP|VAR_POP)\s*\(", re.IGNORECASE
 )
@@ -217,7 +221,8 @@ class FormulaTranslator:
 
     def _reference_kind(self, name: str, seen: frozenset[str]) -> str | None:
         resolved = self._resolve(name, seen)
-        return "date" if resolved and str(resolved[1].get("datatype") or "").casefold() in DATE_TYPES else None
+        datatype = str(resolved[1].get("datatype") or "").casefold() if resolved else ""
+        return "date" if datatype in DATE_TYPES else "string" if datatype in STRING_TYPES else None
 
     def _reference(self, name: str, *, depth: int, seen: frozenset[str]) -> str:
         resolved = self._resolve(name, seen)
@@ -251,7 +256,8 @@ class FormulaTranslator:
     ) -> tuple[str, int, str | None]:
         """Translate tokens until a top-level stop symbol (',' or ')').
 
-        Returns the SQL, the stop position, and "date" when the whole sequence is a single date value.
+        Returns the SQL, the stop position, and the sequence's kind: "date" for a single date value,
+        "string" for text (a single text value or a concatenation), else None.
         """
         parts: list[str] = []
         kinds: dict[int, str] = {}
@@ -276,16 +282,21 @@ class FormulaTranslator:
                     parts.append(self._parameter(tokens[position + 2][1]))
                     position += 3
                     continue
-                if self._reference_kind(value, seen):
-                    kinds[len(parts)] = "date"
+                reference_kind = self._reference_kind(value, seen)
+                if reference_kind:
+                    kinds[len(parts)] = reference_kind
                 parts.append(self._reference(value, depth=depth, seen=seen))
             elif kind == "STRING":
+                kinds[len(parts)] = "string"
                 parts.append(_string_literal(value))
             elif kind == "NUMBER":
                 parts.append(value)
             elif kind == "WORD":
                 upper = value.upper()
-                is_call = position + 1 < len(tokens) and tokens[position + 1] == ("SYMBOL", "(")
+                # IF (...) THEN is a keyword followed by a bracket, not a function call.
+                is_call = (
+                    position + 1 < len(tokens) and tokens[position + 1] == ("SYMBOL", "(") and upper not in KEYWORDS
+                )
                 if is_call:
                     if upper in TABLE_CALCULATION_FUNCTIONS:
                         raise Untranslatable(f"table calculation {upper} is not supported")
@@ -296,6 +307,8 @@ class FormulaTranslator:
                         self.usage["date_logic"] = True
                     if upper in DATE_FUNCTIONS:
                         kinds[len(parts)] = "date"
+                    elif upper in STRING_FUNCTIONS:
+                        kinds[len(parts)] = "string"
                     parts.append(FUNCTIONS[upper](arguments))
                     continue
                 if upper not in KEYWORDS:
@@ -322,7 +335,26 @@ class FormulaTranslator:
             else:
                 raise Untranslatable(f"unsupported symbol {value!r}")
             position += 1
-        return self._date_differences(parts, kinds), position, ("date" if len(parts) == 1 and kinds.get(0) else None)
+        parts, is_text = self._operators(parts, kinds)
+        sequence_kind = kinds.get(0) if len(parts) == 1 else ("string" if is_text else None)
+        return self._date_differences(parts, kinds), position, sequence_kind
+
+    @staticmethod
+    def _operators(parts: list[str], kinds: dict[int, str]) -> tuple[list[str], bool]:
+        """Tableau operator meanings that differ in SQL; returns the parts and whether they join text.
+
+        x / 0 is empty (NULL) in Tableau but an error in Databricks, so the divisor becomes NULLIF(divisor, 0);
+        the part after / is always a whole operand (a field, literal, call, or bracket). Text + text joins
+        the text, which is || in SQL.
+        """
+        output, is_text = list(parts), False
+        for index, part in enumerate(parts):
+            if part == "/" and index + 1 < len(parts) and parts[index + 1] not in OPERATORS:
+                output[index + 1] = f"NULLIF({parts[index + 1]}, 0)"
+            elif part == "+" and "string" in (kinds.get(index - 1), kinds.get(index + 1)):
+                output[index] = "||"
+                is_text = True
+        return output, is_text
 
     def _date_differences(self, parts: list[str], kinds: dict[int, str]) -> str:
         """Tableau's date - date is a number of days; in Databricks it is an interval, so use DATEDIFF."""

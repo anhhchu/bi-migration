@@ -15,7 +15,10 @@ record = prepare_extract(
     catalog=dbutils.widgets.get("catalog").strip(),
     staging_schema=dbutils.widgets.get("staging_schema").strip(),
 )
-summary = {key: record.get(key) for key in ("status", "reason", "datasource_name", "table", "loaded_now")}
+summary = {key: record.get(key) for key in ("status", "reason")}
+summary["extracts"] = [
+    {key: member.get(key) for key in ("datasource_name", "table", "loaded_now")} for member in record.get("members", [])
+]
 print("=== Load extracts ===")
 print(format_notebook_result(summary))
 dbutils.notebook.exit(format_notebook_result(summary))

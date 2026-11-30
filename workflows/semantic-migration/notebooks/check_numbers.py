@@ -35,9 +35,10 @@ print(f"Definition:   {group_path / 'metric-view.yaml'}")
 # 1. The group's extract, loaded once into the staging schema (reused while it exists).
 extract_record = prepare_extract(spark, group_path=group_path, catalog=catalog, staging_schema=staging_schema)
 if extract_record["status"] == "LOADED":
-    print(f"Datasource:   {extract_record['datasource_name']}")
-    print(f"Extract:      {extract_record['extract']['member_path']} in {Path(extract_record['extract']['package_path']).name}")
-    print(f"Extract table: {extract_record['table']} ({'loaded now' if extract_record['loaded_now'] else 'cached'})")
+    for member in extract_record.get("members") or [extract_record]:
+        print(f"Datasource:   {member['datasource_name']}")
+        print(f"  Extract:       {member['extract']['member_path']} in {Path(member['extract']['package_path']).name}")
+        print(f"  Extract table: {member['table']} ({'loaded now' if member['loaded_now'] else 'cached'})")
 # 2. The shadow Metric View and the comparisons.
 result = run_number_check(
     spark,

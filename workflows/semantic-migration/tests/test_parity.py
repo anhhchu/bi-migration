@@ -1,14 +1,21 @@
+from datetime import date
+
 from datasource_semantic_migration.parity import (
     bind_columns,
+    branch_literals,
+    branch_table,
     choose_dimensions,
     compare_results,
     comparison_queries,
     measure_outcomes,
+    member_labels,
+    member_relation_sql,
     parity_summary,
     plan_measures,
     shadow_metric_view,
     shadow_source_sql,
     source_lineage,
+    union_branches,
 )
 
 METRIC_VIEW = {
@@ -174,3 +181,73 @@ def test_spark_decimals_and_dates_are_stored_as_json(tmp_path):
 
     path = write_json_artifact({"total": Decimal("12420"), "when": datetime.date(2024, 1, 1), "results": results}, tmp_path / "x.json")
     assert json.loads(path.read_text())["total"] == 12420
+
+
+def test_dates_and_text_are_compared_by_equality_not_treated_as_empty():
+    plans = [
+        {"measure": "Maximum Date", "comparable": True, "family": "MAX"},
+        {"measure": "Trend", "comparable": True, "family": "CALCULATION"},
+        {"measure": "Label", "comparable": True, "family": "CALCULATION"},
+    ]
+    candidate = [{"g": "credit", "m0": date(2024, 12, 31), "m1": "Increase", "m2": "$0.0"}]
+    reference = [{"g": "credit", "m0": date(2024, 12, 31), "m1": "Increase", "m2": "$0"}]
+    results = compare_results(plans, candidate, reference, grouped_by="Card")
+    assert results["Maximum Date"]["status"] == "EXACT"
+    assert results["Trend"]["status"] == "EXACT"
+    assert results["Label"]["status"] == "MISMATCH"
+    assert results["Label"]["differences"] == [{"group": "credit", "candidate": "$0.0", "reference": "$0"}]
+
+
+UNION_SOURCE = """SELECT * FROM (
+  SELECT datetime_req, card_brand AS Card_Brand, 'pos_transactions' AS source_table
+  FROM main.cards.pos_transactions WHERE card_brand IS NOT NULL
+  UNION ALL
+  SELECT datetime_req, card_brand AS Card_Brand, 'web_transactions' AS source_table
+  FROM `main`.`cards`.`web_transactions`
+)"""
+CARD_MAPPING = {
+    "table_mappings": [
+        {"source": {"datasource": "POS transactions"}, "target": {"table": "main.cards.pos_transactions"}},
+        {"source": {"datasource": "Web transactions"}, "target": {"table": "main.cards.web_transactions"}},
+    ]
+}
+CARD_MEMBERS = [
+    {"datasource_name": "POS transactions", "table": "c.stage.extract_pos", "columns": ["datetime_req", "card_brand"]},
+    {"datasource_name": "Web transactions", "table": "c.stage.extract_web", "columns": ["Datetime Req", "card_brand"]},
+]
+
+
+def test_union_branches_tables_and_constants_are_read_from_the_source():
+    branches = union_branches(UNION_SOURCE)
+    assert [branch_table(branch) for branch in branches] == ["main.cards.pos_transactions", "main.cards.web_transactions"]
+    assert [branch_literals(branch) for branch in branches] == [
+        {"source_table": "'pos_transactions'"}, {"source_table": "'web_transactions'"}
+    ]
+    assert union_branches("SELECT a FROM t WHERE b IN (SELECT 1 UNION ALL SELECT 2)") == []
+
+
+def test_each_member_gets_its_branch_constant_and_its_own_rows():
+    labels = member_labels(UNION_SOURCE, CARD_MEMBERS, CARD_MAPPING, ["source_table"])
+    assert labels == {"source_table": "CASE `_member` WHEN 0 THEN 'pos_transactions' WHEN 1 THEN 'web_transactions' END"}
+    # Without a mapping to tell the branches apart, nothing is guessed.
+    assert member_labels(UNION_SOURCE, CARD_MEMBERS, {}, ["source_table"]) == {}
+
+    relation = member_relation_sql(CARD_MEMBERS, ["datetime_req", "card_brand"])
+    assert relation == (
+        "(SELECT `datetime_req` AS `datetime_req`, `card_brand` AS `card_brand`, 0 AS `_member` FROM `c`.`stage`.`extract_pos`"
+        " UNION ALL SELECT `Datetime Req` AS `datetime_req`, `card_brand` AS `card_brand`, 1 AS `_member` FROM `c`.`stage`.`extract_web`)"
+        " AS extract_rows"
+    )
+    assert "extract_web" not in member_relation_sql(CARD_MEMBERS, ["card_brand"], include={0})
+
+
+def test_a_column_the_source_computes_is_not_reported_as_a_missing_mapping():
+    outputs = [("datetime_req", "date"), ("Card_Brand", "string"), ("source_table", "string")]
+    view = {"source": UNION_SOURCE, "measures": [{"name": "POS rows", "expr": "COUNT(1) FILTER (WHERE source_table = 'pos_transactions')"}]}
+    binding = bind_columns(outputs, ["datetime_req", "card_brand"], metric_view=view)
+    assert binding["unbound"] == ["source_table"] and binding["computed"] == ["source_table"]
+    plans = plan_measures(
+        metric_view=view, source_measures=[{"display_name": "POS rows"}], output_columns=outputs, binding=binding,
+        reference_for=lambda source: ("COUNT(*)", "ROW_COUNT"),
+    )
+    assert "computed by the candidate's source query" in plans[0]["reason"]

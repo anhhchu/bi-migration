@@ -123,3 +123,26 @@ def test_references_with_nested_calculations_parameters_or_dates_are_not_trusted
     assert nested[2] is False and parameter[2] is False
     shifted = translator.measure_reference(_measure("SUM(IF YEAR([Ship Date]) = 2024 THEN [Amount] END)", "AGGREGATE"))
     assert shifted[2] is False
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected"),
+    [
+        # Tableau returns empty for x / 0; Databricks raises DIVIDE_BY_ZERO.
+        ("SUM([Amount]) / SUM([Amount])", "SUM(`Amount`) / NULLIF(SUM(`Amount`), 0)"),
+        ("([Amount] - 1) / ([Amount] + 1) * 100", "(`Amount` - 1) / NULLIF((`Amount` + 1), 0) * 100"),
+        # A unary minus after / is left alone rather than wrapped on its own.
+        ("[Amount] / -2", "`Amount` / - 2"),
+        # Text + text joins the text.
+        ('"$" + STR(ROUND(SUM([Amount]), 1)) + "M"', "'$' || CAST(ROUND(SUM(`Amount`), 1) AS STRING) || 'M'"),
+        ("[Metric Type] + ' total'", "`Metric Type` || ' total'"),
+        ("[Amount] + 1", "`Amount` + 1"),
+        # IF followed by a bracket is the IF keyword, not a function.
+        ("IF ([Amount] > 0) THEN 1 ELSE 0 END", "CASE WHEN (`Amount` > 0) THEN 1 ELSE 0 END"),
+    ],
+)
+def test_translation_keeps_tableau_meaning_of_division_text_and_if(formula, expected):
+    translator = FormulaTranslator(
+        {**IR, "fields": [*IR["fields"][:1], {**IR["fields"][1], "datatype": "string"}, *IR["fields"][2:]]}, COLUMNS
+    )
+    assert translator.translate(formula) == expected

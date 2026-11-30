@@ -124,6 +124,85 @@ def _select_list(source_sql: str) -> list[str]:
     return []
 
 
+def _top_level_keyword_positions(text: str, pattern: str) -> list[tuple[int, int]]:
+    """(start, end) of a keyword pattern outside parentheses and quotes."""
+    positions, depth, quote_character, index = [], 0, None, 0
+    regex = re.compile(pattern, flags=re.IGNORECASE)
+    while index < len(text):
+        character = text[index]
+        if quote_character:
+            if character == quote_character:
+                quote_character = None
+        elif character in "'`\"":
+            quote_character = character
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif depth == 0:
+            match = regex.match(text, index)
+            if match and (index == 0 or not (text[index - 1].isalnum() or text[index - 1] == "_")):
+                positions.append((match.start(), match.end()))
+                index = match.end()
+                continue
+        index += 1
+    return positions
+
+
+def union_branches(source_sql: str) -> list[str]:
+    """The SELECT branches of a UNION ALL source (inside an optional SELECT * FROM (...) wrapper), or []."""
+    text = (source_sql or "").strip().rstrip(";").strip()
+    wrapper = re.fullmatch(
+        r"SELECT\s+\*\s+FROM\s*\((?P<inner>.*)\)\s*(?:AS\s+)?(?:`[^`]+`|[A-Za-z_]\w*)?", text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if wrapper:
+        text = wrapper.group("inner").strip()
+    positions = _top_level_keyword_positions(text, r"UNION\s+ALL\b")
+    if not positions:
+        return []
+    bounds = [0, *(edge for start, end in positions for edge in (start, end)), len(text)]
+    return [text[bounds[index]:bounds[index + 1]].strip() for index in range(0, len(bounds), 2)]
+
+
+def branch_table(branch_sql: str) -> str | None:
+    """The table a SELECT branch reads (the first item after its top-level FROM), unquoted."""
+    positions = _top_level_keyword_positions(branch_sql, r"FROM\b")
+    if not positions:
+        return None
+    match = re.match(r"\s*((?:`[^`]+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:`[^`]+`|[A-Za-z_][\w$]*))*)", branch_sql[positions[0][1]:])
+    if not match:
+        return None
+    return ".".join(_unquote(part.strip()) for part in re.split(r"\.(?=(?:[^`]*`[^`]*`)*[^`]*$)", match.group(1)))
+
+
+LITERAL_ITEM = re.compile(
+    r"('(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|TRUE|FALSE|NULL)\s+AS\s+(`[^`]+`|[A-Za-z_]\w*)", re.IGNORECASE | re.DOTALL
+)
+
+
+def branch_literals(branch_sql: str) -> dict[str, str]:
+    """Output columns a SELECT branch sets to a constant, such as 'pos_transactions' AS source_table."""
+    literals = {}
+    for item in _select_list(branch_sql):
+        match = LITERAL_ITEM.fullmatch(item.strip())
+        if match:
+            literals[_unquote(match.group(2))] = match.group(1)
+    return literals
+
+
+def computed_outputs(source_sql: str) -> set[str]:
+    """Output columns the source computes (any select item that is not a plain column), by column key."""
+    branches = union_branches(source_sql) or [source_sql]
+    computed = set()
+    for branch in branches:
+        for item in _select_list(branch):
+            alias = re.search(r"\s+AS\s+(`[^`]+`|[A-Za-z_]\w*)\s*$", item, flags=re.IGNORECASE)
+            if alias and not re.fullmatch(r"(?:\w+\.)?`?\w+`?", item[: alias.start()].strip()):
+                computed.add(column_key(_unquote(alias.group(1))))
+    return computed
+
+
 def derived_columns(source_sql: str, bound: dict[str, str]) -> dict[str, str]:
     """Output columns the candidate computes in its source, rewritten to read the extract.
 
@@ -210,11 +289,15 @@ def bind_columns(
         for name, expression in derived_columns(str(metric_view.get("source") or ""), bound).items()
         if name in {output for output, _ in output_columns}
     }
+    unbound = [name for name, _ in output_columns if name not in bound and name not in derived]
+    computed = computed_outputs(str(metric_view.get("source") or ""))
     return {
         "bound": bound,
         "how": how,
         "derived": derived,
-        "unbound": [name for name, _ in output_columns if name not in bound and name not in derived],
+        "unbound": unbound,
+        # Unbound columns the source computes (labels, expressions): a column mapping cannot supply them.
+        "computed": [name for name in unbound if column_key(name) in computed],
     }
 
 
@@ -234,6 +317,74 @@ def shadow_source_sql(extract_table: str, output_columns: list[tuple[str, str]],
         for name, data_type in output_columns
     ]
     return "SELECT " + ", ".join(items) + f" FROM {extract_table}"
+
+
+MEMBER_COLUMN = "_member"
+
+
+def _quote_table(name: str) -> str:
+    return ".".join(quote(part) for part in name.split("."))
+
+
+def member_relation_sql(members: list[dict[str, Any]], columns: list[str], include: set[int] | None = None) -> str:
+    """The rows of several member extracts as one relation, for groups that combine datasources.
+
+    Columns are the first member's; other members supply the column with the same normalized name, or NULL.
+    `_member` is each row's member position, so labels and reference values can tell the members apart.
+    """
+    selects = []
+    for index, member in enumerate(members):
+        if include is not None and index not in include:
+            continue
+        by_key = {column_key(name): name for name in member["columns"]}
+        items = [
+            f"{quote(by_key[column_key(name)])} AS {quote(name)}" if column_key(name) in by_key else f"NULL AS {quote(name)}"
+            for name in columns
+        ]
+        selects.append(f"SELECT {', '.join(items)}, {index} AS {quote(MEMBER_COLUMN)} FROM {_quote_table(member['table'])}")
+    return "(" + " UNION ALL ".join(selects) + ") AS extract_rows"
+
+
+def member_labels(
+    source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any], columns: list[str]
+) -> dict[str, str]:
+    """For columns each UNION ALL branch of the source sets to a constant (such as 'pos_transactions' AS
+    source_table): the constant for each member's rows, as an expression on `_member`.
+
+    A branch belongs to the member whose datasource the table mapping maps to the branch's table. Only
+    columns with a constant for every member are returned.
+    """
+    branches = union_branches(source_sql)
+    if not branches:
+        return {}
+    datasource_by_table: dict[str, str] = {}
+    for entry in (group_mapping or {}).get("table_mappings", []):
+        table = str((entry.get("target") or {}).get("table") or "").casefold()
+        datasource = normalized_name((entry.get("source") or {}).get("datasource"))
+        if table and datasource:
+            datasource_by_table[table] = datasource
+    member_by_datasource = {normalized_name(member.get("datasource_name")): index for index, member in enumerate(members)}
+    values: dict[str, dict[int, str]] = {}
+    for branch in branches:
+        table = (branch_table(branch) or "").casefold()
+        datasource = datasource_by_table.get(table) or next(
+            (name for mapped, name in datasource_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
+            None,
+        )
+        member = member_by_datasource.get(datasource or "")
+        if member is None:
+            continue
+        for column, literal in branch_literals(branch).items():
+            values.setdefault(column_key(column), {})[member] = literal
+    labels = {}
+    for name in columns:
+        per_member = values.get(column_key(name), {})
+        if per_member and len(per_member) == len(members):
+            labels[name] = (
+                per_member[0] if len(members) == 1
+                else f"CASE {quote(MEMBER_COLUMN)} " + " ".join(f"WHEN {index} THEN {literal}" for index, literal in sorted(per_member.items())) + " END"
+            )
+    return labels
 
 
 def shadow_metric_view(candidate: dict[str, Any], source_sql: str) -> dict[str, Any]:
@@ -283,8 +434,15 @@ def plan_measures(
         }
         missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         source = sources.get(normalized_name(name))
-        if missing:
-            plan["reason"] = f"Column(s) {', '.join(missing)} not found in the extract; add a column mapping."
+        computed = [name for name in missing if name in set(binding.get("computed", []))]
+        if missing and len(computed) == len(missing):
+            plan["reason"] = (
+                f"Column(s) {', '.join(missing)} are computed by the candidate's source query, not read from a "
+                "Tableau field, and could not be rebuilt from the extract."
+            )
+        elif missing:
+            fields = [name for name in missing if name not in computed]
+            plan["reason"] = f"Column(s) {', '.join(fields)} not found in the extract; add a column mapping."
         elif source is None:
             plan["reason"] = "No matching measure in the source definition."
         else:
@@ -362,11 +520,24 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def _comparable(value: Any) -> Any:
+    """A number as float; text, booleans, and dates (as ISO text) as themselves, compared by equality."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    number = _number(value)
+    return number if number is not None else _plain(value)
+
+
 def values_match(candidate: Any, reference: Any, family: str) -> tuple[bool, bool]:
-    """(matches, exactly) for one value pair; nulls and zero totals count as equal."""
-    left, right = _number(candidate), _number(reference)
+    """(matches, exactly) for one value pair; nulls and zero totals count as equal.
+
+    Numbers match within the family's tolerance; dates and text must be equal.
+    """
+    left, right = _comparable(candidate), _comparable(reference)
     if left is None and right is None:
         return True, True
+    if not all(value is None or isinstance(value, float) for value in (left, right)):
+        return left == right, True
     if left is None or right is None:
         return (left or 0.0) == (right or 0.0), True
     if left == right:
@@ -420,7 +591,7 @@ def compare_results(
             if not matches:
                 differences.append(pair)
         # Both sides empty everywhere would "match" without proving anything.
-        all_empty = all(_number(pair["candidate"]) is None and _number(pair["reference"]) is None for pair in values)
+        all_empty = all(pair["candidate"] is None and pair["reference"] is None for pair in values)
         results[plan["measure"]] = {
             "grouped_by": grouped_by,
             "status": "EMPTY" if all_empty else "MISMATCH" if differences else ("EXACT" if exact else "WITHIN_TOLERANCE"),
