@@ -491,30 +491,66 @@ COVERAGE_GATE_GUIDE = {
         "numerator": "translated_metric_count",
         "denominator": "source_business_metric_count",
         "threshold": "overall_metric_translation_coverage",
-        "definition": "Source business metrics with a matching target Metric View measure.",
+        "definition": "{source} measures that exist in the Metric View.",
     },
     "governed_disposition_coverage": {
         "label": "Governed Disposition Coverage",
         "numerator": "governed_metric_count",
         "denominator": "source_business_metric_count",
         "threshold": "governed_disposition_coverage",
-        "definition": "Source metrics that either pass or have an explicit governed exclusion/not-comparable disposition.",
+        "definition": "Measures either translated or left out on purpose with a stated reason.",
     },
     "evidence_coverage": {
         "label": "Evidence Coverage",
         "numerator": "evidenced_metric_count",
         "denominator": "evidence_candidate_count",
         "threshold": "retained_metric_evidence_coverage",
-        "definition": "Source metrics with retained passing evidence, not counting measures left out on purpose. Semantic-only evidence proves structure, not {source} numeric parity.",
+        "definition": "Measures that passed the structure checks (aggregation, grain, references). Not numbers: see Number Parity.",
     },
     "measure_queryability": {
         "label": "Measure Queryability",
         "numerator": "query_pass_count",
         "denominator": "query_candidate_count",
         "threshold": "measure_queryability",
-        "definition": "Translated target measures whose generated MEASURE query executed successfully. NOT_RUN is not a pass.",
+        "definition": "Measures whose query ran without error.",
     },
 }
+NUMBER_PARITY_GATE = {
+    "label": "Number Parity",
+    "definition": (
+        "Measures whose numbers match {source} on the {source} extract's data. Fails if any measure gives a different "
+        "number; measures that could not be compared are counted separately, with the reason in Number checks."
+    ),
+}
+
+
+def _number_parity_gate(before: dict[str, Any], after: dict[str, Any], source: str) -> dict[str, Any] | None:
+    """The Number Parity gate from the number check counts in coverage, or None for older runs without them."""
+    if "number_compared_count" not in after:
+        return None
+    guide = fill_source(NUMBER_PARITY_GATE, source)
+
+    def formula(coverage: dict[str, Any]) -> str:
+        compared = int(coverage.get("number_compared_count", 0))
+        not_compared = int(coverage.get("number_not_compared_count", 0))
+        text = f"{int(coverage.get('number_matched_count', 0))}/{compared} matched" if compared else "none compared"
+        return text + (f", {not_compared} not compared" if not_compared else "")
+
+    run = bool(after.get("number_check_run")) and int(after.get("number_compared_count", 0)) > 0
+    mismatches = int(after.get("number_mismatch_count", 0))
+    return {
+        "metric": "number_parity",
+        "label": guide["label"],
+        "definition": guide["definition"],
+        "status": "PASS" if run and not mismatches else "FAIL" if run else "NOT_RUN",
+        "before": float(before.get("number_parity", 0)),
+        "after": float(after.get("number_parity", 0)),
+        "threshold": 1.0,
+        "passed": run and not mismatches,
+        "before_formula": formula(before) if "number_compared_count" in before else "—",
+        "after_formula": formula(after),
+        "gap_count": mismatches,
+    }
 
 
 def _coverage_gate_details(
@@ -546,8 +582,12 @@ def _coverage_gate_details(
                 "before_formula": f"{before_numerator}/{before_denominator}" if before_denominator else "0/0",
                 "after_formula": f"{numerator}/{denominator}" if denominator else "0/0",
                 "gap_count": max(required - numerator, 0),
+                "status": "PASS" if value >= threshold else "FAIL",
             }
         )
+    number_parity = _number_parity_gate(before, after, source)
+    if number_parity:
+        details.append(number_parity)
     return details
 
 
@@ -590,7 +630,7 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
     policy = summary.get("policy") or evaluation.get("policy") or {}
     scorecards = [_scorecard_explanation(item, source) for item in evaluation.get("scorecards", [])]
     gates = _coverage_gate_details(before, after, policy, source)
-    failed_gates = [item for item in gates if not item["passed"]]
+    failed_gates = [item for item in gates if item.get("status") == "FAIL"]
     blocking_findings = [_scorecard_explanation(item, source) for item in evaluation.get("blocking_findings", [])]
     not_run = [item for item in scorecards if item["query_detail"]["status"] == "NOT_RUN"]
     not_applicable = [item for item in scorecards if item["query_detail"]["status"] == "NOT_APPLICABLE"]
@@ -673,8 +713,10 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
 def render_repair_html(review: dict[str, Any]) -> str:
     coverage_parts = []
     for item in review["coverage_gates"]:
-        result_label = "PASS" if item["passed"] else f"FAIL — {item['gap_count']} metric(s) short"
-        result_class = "pass" if item["passed"] else "fail"
+        status = item.get("status") or ("PASS" if item["passed"] else "FAIL")
+        short = "different number(s)" if item.get("metric") == "number_parity" else "metric(s) short"
+        result_label = {"PASS": "PASS", "NOT_RUN": "NOT RUN"}.get(status, f"FAIL — {item['gap_count']} {short}")
+        result_class = {"PASS": "pass", "NOT_RUN": "warn"}.get(status, "fail")
         coverage_parts.append(
             f"<tr><td><strong>{escape(item['label'])}</strong><br><small>{escape(item['definition'])}</small></td>"
             f"<td>{escape(item['before_formula'])}<br>{item['before']:.1%}</td>"
@@ -741,7 +783,7 @@ def render_repair_html(review: dict[str, Any]) -> str:
         "<style>body{font:14px system-ui;margin:0;background:#f5f6f7;color:#0b2026}main{max-width:1100px;margin:auto;padding:32px}"
         "section{background:white;border:1px solid #dce0e2;border-radius:8px;padding:20px;margin-top:18px}"
         "h1{font-size:30px}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #e7e9ea;padding:9px;text-align:left;vertical-align:top}"
-        "th{background:#f7f8f9}.badge{color:#b52815;font-weight:700}.pass{color:#237804;font-weight:700}.fail{color:#b52815;font-weight:700}"
+        "th{background:#f7f8f9}.badge{color:#b52815;font-weight:700}.pass{color:#237804;font-weight:700}.fail{color:#b52815;font-weight:700}.warn{color:#ad6800;font-weight:700}"
         "small{color:#5d6b70}code{overflow-wrap:anywhere}details{margin-top:6px}</style></head><body><main>"
         f"<p>Semantic group: {escape(str(review['group_id']))}</p><h1>Metric View repair review</h1>"
         f"<p class='badge'>{escape(str(review['status']))}</p><p>{escape(review['headline'])}</p>"

@@ -432,6 +432,20 @@ def evaluate_candidate(
         "evidence_coverage": len(passed) / evidence_candidates if evidence_candidates else (1.0 if total else 0.0),
         "measure_queryability": len(query_passed) / len(translated) if translated else 0.0,
     }
+    # Number parity: measures compared with Tableau's numbers on the extract, and how many matched.
+    parity_outcomes = (parity or {}).get("outcomes", [])
+    matched = sum(item.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"} for item in parity_outcomes)
+    mismatched = sum(item.get("status") == "FAILED_VALUE" for item in parity_outcomes)
+    coverage.update(
+        {
+            "number_check_run": bool(parity_outcomes),
+            "number_compared_count": matched + mismatched,
+            "number_matched_count": matched,
+            "number_mismatch_count": mismatched,
+            "number_not_compared_count": len(parity_outcomes) - matched - mismatched,
+            "number_parity": matched / (matched + mismatched) if matched + mismatched else 0.0,
+        }
+    )
     blocking = [
         item
         for item in scorecards
@@ -454,6 +468,8 @@ def evaluate_candidate(
         "measure_queryability": coverage["measure_queryability"] >= policy["measure_queryability"],
         "unsafe_relationship_count": len(relationship_blockers) <= policy["unsafe_relationship_count"],
         "blocking_finding_count": len(blocking) <= policy["blocking_finding_count"],
+        # A different number blocks; measures that could not be compared are reported, not failed.
+        "number_parity": mismatched == 0,
     }
     if all(gates.values()):
         readiness = "READY"
@@ -682,6 +698,7 @@ def evaluate_progress(before: dict[str, Any], after: dict[str, Any]) -> dict[str
         "governed_metric_count",
         "evidenced_metric_count",
         "query_pass_count",
+        "number_matched_count",
     )
     before_coverage = before.get("coverage", {})
     after_coverage = after.get("coverage", {})

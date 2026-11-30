@@ -455,10 +455,14 @@ type SemanticGroupReview = {
     decision_reasons?: string[];
     coverage_gates?: Array<{
       key?: string;
+      metric?: string;
       label?: string;
       definition?: string;
+      status?: 'PASS' | 'FAIL' | 'NOT_RUN';
       before?: number;
       after?: number;
+      before_formula?: string;
+      after_formula?: string;
       threshold?: number;
       passed?: boolean;
       gap_count?: number;
@@ -2112,6 +2116,13 @@ function GroupMembership({ summary }: { summary: SemanticGroupReview['sourceSumm
   );
 }
 
+function gateResult(gate: { metric?: string; status?: string; passed?: boolean; gap_count?: number }) {
+  const status = gate.status ?? (gate.passed ? 'PASS' : 'FAIL');
+  if (status === 'PASS') return 'Pass';
+  if (status === 'NOT_RUN') return 'Not run';
+  if (!gate.gap_count) return 'Fail';
+  return gate.metric === 'number_parity' ? `Fail · ${gate.gap_count} different` : `Fail · ${gate.gap_count} short`;
+}
 function SemanticGroupReviewPanel({
   review,
   awaitingApproval = false,
@@ -2298,24 +2309,28 @@ function SemanticGroupReviewPanel({
                         </TableHeader>
                         <TableBody>
                           {gates.map((gate) => (
-                            <TableRow key={gate.key ?? gate.label}>
+                            <TableRow key={gate.metric ?? gate.key ?? gate.label}>
                               <TableCell>
                                 <strong>{gate.label}</strong>
                                 <small>{gate.definition}</small>
                               </TableCell>
                               <TableCell>
-                                {gate.before !== undefined ? `${(gate.before * 100).toFixed(1)}%` : '—'}
+                                {gate.status === 'NOT_RUN' || gate.before === undefined
+                                  ? '—'
+                                  : `${(gate.before * 100).toFixed(1)}%`}
+                                {gate.before_formula ? <small>{gate.before_formula}</small> : null}
                               </TableCell>
                               <TableCell>
-                                {gate.after !== undefined ? `${(gate.after * 100).toFixed(1)}%` : '—'}
+                                {gate.status === 'NOT_RUN' || gate.after === undefined
+                                  ? '—'
+                                  : `${(gate.after * 100).toFixed(1)}%`}
+                                {gate.after_formula ? <small>{gate.after_formula}</small> : null}
                               </TableCell>
                               <TableCell>
                                 {gate.threshold !== undefined ? `${(gate.threshold * 100).toFixed(1)}%` : '—'}
                               </TableCell>
                               <TableCell>
-                                <Badge variant="outline">
-                                  {gate.passed ? 'Pass' : `Fail${gate.gap_count ? ` · ${gate.gap_count} short` : ''}`}
-                                </Badge>
+                                <Badge variant="outline">{gateResult(gate)}</Badge>
                               </TableCell>
                             </TableRow>
                           ))}

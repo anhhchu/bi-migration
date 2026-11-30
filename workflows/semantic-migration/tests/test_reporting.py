@@ -355,3 +355,32 @@ def test_repair_report_shows_the_genie_decision():
 
     assert review["genie_decision"] == decision
     assert "Genie repair decision" in html and "Sent to Genie" in html and "The Metric View has no measure for it." in html
+
+
+def test_number_parity_gate_counts_matches_and_shows_what_was_not_compared():
+    coverage = {
+        "translation_coverage": 1.0, "translated_metric_count": 26, "source_business_metric_count": 26,
+        "number_check_run": True, "number_compared_count": 11, "number_matched_count": 11,
+        "number_mismatch_count": 0, "number_not_compared_count": 15, "number_parity": 1.0,
+    }
+    summary = {"status": "NO_PROGRESS", "readiness": "NEEDS_REPAIR", "coverage_before": coverage, "coverage_after": coverage,
+               "attempt_dir": "/Volumes/main/bi/a"}
+    review = build_repair_review(summary=summary, evaluation={"scorecards": [], "blocking_findings": []})
+    gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
+    assert gate["passed"] and gate["status"] == "PASS"
+    assert gate["after_formula"] == "11/11 matched, 15 not compared"
+    assert "match Tableau" in gate["definition"]
+
+    mismatch = {**coverage, "number_matched_count": 10, "number_mismatch_count": 1, "number_parity": 10 / 11}
+    review = build_repair_review(summary={**summary, "coverage_after": mismatch}, evaluation={"scorecards": [], "blocking_findings": []})
+    gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
+    assert gate["status"] == "FAIL" and gate["gap_count"] == 1
+    assert "FAIL — 1 different number(s)" in render_repair_html(review)
+
+    not_run = {**coverage, "number_check_run": False, "number_compared_count": 0, "number_matched_count": 0}
+    review = build_repair_review(summary={**summary, "coverage_after": not_run}, evaluation={"scorecards": [], "blocking_findings": []})
+    gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
+    assert gate["status"] == "NOT_RUN" and not gate["passed"]
+    # Older summaries without number check counts show no Number Parity gate.
+    review = build_repair_review(summary={**summary, "coverage_after": {"translation_coverage": 1.0}}, evaluation={"scorecards": []})
+    assert all(item["metric"] != "number_parity" for item in review["coverage_gates"])
