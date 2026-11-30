@@ -286,6 +286,17 @@ def _add_parity_items(
         automatic.append({"title": name, "detail": f"Numbers match the {source} extract."})
 
 
+DISPLAY_ONLY_DETAIL = (
+    "Display format not carried over (arrows, symbols, or a date style); the values are the same as in {source}. "
+    "A Metric View format cannot show it: recreate it in the dashboard that shows the measure if you need it."
+)
+
+
+def is_display_only(approximation: dict[str, Any]) -> bool:
+    """Whether an import approximation changes only how a value is shown. Unlabelled ones count as value changes."""
+    return str(approximation.get("kind") or "").strip().casefold() == "display"
+
+
 def build_action_groups(
     *,
     scorecard_evaluation: dict[str, Any] | None,
@@ -421,10 +432,17 @@ def build_action_groups(
             needs_people.append(entry)
 
     for entry in approximations:
+        name = str(entry.get("name") or "Approximation")
+        if is_display_only(entry):
+            # How the value is shown (arrows, symbols, date styles), not the value: nothing for a person to decide.
+            automatic.append({"title": name, "detail": DISPLAY_ONLY_DETAIL.format(source=source)})
+            continue
         buckets["business_definition"].append(
             _item(
-                str(entry.get("name") or "Approximation"), str(entry.get("detail") or "Translated approximately."),
-                "Translated with a difference in form only (for example Yes/No for a boolean). Confirm reports can show it this way, or correct it in metric-view.yaml.",
+                name, str(entry.get("detail") or "Translated approximately."),
+                f"The values look different from {source} (for example a number shown as text, or Yes/No for a boolean). "
+                "Keep it if reports can use the values this way, or remove it from metric-view.yaml and let the "
+                "dashboard format the value.",
                 blocking=False,
             )
         )

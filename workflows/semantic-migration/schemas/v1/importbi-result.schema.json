@@ -42,6 +42,10 @@
         "required": ["name", "detail"],
         "properties": {
           "name": {"type": "string", "minLength": 1},
+          "kind": {
+            "enum": ["display", "value"],
+            "description": "display: only how the value is shown differs (format, symbols); value: the values look different (text from STR(), Yes/No). Missing counts as value."
+          },
           "detail": {"type": "string", "minLength": 1}
         }
       }

@@ -21,6 +21,6 @@ Write JSON to `{{importbi_result_path}}` matching `schemas/v1/importbi-result.sc
 - `items_not_translated` — list of objects with `name` and `reason` for every Tableau field left out.
 - `source_tables_used` — list of physical tables the Metric View reads.
 - `notes` — list of strings.
-- Optional: `parameters_created` (list of names) and `approximations` (objects with `name` and `detail`) for translated items that differ from the source only in form, never in results.
+- Optional: `parameters_created` (list of names) and `approximations` (objects with `name`, `kind`, and `detail`) for translated items that differ from the source only in form, never in results. Set `kind` to `display` when only how the value is shown differs (number or date format, arrows or other symbols, colors) and the values are identical; set it to `value` when the values themselves look different (for example text built with STR(), or Yes/No instead of true/false).
 
 If no Metric View is saved, write `FAILED` and fail the task.

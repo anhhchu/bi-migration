@@ -8,6 +8,7 @@ from .action_items import (
     build_action_groups,
     entry_field_count,
     entry_names,
+    is_display_only,
     plain_language,
     reconcile_import_exclusions,
 )
@@ -248,14 +249,16 @@ def build_group_review(
             f"group_path={group['group_path']}. Repair redeploys the Metric View and re-checks it."
         )
         actions.append(aggregation_action)
-    if approximations:
+    value_approximations = [item for item in approximations if not is_display_only(item)]
+    if value_approximations:
         actions.append(
             _action(
                 "review_approximations",
                 "REVIEW",
-                "Review differences in form",
-                "These measures and fields give the same results as the source but are shown differently, for example Yes/No for a boolean. Confirm each one suits your reports.",
-                [item.get("name", "Unnamed approximation") for item in approximations],
+                "Review values that look different",
+                "These fields' values look different from the source, for example a number shown as text or Yes/No for a "
+                "boolean. Keep each one if reports can use it this way, or remove it and let the dashboard format the value.",
+                [item.get("name", "Unnamed approximation") for item in value_approximations],
             )
         )
     # Measures the import left out on purpose (with a reason) are not missing-measure failures.

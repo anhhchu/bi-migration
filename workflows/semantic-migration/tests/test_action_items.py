@@ -173,3 +173,19 @@ def test_a_number_mismatch_is_one_item_with_both_expressions():
     assert len(items) == 1
     assert "Metric View: SUM(sales)" in items[0]["detail"] and "SUM(`sales`) * 2" in items[0]["detail"]
     assert "either side may be wrong" in items[0]["what_to_do"]
+
+
+def test_display_only_formats_need_no_review_but_value_changes_do():
+    result = actions(
+        approximations=[
+            {"name": "% MOM Value", "kind": "display", "detail": "Tableau format '▲ 0.0%;▼ 0.0%' became 0.0%."},
+            {"name": "Maximum Date", "kind": "display", "detail": "Date style '*d mmmm yyyy' was not carried over."},
+            {"name": "Current Value Formatted", "kind": "value", "detail": "STR() became CAST AS STRING; the text can differ."},
+            # Unlabelled (older runs, or the import left kind out): a person checks it, to be safe.
+            {"name": "Legacy flag", "detail": "Yes/No instead of true/false."},
+        ]
+    )
+    assert by_category(result).get("business_definition") == ["Current Value Formatted", "Legacy flag"]
+    display = next(item for item in result["automatic"] if "Display format not carried over" in item["detail"])
+    assert display["names"] == ["% MOM Value", "Maximum Date"]
+    assert result["review_count"] == actions()["review_count"] + 2

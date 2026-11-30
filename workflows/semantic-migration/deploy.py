@@ -77,20 +77,44 @@ def stored_automation_prompt(*, profile: str, name: str) -> str | None:
     return str((response or {}).get("user_prompt", ""))
 
 
+# Automations replaced by a new one in this deploy; deleted once the Jobs point to the new ones.
+SUPERSEDED_AUTOMATIONS: list[str] = []
+
+
+def delete_automation(*, profile: str, name: str) -> bool:
+    """Delete an automation no Job uses any more. A failure only leaves it behind, so it never stops a deploy."""
+    try:
+        run_cli(
+            ["api", "delete", f"{AUTOMATION_ENDPOINT}/delete?name={quote(name, safe='')}", "--output", "json"],
+            profile=profile,
+        )
+        return True
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip().splitlines()[-1:] or ["unknown error"]
+        progress(f"Could not delete the replaced Genie Code automation {name}: {detail[0]}")
+        return False
+
+
 def automation_id(*, profile: str, target: str, automation_name: str) -> str:
-    """Automation whose prompt matches prompts/<file>; a new one is created when the file changed."""
+    """Automation whose prompt matches prompts/<file>; a new one is created when the file changed.
+
+    The one it replaces is added to SUPERSEDED_AUTOMATIONS, for deletion after the Jobs are updated.
+    """
     state_path = ROOT / ".databricks" / f"genie-code-{target}.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
     if state.get("configuration_id") and "import_metric_view" not in state:
         state["import_metric_view"] = state.pop("configuration_id")
     prompt = (ROOT / "prompts" / AUTOMATIONS[automation_name]).read_text(encoding="utf-8")
     stored = state.get(automation_name)
-    if stored and stored_automation_prompt(profile=profile, name=str(stored)) == prompt:
+    stored_prompt = stored_automation_prompt(profile=profile, name=str(stored)) if stored else None
+    if stored and stored_prompt == prompt:
         return str(stored)
     current_user = run_cli(["current-user", "me", "--output", "json"], profile=profile)
     configuration_id = create_automation(profile=profile, prompt=prompt, user_id=str(current_user["id"]))
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state[automation_name] = configuration_id
+    if stored and stored_prompt is not None and str(stored) != configuration_id:
+        SUPERSEDED_AUTOMATIONS.append(str(stored))
     state_path.write_text(
         json.dumps(state, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -213,6 +237,10 @@ def main() -> None:
             "genie_candidate_path": "{{tasks.build_deterministic_patches.values.genie_candidate_path}}",
         },
     )
+    # Every Job now uses the current automations, so the ones replaced by an edited prompt can go.
+    for name in SUPERSEDED_AUTOMATIONS:
+        progress(f"Deleting the replaced Genie Code automation {name.rsplit('/', 1)[-1]}")
+        delete_automation(profile=arguments.profile, name=name)
     print(
         json.dumps(
             {

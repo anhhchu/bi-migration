@@ -66,3 +66,25 @@ def test_deploy_stops_on_unexpected_automation_read_error(deploy, monkeypatch):
     monkeypatch.setattr(deploy, "run_cli", run_cli)
     with pytest.raises(subprocess.CalledProcessError):
         deploy.automation_id(profile="DEFAULT", target="dev", automation_name="import_metric_view")
+
+
+def test_replaced_automation_is_queued_for_deletion_only_when_it_still_exists(deploy, monkeypatch):
+    _save_state(deploy, "automations/old")
+    monkeypatch.setattr(deploy, "SUPERSEDED_AUTOMATIONS", [])
+    monkeypatch.setattr(deploy, "run_cli", _fake_cli({"automations/old": "edited earlier"}, []))
+    deploy.automation_id(profile="DEFAULT", target="dev", automation_name="import_metric_view")
+    assert deploy.SUPERSEDED_AUTOMATIONS == ["automations/old"]
+
+    (deploy.ROOT / ".databricks" / "genie-code-dev.json").write_text(json.dumps({"import_metric_view": "automations/gone"}))
+    monkeypatch.setattr(deploy, "SUPERSEDED_AUTOMATIONS", [])
+    monkeypatch.setattr(deploy, "run_cli", _fake_cli({}, []))
+    deploy.automation_id(profile="DEFAULT", target="dev", automation_name="import_metric_view")
+    assert deploy.SUPERSEDED_AUTOMATIONS == []
+
+
+def test_a_failed_deletion_does_not_stop_the_deploy(deploy, monkeypatch):
+    def run_cli(arguments, *, profile, target=None):
+        raise subprocess.CalledProcessError(1, arguments, stderr="Error: PERMISSION_DENIED")
+
+    monkeypatch.setattr(deploy, "run_cli", run_cli)
+    assert deploy.delete_automation(profile="DEFAULT", name="automations/old") is False
