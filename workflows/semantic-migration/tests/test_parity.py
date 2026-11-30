@@ -13,10 +13,12 @@ from datasource_semantic_migration.parity import (
     member_relation_sql,
     parity_summary,
     plan_measures,
+    rewrite_join_references,
     shadow_metric_view,
     shadow_source_sql,
     source_lineage,
     union_branches,
+    with_parameter_defaults,
 )
 
 METRIC_VIEW = {
@@ -260,3 +262,33 @@ def test_extracts_are_combined_only_when_the_candidate_stacks_every_member():
     assert not combines_members(join_source, CARD_MEMBERS, CARD_MAPPING)
     assert not combines_members(UNION_SOURCE, CARD_MEMBERS[:1], CARD_MAPPING)
     assert not combines_members(UNION_SOURCE, CARD_MEMBERS, {})
+
+
+def test_parameters_in_a_source_are_replaced_by_their_defaults_outside_quotes():
+    parameters = [{"name": "metric_selection", "default": "'Patients'"}, {"name": "period", "default": "'month'"}]
+    sql = "SELECT CASE WHEN metric_selection = 'Patients' THEN 1 END AS m, 'period' AS label, `period` AS p FROM t"
+    assert with_parameter_defaults(sql, parameters) == (
+        "SELECT CASE WHEN ('Patients') = 'Patients' THEN 1 END AS m, 'period' AS label, `period` AS p FROM t"
+    )
+    assert with_parameter_defaults(sql, []) == sql
+
+
+def test_joined_columns_are_read_from_the_extract_and_missing_ones_are_left_out():
+    view = {
+        "source": "SELECT * FROM main.hr.facts",
+        "joins": [{"name": "emp", "source": "main.hr.employees", "on": "source.employee_id = emp.employee_id"}],
+        "dimensions": [{"name": "Age", "expr": "emp.age"}, {"name": "Badge", "expr": "emp.badge_color"}],
+        "measures": [
+            {"name": "Average age", "expr": "AVG(emp.age)"},
+            {"name": "Badges", "expr": "COUNT(DISTINCT emp.badge_color)"},
+            {"name": "Badges per age", "expr": "MEASURE(`Badges`) / MEASURE(`Average age`)"},
+            {"name": "Label", "expr": "MAX('emp.age')"},
+        ],
+    }
+    shadow, joined, missing = rewrite_join_references(view, ["Age", "employee_id"])
+    assert "joins" not in shadow and joined == {"emp__age": "Age"}
+    assert [item["expr"] for item in shadow["dimensions"]] == ["`emp__age`"]
+    assert [item["name"] for item in shadow["measures"]] == ["Average age", "Label"]
+    assert shadow["measures"][0]["expr"] == "AVG(`emp__age`)" and shadow["measures"][1]["expr"] == "MAX('emp.age')"
+    assert missing["Badge"] == ["emp.badge_color"] and "Badges per age" in missing
+    assert shadow_source_sql("x", [("a", "int")], {"bound": {"a": "a"}, "joined": joined}) == "SELECT `a` AS `a`, `Age` AS `emp__age` FROM x"

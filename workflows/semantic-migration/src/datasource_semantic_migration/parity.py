@@ -316,7 +316,27 @@ def shadow_source_sql(extract_table: str, output_columns: list[tuple[str, str]],
         else f"CAST(NULL AS {data_type}) AS {quote(name)}"
         for name, data_type in output_columns
     ]
+    # Columns of the candidate's joined tables, read from the extract (see rewrite_join_references).
+    items += [f"{quote(column)} AS {quote(name)}" for name, column in (binding.get("joined") or {}).items()]
     return "SELECT " + ", ".join(items) + f" FROM {extract_table}"
+
+
+def with_parameter_defaults(sql: str, parameters: list[dict[str, Any]]) -> str:
+    """The SQL with each Metric View parameter replaced by its default value, outside quoted text.
+
+    A candidate's source may use its parameters (CASE WHEN metric_selection = 'Patients' ...); outside the
+    Metric View, for example in DESCRIBE QUERY, they are unknown names.
+    """
+    defaults = {str(item.get("name")): str(item.get("default")) for item in parameters or [] if item.get("name") and item.get("default") is not None}
+    if not defaults:
+        return sql
+    pattern = re.compile(r"(?<![\w`.])(" + "|".join(re.escape(name) for name in defaults) + r")(?![\w`(])", re.IGNORECASE)
+    by_key = {name.casefold(): value for name, value in defaults.items()}
+    pieces = re.split(r"('(?:[^'\\]|\\.)*'|`[^`]*`)", sql or "")
+    return "".join(
+        piece if index % 2 else pattern.sub(lambda match: f"({by_key[match.group(1).casefold()]})", piece)
+        for index, piece in enumerate(pieces)
+    )
 
 
 MEMBER_COLUMN = "_member"
@@ -404,6 +424,66 @@ def member_labels(
                 else f"CASE {quote(MEMBER_COLUMN)} " + " ".join(f"WHEN {index} THEN {literal}" for index, literal in sorted(per_member.items())) + " END"
             )
     return labels
+
+
+def rewrite_join_references(
+    metric_view: dict[str, Any], extract_columns: list[str]
+) -> tuple[dict[str, Any], dict[str, str], dict[str, list[str]]]:
+    """The candidate with its joined tables' columns read from the extract, which holds Tableau's joined rows.
+
+    Each alias.column in a dimension, measure, or filter becomes a shadow source column `alias__column` when the
+    extract has a column of that name. Returns the rewritten view (joins removed), those columns (name -> extract
+    column), and the joined columns the extract lacks, per dimension or measure. Items that use a missing joined
+    column, and measures built on them, are left out of the view so the rest still compiles.
+    """
+    aliases = [str(item.get("name")) for item in metric_view.get("joins") or [] if item.get("name")]
+    view = copy.deepcopy(metric_view)
+    view.pop("joins", None)
+    if not aliases:
+        return view, {}, {}
+    extract_by_key = {column_key(name): name for name in extract_columns}
+    pattern = re.compile(
+        r"(?<![\w`.])(" + "|".join(re.escape(alias) for alias in aliases) + r")\.(`[^`]+`|[A-Za-z_]\w*)", re.IGNORECASE
+    )
+    joined: dict[str, str] = {}
+    missing: dict[str, list[str]] = {}
+
+    def rewrite(expression: str, owner: str) -> str:
+        def replace(match: re.Match) -> str:
+            alias, column = match.group(1), _unquote(match.group(2))
+            key = column_key(column)
+            if key in extract_by_key:
+                name = f"{alias}__{key}"
+                joined[name] = extract_by_key[key]
+                return quote(name)
+            missing.setdefault(owner, []).append(f"{alias}.{column}")
+            return match.group(0)
+
+        pieces = re.split(r"('(?:[^'\\]|\\.)*')", expression or "")
+        return "".join(piece if index % 2 else pattern.sub(replace, piece) for index, piece in enumerate(pieces))
+
+    for section in ("dimensions", "measures"):
+        for item in view.get(section, []):
+            item["expr"] = rewrite(str(item.get("expr", "")), str(item.get("name")))
+    if view.get("filter"):
+        view["filter"] = rewrite(str(view["filter"]), "filter")
+    # Leave out what cannot compile, and measures built on what was left out.
+    removed = {name for name in missing if name != "filter"}
+    changed = True
+    while changed:
+        changed = False
+        for item in view.get("measures", []):
+            name = str(item.get("name"))
+            if name not in removed and any(
+                re.search(rf"MEASURE\(\s*`?{re.escape(other)}`?\s*\)", str(item.get("expr", "")), flags=re.IGNORECASE)
+                for other in removed
+            ):
+                removed.add(name)
+                missing.setdefault(name, []).append("a measure that uses a missing joined column")
+                changed = True
+    for section in ("dimensions", "measures"):
+        view[section] = [item for item in view.get(section, []) if str(item.get("name")) not in removed]
+    return view, joined, missing
 
 
 def shadow_metric_view(candidate: dict[str, Any], source_sql: str) -> dict[str, Any]:

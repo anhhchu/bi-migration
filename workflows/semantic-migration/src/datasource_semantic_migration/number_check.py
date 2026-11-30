@@ -29,9 +29,11 @@ from .parity import (
     parity_summary,
     plan_measures,
     quote,
+    rewrite_join_references,
     safe_column_names,
     shadow_metric_view,
     shadow_source_sql,
+    with_parameter_defaults,
 )
 from .sources.tableau.extracts import copy_extract, datasource_extracts, export_parquet, main_table
 from .sources.tableau.formula_sql import FormulaTranslator
@@ -215,11 +217,21 @@ def _search_rewrites(
         spark.sql(f"DROP VIEW IF EXISTS {'.'.join(quote(part) for part in view.split('.'))}")
 
 
-def _output_columns(spark: Any, source: str) -> list[tuple[str, str]]:
-    source = source.strip()
-    is_query = bool(source) and source.split(None, 1)[0].upper() in {"SELECT", "WITH"}
-    rows = spark.sql(f"DESCRIBE QUERY {source}" if is_query else f"DESCRIBE TABLE {source}").collect()
-    return [(row["col_name"], row["data_type"]) for row in rows if row["col_name"] and not row["col_name"].startswith("#")]
+def _output_columns(spark: Any, source: str, parameters: list[dict[str, Any]] | None = None) -> list[tuple[str, str]]:
+    def describe(text: str) -> list[tuple[str, str]]:
+        text = text.strip()
+        is_query = bool(text) and text.split(None, 1)[0].upper() in {"SELECT", "WITH"}
+        rows = spark.sql(f"DESCRIBE QUERY {text}" if is_query else f"DESCRIBE TABLE {text}").collect()
+        return [(row["col_name"], row["data_type"]) for row in rows if row["col_name"] and not row["col_name"].startswith("#")]
+
+    try:
+        return describe(source)
+    except Exception:
+        # The source may use the Metric View's parameters, which DESCRIBE QUERY does not know: try their defaults.
+        substituted = with_parameter_defaults(source, parameters or [])
+        if substituted == source:
+            raise
+        return describe(substituted)
 
 
 def run_number_check(
@@ -292,7 +304,7 @@ def run_number_check(
     )
     plans: list[dict[str, Any]] = []
     try:
-        output_columns = _output_columns(spark, str(metric_view.get("source") or ""))
+        output_columns = _output_columns(spark, str(metric_view.get("source") or ""), metric_view.get("parameters"))
         binding = bind_columns(
             output_columns, extract_columns, metric_view=metric_view, column_mappings=column_mappings(group_mapping)
         )
@@ -303,7 +315,14 @@ def run_number_check(
             binding["how"][name] = "label per datasource"
         binding["unbound"] = [name for name in binding["unbound"] if name not in labels]
         binding["computed"] = [name for name in binding.get("computed", []) if name not in labels]
+        # Joined tables' columns come from the extract too, which already holds the rows Tableau joined.
+        shadow_definition, joined_columns, join_missing = rewrite_join_references(metric_view, extract_columns)
+        binding["joined"] = joined_columns
         result["binding"] = binding
+        if "filter" in join_missing:
+            return finish(
+                f"the Metric View filter uses joined column(s) {', '.join(join_missing['filter'])} that the extract does not have"
+            )
         # Measures from every datasource in the group, the first member first; each is translated with its
         # own definition, over the extract columns (the datasources share the same fields).
         primary = members[0].get("datasource_id")
@@ -326,6 +345,15 @@ def run_number_check(
             binding=binding,
             reference_for=lambda measure: translators[measure["_definition"]].measure_reference(measure),
         )
+        for plan in plans:
+            if plan["comparable"] and plan["measure"] in join_missing:
+                plan.update(
+                    comparable=False, reason_code="JOINED_COLUMN_MISSING",
+                    reason=(
+                        f"Uses {', '.join(dict.fromkeys(join_missing[plan['measure']]))} of a joined table, which the "
+                        "extract does not have."
+                    ),
+                )
         # Each reference covers the rows of the datasources that define the measure: a row count of one
         # datasource counts that datasource's rows; a measure every datasource defines covers all rows.
         everyone = tuple(range(len(members)))
@@ -338,8 +366,8 @@ def run_number_check(
             return member_relation_sql(members, extract_columns, include=set(member_indexes))
 
         source_sql = shadow_source_sql(extract_table, output_columns, binding)
-        spark.sql(create_metric_view_sql(shadow_view.replace("`", ""), shadow_metric_view(metric_view, source_sql)))
-        dimensions = candidate_dimensions(metric_view, binding)
+        spark.sql(create_metric_view_sql(shadow_view.replace("`", ""), shadow_metric_view(shadow_definition, source_sql)))
+        dimensions = candidate_dimensions(shadow_definition, {**binding, "bound": {**binding["bound"], **joined_columns}})
         distinct_counts: dict[str, int] = {}
         if dimensions:
             columns = sorted({item["extract_column"] for item in dimensions})
@@ -395,7 +423,7 @@ def run_number_check(
             whole = [plan for plan in plans if tuple(plan.get("reference_members") or everyone) == everyone]
             whole_names = {plan["measure"] for plan in whole}
             suggestions = _search_rewrites(
-                spark, metric_view=metric_view, source_sql=source_sql, plans=whole,
+                spark, metric_view=shadow_definition, source_sql=source_sql, plans=whole,
                 outcomes=[outcome for outcome in result["outcomes"] if outcome["measure"] in whole_names],
                 dimensions=chosen, extract_table=extract_table, shadow_view=shadow_view,
             )
