@@ -292,3 +292,14 @@ def test_joined_columns_are_read_from_the_extract_and_missing_ones_are_left_out(
     assert shadow["measures"][0]["expr"] == "AVG(`emp__age`)" and shadow["measures"][1]["expr"] == "MAX('emp.age')"
     assert missing["Badge"] == ["emp.badge_color"] and "Badges per age" in missing
     assert shadow_source_sql("x", [("a", "int")], {"bound": {"a": "a"}, "joined": joined}) == "SELECT `a` AS `a`, `Age` AS `emp__age` FROM x"
+
+
+def test_one_datasource_with_differently_labelled_tables_gets_no_guessed_label():
+    source = """SELECT 'employee' AS record_type, id FROM main.hr.employees
+    UNION ALL SELECT 'store' AS record_type, id FROM main.hr.stores"""
+    mapping = {"table_mappings": [
+        {"source": {"datasource": "HR Data"}, "target": {"table": "main.hr.employees"}},
+        {"source": {"datasource": "HR Data"}, "target": {"table": "main.hr.stores"}},
+    ]}
+    members = [{"datasource_name": "HR Data", "table": "c.s.extract_hr", "columns": ["id"]}]
+    assert member_labels(source, members, mapping, ["record_type"]) == {}

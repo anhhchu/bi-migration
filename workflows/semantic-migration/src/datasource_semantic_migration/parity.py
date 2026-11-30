@@ -409,15 +409,20 @@ def member_labels(
     branches = union_branches(source_sql)
     if not branches:
         return {}
-    values: dict[str, dict[int, str]] = {}
+    values: dict[str, dict[int, set[str]]] = {}
     for branch, member in zip(branches, branch_members(source_sql, members, group_mapping)):
         if member is None:
             continue
         for column, literal in branch_literals(branch).items():
-            values.setdefault(column_key(column), {})[member] = literal
+            values.setdefault(column_key(column), {}).setdefault(member, set()).add(literal)
     labels = {}
     for name in columns:
-        per_member = values.get(column_key(name), {})
+        found = values.get(column_key(name), {})
+        # Several branches of one member with different constants (several tables of one datasource, each
+        # labelled): one extract cannot tell those rows apart, so the column is not rebuilt.
+        if any(len(literals) > 1 for literals in found.values()):
+            continue
+        per_member = {member: next(iter(literals)) for member, literals in found.items()}
         if per_member and len(per_member) == len(members):
             labels[name] = (
                 per_member[0] if len(members) == 1
