@@ -448,26 +448,30 @@ def plan_measures(
     for measure in metric_view.get("measures", []):
         name = str(measure.get("name"))
         plan = {
-            "measure": name, "comparable": False, "reason": None, "reference_sql": None, "family": None,
+            "measure": name, "comparable": False, "reason": None, "reason_code": None, "reference_sql": None, "family": None,
             "trusted": False, "candidate_expression": str(measure.get("expr", "")),
         }
         missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         source = sources.get(normalized_name(name))
         computed = [name for name in missing if name in set(binding.get("computed", []))]
         if missing and len(computed) == len(missing):
+            plan["reason_code"] = "COMPUTED_COLUMN"
             plan["reason"] = (
                 f"Column(s) {', '.join(missing)} are computed by the candidate's source query, not read from a "
                 "Tableau field, and could not be rebuilt from the extract."
             )
         elif missing:
             fields = [name for name in missing if name not in computed]
+            plan["reason_code"] = "MISSING_COLUMN"
             plan["reason"] = f"Column(s) {', '.join(fields)} not found in the extract; add a column mapping."
         elif source is None:
+            plan["reason_code"] = "NO_SOURCE_MEASURE"
             plan["reason"] = "No matching measure in the source definition."
         else:
             try:
                 reference = reference_for(source)
             except ValueError as error:
+                plan["reason_code"] = "NO_REFERENCE"
                 plan["reason"] = f"No reference value: {error}."
             else:
                 trusted = bool(reference[2]) if len(reference) > 2 else False
@@ -633,13 +637,17 @@ def measure_outcomes(plans: list[dict[str, Any]], comparisons: list[dict[str, di
             "trusted_reference": plan.get("trusted", False),
         }
         if not plan["comparable"]:
-            outcomes.append({"measure": name, "status": "NOT_COMPARABLE", "reason": plan["reason"], "checks": [], **context})
+            outcomes.append(
+                {"measure": name, "status": "NOT_COMPARABLE", "reason": plan["reason"],
+                 "reason_code": plan.get("reason_code"), "checks": [], **context}
+            )
             continue
         checks = [comparison[name] for comparison in comparisons if name in comparison]
         if checks and all(check["status"] == "EMPTY" for check in checks):
-            outcomes.append({**context, "measure": name, "status": "NOT_COMPARABLE", "reason": ("The measure is empty for every group, in the source definition as well as the Metric View, so nothing "
-                           "could be compared. Check the formula: for example a per-row difference of two fields that are "
-                           "never set on the same row is always empty."), "checks": checks})
+            outcomes.append({**context, "measure": name, "status": "NOT_COMPARABLE", "reason_code": "EMPTY_EVERYWHERE", "reason": (
+                "No row of the extract gives this measure a value, in the source definition or the Metric View, so they "
+                "agree but there was nothing to compare. That is expected for a measure that only has a value in some "
+                "situations, such as growth that only shows when a number falls."), "checks": checks})
             continue
         checks = [check for check in checks if check["status"] != "EMPTY"] or checks
         if not checks:

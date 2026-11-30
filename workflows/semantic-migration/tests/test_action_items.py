@@ -189,3 +189,35 @@ def test_display_only_formats_need_no_review_but_value_changes_do():
     display = next(item for item in result["automatic"] if "Display format not carried over" in item["detail"])
     assert display["names"] == ["% MOM Value", "Maximum Date"]
     assert result["review_count"] == actions()["review_count"] + 2
+
+
+def test_a_value_difference_proven_by_an_exact_number_match_needs_no_review():
+    parity = {"outcomes": [
+        {"measure": "Current Value Formatted", "status": "PASS_EXACT", "checks": []},
+        {"measure": "Prior Value Formatted", "status": "PASS_WITH_TOLERANCE", "checks": []},
+    ]}
+    result = actions(
+        parity=parity,
+        approximations=[
+            {"name": "Current Value Formatted", "kind": "value", "detail": "STR() became CAST AS STRING."},
+            {"name": "Prior Value Formatted", "kind": "value", "detail": "STR() became CAST AS STRING."},
+        ],
+    )
+    # Text must be equal, so only the exact match clears the item.
+    assert by_category(result).get("business_definition") == ["Prior Value Formatted"]
+    assert any("match Tableau exactly" in item["detail"] for item in result["automatic"])
+
+
+def test_advice_for_a_measure_not_compared_follows_the_reason():
+    parity = {"outcomes": [
+        {"measure": "Volume Growth(-)", "status": "NOT_COMPARABLE", "reason_code": "EMPTY_EVERYWHERE", "reason": "No row...", "checks": []},
+        {"measure": "Margin", "status": "NOT_COMPARABLE", "reason_code": "MISSING_COLUMN", "reason": "Column(s) margin not found", "checks": []},
+        {"measure": "Rank", "status": "NOT_COMPARABLE", "reason_code": "NO_REFERENCE", "reason": "No reference value: LOD", "checks": []},
+    ]}
+    items = {
+        item["title"]: item["what_to_do"]
+        for group in actions(parity=parity)["groups"] if group["category"] == "number_checks" for item in group["items"]
+    }
+    assert items["Volume Growth(-)"].startswith("Nothing to fix if the measure is expected to be empty")
+    assert "table-mapping.yaml" in items["Margin"]
+    assert "trusted Tableau report" in items["Rank"] and "table-mapping.yaml" not in items["Rank"]

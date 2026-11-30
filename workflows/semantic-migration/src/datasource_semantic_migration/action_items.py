@@ -266,12 +266,14 @@ def _add_parity_items(
             buckets["number_checks"].append(_value_mismatch_item(outcome["measure"], outcome, source, None))
     unverified = [item for item in outcomes if item["status"] == "NOT_COMPARABLE"]
     for outcome in unverified:
+        code = outcome.get("reason_code")
+        if code is None and "empty for every group" in str(outcome.get("reason") or ""):
+            code = "EMPTY_EVERYWHERE"  # Results written before reasons had codes.
         buckets["number_checks"].append(
             _item(
                 outcome["measure"],
                 f"Not compared with the {source} extract: {outcome.get('reason') or 'no reason recorded'}",
-                "Add a column mapping in table-mapping.yaml if the report names a missing column; otherwise provide "
-                "expected values from trusted reports.",
+                NOT_COMPARED_ADVICE.get(code, NOT_COMPARED_ADVICE[None]).format(source=source),
                 blocking=False,
             )
         )
@@ -284,6 +286,29 @@ def _add_parity_items(
     matched = [item["measure"] for item in outcomes if item["status"] in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}]
     for name in matched:
         automatic.append({"title": name, "detail": f"Numbers match the {source} extract."})
+
+
+def _name_key(value: Any) -> str:
+    """Names compared as metric_repair.normalized_name does (that module imports this one)."""
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+
+# What to do about a measure the number check could not compare, by reason.
+NOT_COMPARED_ADVICE = {
+    "EMPTY_EVERYWHERE": (
+        "Nothing to fix if the measure is expected to be empty in this data. Check its formula only if you expected "
+        "values here."
+    ),
+    "MISSING_COLUMN": (
+        "Add the missing column to that table's columns in table-mapping.yaml ({source} field: Databricks column), "
+        "then run the Datasource number check again."
+    ),
+    None: "Check this measure against a trusted {source} report, or accept it as not verified by numbers.",
+}
+EXACT_MATCH_DETAIL = (
+    "Shown differently from {source}, but its values match {source} exactly on the extract. Recreate the display in "
+    "the dashboard if you need it."
+)
 
 
 DISPLAY_ONLY_DETAIL = (
@@ -431,8 +456,15 @@ def build_action_groups(
         if len(automatic) == automatic_before:
             needs_people.append(entry)
 
+    exact_matches = {
+        _name_key(item.get("measure")) for item in (parity or {}).get("outcomes", []) if item.get("status") == "PASS_EXACT"
+    }
     for entry in approximations:
         name = str(entry.get("name") or "Approximation")
+        if _name_key(name) in exact_matches:
+            # The number check proves the values (even text such as '$2.08M') are the same as the source's.
+            automatic.append({"title": name, "detail": EXACT_MATCH_DETAIL.format(source=source)})
+            continue
         if is_display_only(entry):
             # How the value is shown (arrows, symbols, date styles), not the value: nothing for a person to decide.
             automatic.append({"title": name, "detail": DISPLAY_ONLY_DETAIL.format(source=source)})

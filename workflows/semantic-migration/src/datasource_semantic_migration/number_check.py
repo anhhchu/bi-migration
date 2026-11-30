@@ -384,7 +384,10 @@ def run_number_check(
                 comparisons.append(merged)
         for plan in plans:
             if plan["comparable"] and plan["measure"] in query_errors:
-                plan.update(comparable=False, reason=f"Comparison query failed: {query_errors[plan['measure']]}")
+                plan.update(
+                    comparable=False, reason_code="QUERY_FAILED",
+                    reason=f"Comparison query failed: {query_errors[plan['measure']]}",
+                )
         result["plans"] = plans
         result["outcomes"] = measure_outcomes(plans, comparisons)
         if search_rewrites:
