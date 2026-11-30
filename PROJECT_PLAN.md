@@ -571,7 +571,7 @@ Use Genie Code for interpretation, mapping proposals, and dashboard generation. 
 
 ### Finalized import workspace and fan-out design
 
-- New migrations use `/Volumes/<catalog>/<schema>/<volume>/bi-migrations/<user-defined-migration-slug>/`; `local-cuj` is legacy test output only.
+- New migrations use `/Volumes/<catalog>/<schema>/<upload-volume>/<user-defined-migration-slug>/`; `local-cuj` is legacy test output only. Semantic-model migrations keep `datasources/` and `mappings/` directly in that folder; the paused dashboard mode keeps its inputs under `inputs/`.
 - Original workbooks and mappings are stored once under `inputs/`; downstream artifacts reference them.
 - Groups retain immutable `group-NNN` IDs internally, while storage and UI use readable slugs derived from datasource/domain evidence, workbook titles, and business entities.
 - Dashboard Import runs `prepare_import`, a bounded-concurrency `For each` Genie Code task, then `reconcile_dashboards` with `ALL_DONE`.
@@ -580,9 +580,10 @@ Use Genie Code for interpretation, mapping proposals, and dashboard generation. 
 - `semantic/` remains empty until reconciliation succeeds.
 
 ```text
-bi-migrations/<migration-slug>/
+<migration-slug>/
+  _uploads.json
   inputs/{workbooks,mappings}/
-  control/{uploads.json,target-metadata.json}
+  control/target-metadata.json
   inventory/
   groups/<readable-group-slug>/
     group.json

@@ -499,8 +499,14 @@ await createApp({
         const match = volumePath.match(/^\/Volumes\/([^/]+)\/([^/]+)\/([^/]+)$/);
         return match ? `${match[1]}.${match[2]}.${match[3]}` : volumePath;
       };
-      const migrationRoot = (root: string) => `${root}/bi-migrations/${activeMigrationName}`;
-      const uploadManifestPath = (root: string) => `${migrationRoot(root)}/control/uploads.json`;
+      // One folder per migration, directly in the upload Volume: <migration>/datasources/ and <migration>/mappings/.
+      const migrationRoot = (root: string) => `${root}/${activeMigrationName}`;
+      // The paused dashboard mode writes inventory/ and groups/ beside its inputs, so it keeps them in inputs/.
+      const inputsRelativeRoot = () =>
+        activeMigrationMode === 'semantic_model' ? activeMigrationName : `${activeMigrationName}/inputs`;
+      const inputsRoot = (root: string) => `${root}/${inputsRelativeRoot()}`;
+      // The App's list of uploaded files; the workflow reads only datasources/ and mappings/.
+      const uploadManifestPath = (root: string) => `${migrationRoot(root)}/_uploads.json`;
       const slugify = (value: string) =>
         value
           .toLowerCase()
@@ -2045,7 +2051,7 @@ await createApp({
           ['.tds', '.tdsx'].includes(extension) || (isWorkbookFile && activeMigrationMode === 'semantic_model');
         const isDashboardAsset = isWorkbookFile && !isDatasourceAsset;
         const inputDirectory = isDashboardAsset ? 'workbooks' : isDatasourceAsset ? 'datasources' : 'mappings';
-        const volumeRelativePath = `bi-migrations/${activeMigrationName}/inputs/${inputDirectory}/${storageFileName}`;
+        const volumeRelativePath = `${inputsRelativeRoot()}/${inputDirectory}/${storageFileName}`;
         if (!selectedVolume) {
           response.status(400).json({ error: 'Choose a writable Unity Catalog Volume before uploading.' });
           return;
@@ -2119,7 +2125,7 @@ await createApp({
               return;
             }
           }
-          let inputRoot = `${migrationRoot(selectedVolume)}/inputs`;
+          let inputRoot = inputsRoot(selectedVolume);
           if (parsedRequest.data.inputMethod === 'volume') {
             const paths = z
               .object({
@@ -2190,12 +2196,12 @@ await createApp({
           overwrite: true,
         });
         const jobResult = await appkit.jobs('inventory').runNow({
-          input_path: `${runRoot}/inputs`,
-          mapping_docs_path: `${runRoot}/inputs/mappings`,
+          input_path: inputsRoot(selectedVolume),
+          mapping_docs_path: `${inputsRoot(selectedVolume)}/mappings`,
           target_metadata_path: targetMetadataPath,
           output_path: `${runRoot}/inventory`,
           run_id: activeMigrationName,
-          source_base_uri: `${runRoot}/inputs`,
+          source_base_uri: inputsRoot(selectedVolume),
         });
         if (!jobResult.ok || !jobResult.data.run_id) {
           processingStatus = 'failed';

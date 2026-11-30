@@ -1312,7 +1312,7 @@ function UploadPanel({
               <span>Uploads go to</span>
               <code>
                 {selectedVolume
-                  ? `/Volumes/${selectedVolume.split('.').join('/')}/bi-migrations/${migrationName || 'migration-name'}/`
+                  ? `/Volumes/${selectedVolume.split('.').join('/')}/${migrationName || 'migration-name'}/`
                   : 'Loading authorized Volume…'}
               </code>
             </div>
@@ -1336,8 +1336,8 @@ function UploadPanel({
                 <ul>
                   <li>Upload here: up to 100 MB per file.</li>
                   <li>
-                    Larger files: upload them in Catalog Explorer (up to 5 GB per file) to{' '}
-                    <code>inputs/datasources/</code> in the folder above.
+                    Larger files: upload them in Catalog Explorer (up to 5 GB per file) to <code>datasources/</code> in
+                    the folder above.
                   </li>
                   <li>
                     Prefer TDSX or TWBX: they include the extract, which number checks against Tableau need. TDS and TWB
