@@ -4,7 +4,7 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,49 @@ def document_hash(document: Any) -> str:
 
 def metric_view_yaml(document: dict[str, Any]) -> str:
     return yaml.safe_dump(document, sort_keys=False, width=120)
+
+
+def query_measures(
+    run_sql: Callable[[str], Any],
+    metric_view_fqn: str,
+    metric_view: dict[str, Any],
+    *,
+    reuse: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Query each measure of the deployed Metric View once; `run_sql` raises when a query fails.
+
+    `reuse` is a record from `query_results_record`. Its results are returned without querying when
+    it describes this exact Metric View definition, because then the queries would only repeat.
+    Returns the results and whether they were reused.
+    """
+    if (
+        reuse
+        and reuse.get("metric_view_fqn") == metric_view_fqn
+        and reuse.get("metric_view_hash") == document_hash(metric_view)
+        and isinstance(reuse.get("results"), dict)
+    ):
+        return reuse["results"], True
+    quoted_fqn = ".".join(f"`{part}`" for part in metric_view_fqn.split("."))
+    results: dict[str, Any] = {}
+    for measure in metric_view.get("measures", []):
+        name = str(measure.get("name", ""))
+        query_sql = f"SELECT MEASURE(`{name.replace('`', '``')}`) FROM {quoted_fqn}"
+        try:
+            run_sql(query_sql)
+            results[normalized_name(name)] = {"status": "PASS", "sql": query_sql}
+        except Exception as error:  # noqa: BLE001 - any query error is evidence for this measure
+            results[normalized_name(name)] = {"status": "FAIL", "sql": query_sql, "error": str(error)[:1000]}
+    return results, False
+
+
+def query_results_record(metric_view_fqn: str, metric_view: dict[str, Any], results: dict[str, Any]) -> dict[str, Any]:
+    """Query results tied to the Metric View definition they were measured on."""
+    return {
+        "schema_version": "1.0",
+        "metric_view_fqn": metric_view_fqn,
+        "metric_view_hash": document_hash(metric_view),
+        "results": results,
+    }
 
 
 def _join_sources(document: dict[str, Any]) -> list[str]:

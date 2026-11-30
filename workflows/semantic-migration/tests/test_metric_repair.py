@@ -8,6 +8,8 @@ from datasource_semantic_migration.metric_repair import (
     evaluate_progress,
     import_exclusions,
     next_attempt_decision,
+    query_measures,
+    query_results_record,
     target_lineage,
 )
 
@@ -566,3 +568,43 @@ def test_rewrite_alternatives_cover_single_aggregates_only():
     ]
     assert "SUM(CASE WHEN a THEN b END)" in rewrite_alternatives("AVG(CASE WHEN a THEN b END)")
     assert rewrite_alternatives("SUM(a) / SUM(b)") == [] and rewrite_alternatives("try_divide(SUM(a), 2)") == []
+
+
+def _recording_sql(failing=()):
+    executed = []
+
+    def run_sql(sql):
+        executed.append(sql)
+        if any(name in sql for name in failing):
+            raise RuntimeError("UNRESOLVED_COLUMN")
+
+    return executed, run_sql
+
+
+def test_measure_queries_record_pass_and_failure_per_measure():
+    view = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}, {"name": "Profit `Ratio`", "expr": "x"}]}
+    executed, run_sql = _recording_sql(failing=("Profit",))
+
+    results, reused = query_measures(run_sql, "main.bi.finance", view)
+
+    assert not reused
+    assert executed[0] == "SELECT MEASURE(`Sales`) FROM `main`.`bi`.`finance`"
+    assert executed[1] == "SELECT MEASURE(`Profit ``Ratio```) FROM `main`.`bi`.`finance`"
+    assert results["sales"]["status"] == "PASS"
+    assert results["profit `ratio`"]["status"] == "FAIL"
+    assert "UNRESOLVED_COLUMN" in results["profit `ratio`"]["error"]
+
+
+def test_measure_queries_are_reused_only_for_the_same_definition_and_view():
+    view = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}]}
+    stored = query_results_record("main.bi.finance", view, {"sales": {"status": "PASS", "sql": "stored"}})
+    executed, run_sql = _recording_sql()
+
+    results, reused = query_measures(run_sql, "main.bi.finance", view, reuse=stored)
+    assert reused and results == stored["results"] and executed == []
+
+    changed = {"measures": [{"name": "Sales", "expr": "SUM(net_sales)"}]}
+    _, reused_changed = query_measures(run_sql, "main.bi.finance", changed, reuse=stored)
+    _, reused_other_view = query_measures(run_sql, "main.bi.other", view, reuse=stored)
+    assert not reused_changed and not reused_other_view
+    assert len(executed) == 2

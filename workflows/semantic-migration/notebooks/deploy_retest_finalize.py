@@ -12,7 +12,8 @@ from datasource_semantic_migration.metric_repair import (
     evaluate_progress,
     import_exclusions,
     next_attempt_decision,
-    normalized_name,
+    query_measures,
+    query_results_record,
     target_lineage,
 )
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
@@ -92,17 +93,17 @@ metric_view_fqn = manifest["candidate_metric_view_fqn"]
 if changed:
     spark.sql(create_metric_view_sql(metric_view_fqn, candidate))
 
-quoted_fqn = ".".join(f"`{part}`" for part in metric_view_fqn.split("."))
-query_results = {}
-for measure in candidate.get("measures", []):
-    name = str(measure.get("name", ""))
-    escaped_name = name.replace("`", "``")
-    query_sql = f"SELECT MEASURE(`{escaped_name}`) FROM {quoted_fqn}"
-    try:
-        spark.sql(query_sql).limit(1).collect()
-        query_results[normalized_name(name)] = {"status": "PASS", "sql": query_sql}
-    except Exception as error:
-        query_results[normalized_name(name)] = {"status": "FAIL", "sql": query_sql, "error": str(error)[:1000]}
+# An unchanged candidate is the definition the snapshot step just queried, so its results are reused.
+before_query_results = json.loads((attempt_dir / "query-results-before.json").read_text(encoding="utf-8"))
+deployed_queries_path = attempt_dir.parent / "query-results-deployed.json"
+query_results, queries_reused = query_measures(
+    lambda sql: spark.sql(sql).limit(1).collect(),
+    metric_view_fqn,
+    candidate,
+    reuse=query_results_record(metric_view_fqn, before, before_query_results),
+)
+print(f"Measure queries: {'reused from the snapshot (candidate unchanged)' if queries_reused else 'ran'} — "
+      f"{len(query_results)} measure(s)")
 
 # Use the same exclusions as the snapshot so before and after are comparable.
 initial_exclusions = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8")).get(
@@ -136,7 +137,6 @@ evaluation = evaluate_candidate(
     parity=number_check,
 )
 initial_evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
-before_query_results = json.loads((attempt_dir / "query-results-before.json").read_text(encoding="utf-8"))
 regressions = [
     {"measure": name, "before": "PASS", "after": query_results.get(name, {}).get("status", "MISSING")}
     for name, result in before_query_results.items()
@@ -177,6 +177,11 @@ if changed and not rolled_back and not progress["measurable_improvement"]:
     yaml.safe_dump(candidate, sort_keys=False, width=120), encoding="utf-8"
 )
 write_json_artifact(query_results, attempt_dir / "query-results-after.json")
+# What the next attempt's snapshot may reuse: the definition left deployed and its query results.
+write_json_artifact(
+    query_results_record(metric_view_fqn, candidate, before_query_results if rolled_back else query_results),
+    deployed_queries_path,
+)
 write_json_artifact(attempted_evaluation, attempt_dir / "evaluation-attempted.json")
 write_json_artifact(
     {"regressions": regressions, "rolled_back": rolled_back, "rollback_reason": rollback_reason},

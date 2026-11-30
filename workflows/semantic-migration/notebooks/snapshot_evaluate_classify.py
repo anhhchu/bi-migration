@@ -4,7 +4,12 @@ from pathlib import Path
 
 import yaml
 
-from datasource_semantic_migration.metric_repair import evaluate_candidate, import_exclusions, normalized_name
+from datasource_semantic_migration.metric_repair import (
+    evaluate_candidate,
+    import_exclusions,
+    query_measures,
+    query_results_record,
+)
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
 from datasource_semantic_migration.number_check import read_extract_record, run_number_check
@@ -34,17 +39,17 @@ source_metric_irs = [
     for datasource in manifest["datasources"]
 ]
 
-quoted_fqn = ".".join(f"`{part}`" for part in manifest["candidate_metric_view_fqn"].split("."))
-query_results = {}
-for measure in metric_view.get("measures", []):
-    name = str(measure.get("name", ""))
-    escaped_name = name.replace("`", "``")
-    query_sql = f"SELECT MEASURE(`{escaped_name}`) FROM {quoted_fqn}"
-    try:
-        spark.sql(query_sql).limit(1).collect()
-        query_results[normalized_name(name)] = {"status": "PASS", "sql": query_sql}
-    except Exception as error:
-        query_results[normalized_name(name)] = {"status": "FAIL", "sql": query_sql, "error": str(error)[:1000]}
+# Within one repair series, the previous attempt already queried the Metric View it left deployed.
+# A new series always queries again, because the tables may have changed since.
+deployed_queries_path = attempt_dir.parent / "query-results-deployed.json"
+query_results, queries_reused = query_measures(
+    lambda sql: spark.sql(sql).limit(1).collect(),
+    manifest["candidate_metric_view_fqn"],
+    metric_view,
+    reuse=json.loads(deployed_queries_path.read_text(encoding="utf-8")) if deployed_queries_path.is_file() else None,
+)
+print(f"Measure queries: {'reused from the previous attempt (Metric View unchanged)' if queries_reused else 'ran'} — "
+      f"{len(query_results)} measure(s)")
 
 # Numbers first: compare the candidate with the extract loaded by the group Job (none: not compared).
 group_mapping_path = group_path / "mapping.yaml"
@@ -101,6 +106,9 @@ write_json_artifact(
     attempt_dir / "target-metric-ir.json",
 )
 write_json_artifact(query_results, attempt_dir / "query-results-before.json")
+write_json_artifact(
+    query_results_record(manifest["candidate_metric_view_fqn"], metric_view, query_results), deployed_queries_path
+)
 write_json_artifact(evaluation["scorecards"], attempt_dir / "metric-scorecards.json")
 write_json_artifact(evaluation, attempt_dir / "evaluation-summary.json")
 write_json_artifact(
