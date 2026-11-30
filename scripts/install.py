@@ -80,7 +80,10 @@ def main() -> None:
     parser.add_argument("--profile", required=True, help="Databricks CLI profile (OAuth)")
     parser.add_argument("--catalog", required=True, help="Existing Unity Catalog catalog to install into")
     parser.add_argument("--schema", default="bi_migration", help="Schema for candidate Metric Views (existing or new)")
-    parser.add_argument("--staging-schema", help="Schema recorded for staging objects (default: same as --schema)")
+    parser.add_argument(
+        "--staging-schema",
+        help="Schema for number-check extract tables (default: <schema>_staging; may equal --schema)",
+    )
     parser.add_argument("--output-volume", help="Existing Volume for run artifacts, as catalog.schema.volume")
     parser.add_argument("--warehouse-id", help="SQL warehouse ID (default: running, serverless, or starter warehouse)")
     parser.add_argument("--upload-volume", help="Existing Volume for App uploads, as catalog.schema.volume")
@@ -94,8 +97,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    # The staging schema is only recorded today, so by default it is the candidate schema (nothing extra to create).
-    staging_schema = args.staging_schema or args.schema
+    # Number checks keep copies of Tableau extracts here, apart from the candidate Metric Views people browse.
+    staging_schema = args.staging_schema or f"{args.schema}_staging"
     output_volume = args.output_volume or f"{args.catalog}.{args.schema}.semantic_workflows"
     upload_volume = args.upload_volume or f"{args.catalog}.{args.schema}.migration_inputs"
     for option, value in (("--output-volume", output_volume), ("--upload-volume", upload_volume)):

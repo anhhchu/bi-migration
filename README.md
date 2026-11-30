@@ -37,14 +37,16 @@ python3 scripts/install.py --profile my-ws --catalog <existing-catalog>
 
 `install.py` checks access, picks a SQL warehouse, shows a plan, and asks before creating the schemas and Volumes it needs. It deploys the workflow Jobs (with their Genie Code tasks) and the App, wired together, and prints the App URL. It also deploys the paused dashboard Jobs, which the App still references. Options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
 
+By default the installer also creates `<schema>_staging`, where number checks keep copies of Tableau extracts apart from the Metric Views.
+
 No permission to create schemas or Volumes? Ask an admin for an existing schema (with `CREATE TABLE`) and two Volumes (read and write), then point the installer at them:
 
 ```bash
-python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema> \
+python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema> --staging-schema <schema> \
   --output-volume <catalog>.<schema>.<volume> --upload-volume <catalog>.<schema>.<volume>
 ```
 
-Other options: `--warehouse-id`, `--yes`, and `--configure-only` (record settings for an existing install). All options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
+Other options: `--staging-schema` (a separate staging schema), `--warehouse-id`, `--yes`, and `--configure-only` (record settings for an existing install). All options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
 
 Workspace choices (catalog, schemas, Volumes, warehouse) are saved per CLI profile in `.databricks/bi-migration/<profile>.json` (gitignored), not in `databricks.yml`. To redeploy after code changes:
 

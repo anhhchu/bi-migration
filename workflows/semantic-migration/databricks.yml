@@ -12,7 +12,7 @@ variables:
   candidate_schema:
     description: Isolated schema for candidate Metric Views
   staging_schema:
-    description: Isolated schema for temporary Hyper fixtures
+    description: Schema for cached Tableau extract tables and temporary shadow Metric Views (number checks)
   analysis_batch_size:
     description: Maximum unique datasource files analyzed by one task iteration
     default: 25

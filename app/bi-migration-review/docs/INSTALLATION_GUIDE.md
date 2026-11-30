@@ -56,13 +56,14 @@ python3 scripts/install.py --profile my-ws --catalog <existing-catalog>
 
 The script checks your access, picks a SQL warehouse, shows a plan, and asks before creating anything. It then:
 
-1. Creates, if missing, schema `bi_migration` (candidate Metric Views) and its Volumes `semantic_workflows` (run artifacts) and `migration_inputs` (uploads). Point to existing ones instead with the options below.
+1. Creates, if missing, schema `bi_migration` (candidate Metric Views) and its Volumes `semantic_workflows` (run artifacts) and `migration_inputs` (uploads), plus schema `bi_migration_staging` for number checks (copies of Tableau extracts, kept apart from the Metric Views). Point to existing ones instead with the options below.
 2. Deploys the workflow Jobs and their Genie Code tasks.
 3. Deploys the App, connected to those Jobs and Volumes, and prints its URL.
 
 | Option                                 | Use it to                                   |
 | -------------------------------------- | ------------------------------------------- |
 | `--schema <name>`                      | Use another or an existing schema           |
+| `--staging-schema <name>`              | Use another or an existing staging schema   |
 | `--output-volume <catalog.schema.vol>` | Reuse an existing Volume for run artifacts  |
 | `--warehouse-id <id>`                  | Choose the SQL warehouse                    |
 | `--upload-volume <catalog.schema.vol>` | Reuse an existing upload Volume             |
@@ -72,10 +73,10 @@ The script checks your access, picks a SQL warehouse, shows a plan, and asks bef
 
 Your choices are saved per CLI profile (one profile per workspace) in `.databricks/bi-migration/<profile>.json`, which is gitignored. Later deploys read them, so each workspace keeps its own catalog, Volumes, and warehouse. Run the same command again to change them or update the installation.
 
-No permission to create schemas or Volumes? Ask an admin for an existing schema and two Volumes, then:
+No permission to create schemas or Volumes? Ask an admin for an existing schema and two Volumes, then pass the schema as the staging schema too (or a second existing schema):
 
 ```bash
-python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema> \
+python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema> --staging-schema <schema> \
   --output-volume <catalog>.<schema>.<volume> --upload-volume <catalog>.<schema>.<volume>
 ```
 
@@ -83,13 +84,13 @@ python3 scripts/install.py --profile my-ws --catalog <catalog> --schema <schema>
 
 | You have                                         | Do this                                                                                   |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `CREATE SCHEMA` on the catalog                   | Nothing extra; the installer creates the schema and Volumes                               |
-| An existing schema with `CREATE VOLUME`          | `--schema <existing>`; the installer creates the two Volumes in it                        |
-| An existing schema and Volumes, no create rights | `--schema <existing> --output-volume <c.s.v> --upload-volume <c.s.v>`; nothing is created |
+| `CREATE SCHEMA` on the catalog                   | Nothing extra; the installer creates both schemas and the Volumes                         |
+| An existing schema with `CREATE VOLUME`          | `--schema <existing> --staging-schema <existing>`; the installer creates the two Volumes  |
+| An existing schema and Volumes, no create rights | Also pass `--output-volume <c.s.v> --upload-volume <c.s.v>`; nothing is created           |
 
 Good to know:
 
 - The installer does not check `CREATE TABLE`; a missing grant shows up when the first migration creates a Metric View.
 - Jobs are per user. Running the installer again in the same workspace reuses and repoints your Jobs and App; it does not create a second copy.
 
-Always needed: `USE CATALOG` and `USE SCHEMA`, `CREATE TABLE` on the schema (Metric Views are created there), `READ VOLUME` and `WRITE VOLUME` on both Volumes, `SELECT` on the Databricks tables your mapping points to, and permission to create Jobs and Apps. Give App users `READ VOLUME` on the run-artifacts Volume.
+Always needed: `USE CATALOG` and `USE SCHEMA`, `CREATE TABLE` on both schemas (Metric Views in the schema; extract tables and temporary views in the staging schema), `READ VOLUME` and `WRITE VOLUME` on both Volumes, `SELECT` on the Databricks tables your mapping points to, and permission to create Jobs and Apps. Give App users `READ VOLUME` on the run-artifacts Volume.
