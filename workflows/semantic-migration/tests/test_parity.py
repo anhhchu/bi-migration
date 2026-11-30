@@ -5,6 +5,7 @@ from datasource_semantic_migration.parity import (
     branch_literals,
     branch_table,
     choose_dimensions,
+    combines_members,
     compare_results,
     comparison_queries,
     measure_outcomes,
@@ -251,3 +252,11 @@ def test_a_column_the_source_computes_is_not_reported_as_a_missing_mapping():
         reference_for=lambda source: ("COUNT(*)", "ROW_COUNT"),
     )
     assert "computed by the candidate's source query" in plans[0]["reason"]
+
+
+def test_extracts_are_combined_only_when_the_candidate_stacks_every_member():
+    assert combines_members(UNION_SOURCE, CARD_MEMBERS, CARD_MAPPING)
+    join_source = "SELECT f.amount, d.region FROM main.cards.pos_transactions f JOIN main.cards.web_transactions d ON f.id = d.id"
+    assert not combines_members(join_source, CARD_MEMBERS, CARD_MAPPING)
+    assert not combines_members(UNION_SOURCE, CARD_MEMBERS[:1], CARD_MAPPING)
+    assert not combines_members(UNION_SOURCE, CARD_MEMBERS, {})

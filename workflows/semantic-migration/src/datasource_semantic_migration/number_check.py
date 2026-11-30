@@ -22,6 +22,7 @@ from .parity import (
     choose_dimensions,
     compare_results,
     comparison_queries,
+    combines_members,
     member_labels,
     member_relation_sql,
     measure_outcomes,
@@ -256,6 +257,15 @@ def run_number_check(
         return finish((extract_record or {}).get("reason") or "the group's extract was not loaded")
     # Records written before groups loaded every member's extract hold one extract at the top level.
     members = list(extract_record.get("members") or [extract_record])
+    # Extracts are checked together only when the candidate stacks the datasources' rows (UNION ALL); for a
+    # join, the first extract already holds Tableau's joined rows, so stacking would mix unrelated rows.
+    source_text = str(metric_view.get("source") or "")
+    if len(members) > 1 and not combines_members(source_text, members, group_mapping):
+        result["combined_note"] = (
+            f"Checked on {members[0].get('datasource_name')}'s extract only: the candidate does not stack the "
+            "datasources' rows with UNION ALL."
+        )
+        members = members[:1]
     for member in members:
         if not spark.catalog.tableExists(member["table"]):
             return finish("the cached extract table no longer exists; run the Datasource number check to reload it")

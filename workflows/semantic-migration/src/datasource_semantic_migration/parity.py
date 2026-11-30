@@ -345,6 +345,38 @@ def member_relation_sql(members: list[dict[str, Any]], columns: list[str], inclu
     return "(" + " UNION ALL ".join(selects) + ") AS extract_rows"
 
 
+def branch_members(source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any]) -> list[int | None]:
+    """For each UNION ALL branch of the source, the member whose datasource the table mapping maps to the
+    branch's table, or None. [] when the source is not a UNION ALL."""
+    datasource_by_table: dict[str, str] = {}
+    for entry in (group_mapping or {}).get("table_mappings", []):
+        table = str((entry.get("target") or {}).get("table") or "").casefold()
+        datasource = normalized_name((entry.get("source") or {}).get("datasource"))
+        if table and datasource:
+            datasource_by_table[table] = datasource
+    member_by_datasource = {normalized_name(member.get("datasource_name")): index for index, member in enumerate(members)}
+    result: list[int | None] = []
+    for branch in union_branches(source_sql):
+        table = (branch_table(branch) or "").casefold()
+        datasource = datasource_by_table.get(table) or next(
+            (name for mapped, name in datasource_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
+            None,
+        )
+        result.append(member_by_datasource.get(datasource or ""))
+    return result
+
+
+def combines_members(source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any]) -> bool:
+    """Whether the candidate stacks the members' rows: a UNION ALL whose branches cover every member.
+
+    Only then are the members' extracts checked together. Otherwise (a join, or one datasource) the first
+    member's extract already holds the rows Tableau used.
+    """
+    if len(members) < 2:
+        return False
+    return set(index for index in branch_members(source_sql, members, group_mapping) if index is not None) == set(range(len(members)))
+
+
 def member_labels(
     source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any], columns: list[str]
 ) -> dict[str, str]:
@@ -357,21 +389,8 @@ def member_labels(
     branches = union_branches(source_sql)
     if not branches:
         return {}
-    datasource_by_table: dict[str, str] = {}
-    for entry in (group_mapping or {}).get("table_mappings", []):
-        table = str((entry.get("target") or {}).get("table") or "").casefold()
-        datasource = normalized_name((entry.get("source") or {}).get("datasource"))
-        if table and datasource:
-            datasource_by_table[table] = datasource
-    member_by_datasource = {normalized_name(member.get("datasource_name")): index for index, member in enumerate(members)}
     values: dict[str, dict[int, str]] = {}
-    for branch in branches:
-        table = (branch_table(branch) or "").casefold()
-        datasource = datasource_by_table.get(table) or next(
-            (name for mapped, name in datasource_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
-            None,
-        )
-        member = member_by_datasource.get(datasource or "")
+    for branch, member in zip(branches, branch_members(source_sql, members, group_mapping)):
         if member is None:
             continue
         for column, literal in branch_literals(branch).items():
