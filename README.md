@@ -12,7 +12,7 @@ Migrate Tableau semantic models to governed Unity Catalog **Metric Views**. Poin
 | 2. Approve | Review each group's datasources and Databricks target tables in the App, then approve                              |
 | 3. Review  | Each group gets a candidate Metric View, a release gate (Translation → Certify), and action items grouped by owner |
 
-Evaluation checks translation, contract (grain and additivity), and design (structure and query execution). Parity with Tableau numbers, performance, and certification are reported as "not run" until those steps exist. Details: [workflow README](workflows/semantic-migration/README.md).
+Evaluation checks translation, contract (grain and additivity), design (structure and query execution), and numbers: when a `.tdsx` or `.twbx` includes its extract, each candidate measure and its Tableau formula are both computed on that extract and compared. Performance and certification are reported as "not run" until those steps exist. Details: [workflow README](workflows/semantic-migration/README.md).
 
 ## Install
 
@@ -86,6 +86,6 @@ Candidate Metric Views are created as `<catalog>.<schema>.bim_<group>_<hash>_can
 
 ## Current limits
 
-- Numbers are not yet compared with Tableau (parity), and performance and certification are not automated.
+- Number checks need the extract (`.tdsx`/`.twbx`); `.tds` and `.twb` files hold no data. LOD expressions, table calculations, and fields from other datasources are reported as not comparable. Performance and certification are not automated.
 - Repair can stop early when deliberately excluded items count against its completeness gate.
 - Tableau datasource filter values and some date-shift calculations are not parsed yet; they appear as action items.
