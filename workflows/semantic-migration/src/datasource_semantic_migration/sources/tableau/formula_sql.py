@@ -169,7 +169,7 @@ class FormulaTranslator:
     """Translates the calculations of one parsed Tableau datasource over one extract's columns."""
 
     def __init__(self, datasource_ir: dict[str, Any], extract_columns: list[str]):
-        self.usage: dict[str, Any] = {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0}
+        self.usage: dict[str, Any] = self._new_usage()
         self.extract_by_key = {_key(name): name for name in extract_columns}
         # Tableau formulas name fields and calculations by internal ID; captions are only a fallback, because a
         # calculation may carry a field's caption (a calculation captioned Order Date that shifts [Order Date]).
@@ -189,16 +189,23 @@ class FormulaTranslator:
         for item in datasource_ir.get("parameters", []):
             self.parameters.setdefault(f"[{item.get('name')}]".casefold(), item)
 
+    @staticmethod
+    def _new_usage() -> dict[str, Any]:
+        # relations: the Tableau tables (object IDs) whose fields the formula reads.
+        return {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0, "relations": set()}
+
     def field_column(self, field: dict[str, Any]) -> str:
         for name in (field.get("name"), field.get("remote_name")):
             if _key(name) in self.extract_by_key:
                 self.usage["columns"] += 1
+                if field.get("relation_name"):
+                    self.usage["relations"].add(str(field["relation_name"]))
                 return _quote(self.extract_by_key[_key(name)])
         raise Untranslatable(f"field {field.get('name')!r} is not in the extract")
 
     def translate(self, formula: str, *, depth: int = 0, seen: frozenset[str] = frozenset()) -> str:
         if depth == 0:
-            self.usage = {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0}
+            self.usage = self._new_usage()
         if depth > MAXIMUM_DEPTH:
             raise Untranslatable("calculations are nested too deeply")
         # The shared tokenizer returns whitespace as symbols; it carries no meaning here.
@@ -409,8 +416,13 @@ class FormulaTranslator:
         """
         expression = source_measure.get("expression") or {}
         aggregation = str(source_measure.get("aggregation") or "").upper()
+        self.usage = self._new_usage()
         if expression.get("kind") == "field_aggregate":
             if aggregation == "ROW_COUNT":
+                # [__tableau_internal_object_id__].[stores_0715...]: the row count of that Tableau table.
+                table = re.fullmatch(r"\[__tableau_internal_object_id__\]\.\[(.+)\]", str(expression.get("field_id") or ""))
+                if table:
+                    self.usage["relations"].add(table.group(1))
                 return "COUNT(*)", "ROW_COUNT", True
             field = self.fields_by_id.get(str(expression.get("field_id") or "").casefold())
             if field is None:

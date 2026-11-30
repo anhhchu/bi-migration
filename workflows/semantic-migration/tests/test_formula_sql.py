@@ -163,3 +163,20 @@ def test_datediff_week_start_is_ignored_except_for_weeks(translator):
     )
     with pytest.raises(Untranslatable):
         translator.translate("DATEDIFF('week', [Order Date], [Ship Date], 'Sunday')")
+
+
+def test_the_tables_a_measure_reads_are_recorded():
+    ir = {
+        "fields": [
+            {"field_id": "[Flag]", "name": "Salary_Increase_Flag", "relation_name": "monthly!performance_E83B"},
+            {"field_id": "[Age]", "name": "Age", "relation_name": "employees_8578"},
+        ],
+        "calculations": [],
+    }
+    translator = FormulaTranslator(ir, ["Salary_Increase_Flag", "Age"])
+    translator.measure_reference({"expression": {"kind": "calculation", "formula": "IF [Flag] THEN 1 ELSE 0 END"}})
+    assert translator.usage["relations"] == {"monthly!performance_E83B"}
+    translator.measure_reference(
+        {"aggregation": "ROW_COUNT", "expression": {"kind": "field_aggregate", "field_id": "[__tableau_internal_object_id__].[stores_0715]"}}
+    )
+    assert translator.usage["relations"] == {"stores_0715"}

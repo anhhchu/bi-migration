@@ -2,6 +2,7 @@ from datetime import date
 
 from datasource_semantic_migration.parity import (
     bind_columns,
+    branch_members,
     branch_literals,
     branch_table,
     choose_dimensions,
@@ -13,8 +14,10 @@ from datasource_semantic_migration.parity import (
     member_relation_sql,
     parity_summary,
     plan_measures,
+    relation_name,
     renamed_measures,
     rewrite_join_references,
+    same_relation,
     shadow_metric_view,
     shadow_source_sql,
     source_lineage,
@@ -327,3 +330,26 @@ def test_renamed_measures_pair_with_their_own_datasource_and_nothing_is_guessed(
 
     reported = [{"source_name": "# Customers", "datasource": "DATA", "metric_view_name": "Count of Customers"}]
     assert renamed_measures(view, definitions, reported)["Count of Customers"] is definitions[2]
+
+
+def test_tables_of_one_datasource_are_matched_by_object_id_or_name():
+    assert relation_name("monthly!performance_E83B09850BF14656A82B111EC71D63F1") == "monthly_performance"
+    assert same_relation("Extract.monthly_performance_E83B09850BF14656A82B111EC71D63F1", "monthly!performance_E83B09850BF14656A82B111EC71D63F1")
+    assert not same_relation("stores_0715F296AACF472E961028CC40E49324", "monthly!performance_E83B09850BF14656A82B111EC71D63F1")
+    assert same_relation("stores_0715F296AACF472E961028CC40E49324", "stores")
+
+    source = """SELECT 'employee' AS record_type, id FROM main.hr.employees
+    UNION ALL SELECT 'store' AS record_type, id FROM main.hr.stores"""
+    mapping = {"table_mappings": [
+        {"source": {"datasource": "HR Data", "table": "employees"}, "target": {"table": "main.hr.employees"}},
+        {"source": {"datasource": "HR Data", "table": "stores"}, "target": {"table": "main.hr.stores"}},
+    ]}
+    members = [
+        {"datasource_name": "HR Data", "relation": "stores_0715F296AACF472E961028CC40E49324", "columns": ["id"]},
+        {"datasource_name": "HR Data", "relation": "employees_8578571B3C434851877B4084511F93B1", "columns": ["id"]},
+    ]
+    assert branch_members(source, members, mapping) == [1, 0]
+    assert combines_members(source, members, mapping)
+    assert member_labels(source, members, mapping, ["record_type"]) == {
+        "record_type": "CASE `_member` WHEN 0 THEN 'store' WHEN 1 THEN 'employee' END"
+    }

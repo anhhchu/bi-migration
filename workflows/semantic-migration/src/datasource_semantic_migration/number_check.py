@@ -20,6 +20,7 @@ from .parity import (
     bind_columns,
     candidate_dimensions,
     choose_dimensions,
+    column_key,
     compare_results,
     comparison_queries,
     combines_members,
@@ -31,6 +32,8 @@ from .parity import (
     quote,
     renamed_measures,
     rewrite_join_references,
+    same_relation,
+    relation_name,
     safe_column_names,
     shadow_metric_view,
     shadow_source_sql,
@@ -74,38 +77,59 @@ def locate_extracts(manifest: dict[str, Any], inventory: dict[str, Any]) -> list
     return located
 
 
-def extract_table_name(catalog: str, staging_schema: str, key: str) -> str:
-    return f"{quote(catalog)}.{quote(staging_schema)}.{quote('extract_' + key)}"
+def _load_table(spark: Any, table: str, item: dict[str, Any], extract: dict[str, Any]) -> dict[str, str]:
+    """One exported extract table as a staging table with Delta-safe column names; returns the name mapping."""
+    safe_names = safe_column_names(item["columns"])
+    select_list = ", ".join(f"{quote(original)} AS {quote(safe)}" for original, safe in safe_names.items())
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {table} AS SELECT {select_list} FROM parquet.`{item['parquet_path']}`")
+    spark.sql(
+        f"COMMENT ON TABLE {table} IS "
+        + json.dumps(
+            f"Tableau extract {extract['member_path']} ({item['table']}) from {Path(extract['package_path']).name}; for number checks"
+        )
+    )
+    for original, safe in safe_names.items():
+        spark.sql(f"ALTER TABLE {table} ALTER COLUMN {quote(safe)} COMMENT " + json.dumps(f"Tableau field: {original}"))
+    return safe_names
 
 
-def ensure_extract_table(
+def ensure_extract_tables(
     spark: Any, *, extract: dict[str, Any], run_root: Path, catalog: str, staging_schema: str
-) -> dict[str, Any]:
-    """The extract as a staging table, loaded once (cached by content key) with Delta-safe column names."""
-    table = extract_table_name(catalog, staging_schema, extract["key"])
-    record: dict[str, Any] = {"table": table.replace("`", ""), "loaded_now": False}
-    if not spark.catalog.tableExists(f"{catalog}.{staging_schema}.extract_{extract['key']}"):
+) -> list[dict[str, Any]]:
+    """The extract's tables as staging tables, loaded once (cached by content key).
+
+    A single-table extract (or one with a table named Extract) is one staging table, extract_<key>. A
+    multi-table extract (one Tableau datasource of related tables) gives every table its own staging table,
+    extract_<key>_<n>, with its Tableau table name in `relation`. The list of tables is kept beside the exported
+    Parquet, so later checks in the run do not export again.
+    """
+    export_directory = run_root / "_internal" / "extracts" / extract["key"]
+    listing = export_directory / "tables.json"
+    if listing.is_file():
+        tables = _read(listing)["tables"]
+    else:
         work = Path(tempfile.mkdtemp(prefix="extract-"))
         try:
             local_hyper = work / "extract.hyper"
             copy_extract(extract["package_path"], extract["member_path"], local_hyper)
-            tables = export_parquet(local_hyper, run_root / "_internal" / "extracts" / extract["key"], work)
+            tables = export_parquet(local_hyper, export_directory, work)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        chosen = main_table(tables)
-        safe_names = safe_column_names(chosen["columns"])
-        select_list = ", ".join(f"{quote(original)} AS {quote(safe)}" for original, safe in safe_names.items())
-        spark.sql(f"CREATE TABLE IF NOT EXISTS {table} AS SELECT {select_list} FROM parquet.`{chosen['parquet_path']}`")
-        spark.sql(
-            f"COMMENT ON TABLE {table} IS "
-            + json.dumps(f"Tableau extract {extract['member_path']} from {Path(extract['package_path']).name}; for number checks")
-        )
-        for original, safe in safe_names.items():
-            spark.sql(f"ALTER TABLE {table} ALTER COLUMN {quote(safe)} COMMENT " + json.dumps(f"Tableau field: {original}"))
-        record.update(loaded_now=True, tables=[{key: item[key] for key in ("table", "rows")} for item in tables],
-                      column_names=safe_names)
-    record["columns"] = spark.table(table).columns
-    return record
+        write_json_artifact({"tables": tables}, listing)
+    single = len(tables) == 1 or any(item["table"].split(".")[-1].casefold() == "extract" for item in tables)
+    chosen = [main_table(tables)] if single else tables
+    loaded = []
+    for position, item in enumerate(chosen):
+        name = f"extract_{extract['key']}" if single else f"extract_{extract['key']}_{position}"
+        table = f"{quote(catalog)}.{quote(staging_schema)}.{quote(name)}"
+        record: dict[str, Any] = {"table": table.replace("`", ""), "loaded_now": False, "rows": item.get("rows")}
+        if not single:
+            record["relation"] = item["table"].split(".")[-1]
+        if not spark.catalog.tableExists(f"{catalog}.{staging_schema}.{name}"):
+            record.update(loaded_now=True, column_names=_load_table(spark, table, item, extract))
+        record["columns"] = spark.table(table).columns
+        loaded.append(record)
+    return loaded
 
 
 def write_extract_record(internal_path: Path, record: dict[str, Any]) -> Path:
@@ -136,15 +160,17 @@ def prepare_extract(spark: Any, *, group_path: Path, catalog: str, staging_schem
         members = []
         for item in located:
             extract = item["extract"]
-            table = ensure_extract_table(spark, extract=extract, run_root=run_root, catalog=catalog, staging_schema=staging_schema)
-            members.append(
-                {
-                    "datasource_id": item["datasource"]["datasource_id"],
-                    "datasource_name": item["datasource"]["datasource_name"],
-                    "extract": {key: extract[key] for key in ("package_path", "member_path", "byte_size", "key")},
-                    **table,
-                }
-            )
+            for table in ensure_extract_tables(
+                spark, extract=extract, run_root=run_root, catalog=catalog, staging_schema=staging_schema
+            ):
+                members.append(
+                    {
+                        "datasource_id": item["datasource"]["datasource_id"],
+                        "datasource_name": item["datasource"]["datasource_name"],
+                        "extract": {key: extract[key] for key in ("package_path", "member_path", "byte_size", "key")},
+                        **table,
+                    }
+                )
         record = {"status": "LOADED", **members[0], "members": members, "recorded_at": _now()}
     write_extract_record(internal_path, record)
     return record
@@ -274,18 +300,29 @@ def run_number_check(
     # join, the first extract already holds Tableau's joined rows, so stacking would mix unrelated rows.
     source_text = str(metric_view.get("source") or "")
     if len(members) > 1 and not combines_members(source_text, members, group_mapping):
+        # The first datasource's extract; of a multi-table extract, its largest table (as Tableau's main table).
+        first = [member for member in members if member.get("datasource_id") == members[0].get("datasource_id")]
+        chosen = max(first, key=lambda member: member.get("rows") or 0)
         result["combined_note"] = (
-            f"Checked on {members[0].get('datasource_name')}'s extract only: the candidate does not stack the "
-            "datasources' rows with UNION ALL."
+            f"Checked on {chosen.get('datasource_name')}'s extract"
+            + (f" table {chosen['relation']}" if chosen.get("relation") else "")
+            + " only: the candidate does not stack the datasources' or tables' rows with UNION ALL."
         )
-        members = members[:1]
+        members = [chosen]
     for member in members:
         if not spark.catalog.tableExists(member["table"]):
             return finish("the cached extract table no longer exists; run the Datasource number check to reload it")
     primary_table = ".".join(quote(part) for part in members[0]["table"].split("."))
     for member in members:
         member["columns"] = list(member.get("columns") or spark.table(member["table"]).columns)
-    extract_columns = members[0]["columns"]
+    # Every member's columns, once each by normalized name (tables of one datasource have different columns).
+    extract_columns: list[str] = []
+    seen_columns: set[str] = set()
+    for member in members:
+        for column in member["columns"]:
+            if column_key(column) not in seen_columns:
+                seen_columns.add(column_key(column))
+                extract_columns.append(column)
     # A group that combines datasources (a UNION ALL candidate) is checked on all their extracts together.
     extract_table = primary_table if len(members) == 1 else member_relation_sql(members, extract_columns)
     suffix = f"_{label}" if label else ""
@@ -348,12 +385,22 @@ def run_number_check(
         import_result = _read(import_result_path) if manifest.get("group_path") and import_result_path.is_file() else {}
         renamed = renamed_measures(metric_view, source_measures, import_result.get("renamed"))
         result["renamed"] = {name: item.get("display_name") for name, item in renamed.items()}
+        relations_used: dict[tuple[int, str], set[str]] = {}
+
+        def reference_for(measure: dict[str, Any]) -> tuple[Any, ...]:
+            translator = translators[measure["_definition"]]
+            reference = translator.measure_reference(measure)
+            relations_used[(measure["_definition"], normalized_name(measure.get("display_name")))] = set(
+                translator.usage.get("relations") or ()
+            )
+            return reference
+
         plans = plan_measures(
             metric_view=metric_view,
             source_measures=source_measures,
             output_columns=output_columns,
             binding=binding,
-            reference_for=lambda measure: translators[measure["_definition"]].measure_reference(measure),
+            reference_for=reference_for,
             renamed=renamed,
         )
         for plan in plans:
@@ -372,6 +419,31 @@ def run_number_check(
             plan["reference_members"] = sorted(
                 defined_by.get(normalized_name(plan.get("source_measure") or plan["measure"])) or everyone
             )
+
+        # Members that are tables of one Tableau datasource: each reference covers the table its fields come from.
+        for plan in plans:
+            if not plan["comparable"] or plan.get("source_definition") is None:
+                continue
+            datasource_id = ordered[plan["source_definition"]]["datasource_id"]
+            tables = [index for index, member in enumerate(members) if member.get("relation") and member.get("datasource_id") == datasource_id]
+            if not tables:
+                continue
+            used = relations_used.get((plan["source_definition"], normalized_name(plan.get("source_measure"))), set())
+            names = {relation_name(item) for item in used}
+            matching = [index for index in tables if any(same_relation(members[index]["relation"], item) for item in used)]
+            if len(names) > 1:
+                plan.update(
+                    comparable=False, reason_code="SEVERAL_TABLES",
+                    reason=(
+                        f"Uses fields of several related {members[tables[0]].get('datasource_name')} tables ({', '.join(sorted(names))}); "
+                        "the check compares measures of one table."
+                    ),
+                )
+            elif used and not matching:
+                plan.update(comparable=False, reason_code="TABLE_NOT_IN_EXTRACT",
+                            reason=f"Its table {', '.join(sorted(names))} is not in the extract.")
+            else:
+                plan["reference_members"] = matching or tables
 
         def reference_relation(member_indexes: tuple[int, ...]) -> str:
             if len(members) == 1 or member_indexes == everyone:

@@ -418,24 +418,53 @@ def member_relation_sql(members: list[dict[str, Any]], columns: list[str], inclu
     return "(" + " UNION ALL ".join(selects) + ") AS extract_rows"
 
 
+RELATION_ID = re.compile(r"^(?P<name>.*?)_(?P<guid>[0-9A-Fa-f]{32})$")
+
+
+def relation_name(relation: str | None) -> str:
+    """A Tableau table's name from its object ID or extract table name: monthly!performance_E83B... -> monthly_performance."""
+    text = str(relation or "").split(".")[-1].strip('"')
+    match = RELATION_ID.match(text)
+    return normalized_name((match.group("name") if match else text).replace("!", "_"))
+
+
+def same_relation(left: str | None, right: str | None) -> bool:
+    """Whether two Tableau table references (object ID, extract table, or name) are the same table."""
+    guids = [RELATION_ID.match(str(item or "").split(".")[-1].strip('"')) for item in (left, right)]
+    if all(guids):
+        return guids[0].group("guid").casefold() == guids[1].group("guid").casefold()
+    return bool(left and right) and relation_name(left) == relation_name(right)
+
+
 def branch_members(source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any]) -> list[int | None]:
-    """For each UNION ALL branch of the source, the member whose datasource the table mapping maps to the
-    branch's table, or None. [] when the source is not a UNION ALL."""
-    datasource_by_table: dict[str, str] = {}
+    """For each UNION ALL branch of the source, the member it reads, or None. [] when not a UNION ALL.
+
+    The table mapping maps the branch's table to a source datasource and table; the member is that datasource,
+    or that datasource's extract table when its extract holds several tables (members with a `relation`).
+    """
+    source_by_table: dict[str, tuple[str, str]] = {}
     for entry in (group_mapping or {}).get("table_mappings", []):
         table = str((entry.get("target") or {}).get("table") or "").casefold()
-        datasource = normalized_name((entry.get("source") or {}).get("datasource"))
-        if table and datasource:
-            datasource_by_table[table] = datasource
-    member_by_datasource = {normalized_name(member.get("datasource_name")): index for index, member in enumerate(members)}
+        source = entry.get("source") or {}
+        if table and source.get("datasource"):
+            source_by_table[table] = (normalized_name(source.get("datasource")), str(source.get("table") or ""))
     result: list[int | None] = []
     for branch in union_branches(source_sql):
         table = (branch_table(branch) or "").casefold()
-        datasource = datasource_by_table.get(table) or next(
-            (name for mapped, name in datasource_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
+        source = source_by_table.get(table) or next(
+            (value for mapped, value in source_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
             None,
         )
-        result.append(member_by_datasource.get(datasource or ""))
+        match = None
+        if source:
+            for index, member in enumerate(members):
+                if normalized_name(member.get("datasource_name")) != source[0]:
+                    continue
+                if member.get("relation") and not same_relation(member["relation"], source[1]):
+                    continue
+                match = index
+                break
+        result.append(match)
     return result
 
 
@@ -596,6 +625,7 @@ def plan_measures(
         }
         source = sources.get(normalized_name(name))
         plan["source_measure"] = source.get("display_name") if source else None
+        plan["source_definition"] = source.get("_definition") if source else None
         missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         computed = [name for name in missing if name in set(binding.get("computed", []))]
         if missing and len(computed) == len(missing):
