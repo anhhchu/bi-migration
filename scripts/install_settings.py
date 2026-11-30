@@ -58,26 +58,28 @@ def workflow_variables(settings: dict[str, Any]) -> dict[str, str]:
     }
 
 
-DEFAULT_APP_NAME = "bi-migration-review"
+# One installation per workspace: the App always has this name, which matches its bundle.
+APP_NAME = "bi-migration-review"
 
 
 def app_variables(settings: dict[str, Any]) -> dict[str, str]:
     return {
-        "app_name": settings.get("app_name") or DEFAULT_APP_NAME,
         "volume_full_name": settings["upload_volume"],
         "datasource_semantic_volume_full_name": settings["output_volume"],
     }
 
 
-def write_overrides(bundle_dir: Path, target: str, variables: dict[str, str]) -> None:
-    """Merge values into the bundle's variable-overrides.json for this target."""
+def write_overrides(bundle_dir: Path, target: str, variables: dict[str, str], *, drop: tuple[str, ...] = ()) -> None:
+    """Merge values into the bundle's variable-overrides.json for this target, removing `drop` keys."""
     path = bundle_dir / ".databricks" / "bundle" / target / "variable-overrides.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     current = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    path.write_text(json.dumps({**current, **variables}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    merged = {key: value for key, value in {**current, **variables}.items() if key not in drop}
+    path.write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def apply_settings(settings: dict[str, Any], target: str) -> None:
     """Point both bundles at this workspace's catalog, schemas, Volumes, and warehouse."""
     write_overrides(WORKFLOW_DIR, target, workflow_variables(settings))
-    write_overrides(ROOT, target, app_variables(settings))
+    # app_name was a bundle variable in earlier versions; the bundle rejects unknown variables.
+    write_overrides(ROOT, target, app_variables(settings), drop=("app_name",))

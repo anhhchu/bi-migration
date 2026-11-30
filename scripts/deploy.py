@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_settings import apply_settings, require_settings  # noqa: E402
+from install_settings import APP_NAME, apply_settings, require_settings  # noqa: E402
 JOB_PARAMETERS = [
     {"name": "run_id", "default": ""},
     {"name": "group_id", "default": ""},
@@ -164,7 +164,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Deploy BI migration Jobs, bundle resources, and Databricks App.")
     parser.add_argument("--profile", default="DEFAULT")
     parser.add_argument("--target", default="dev")
-    parser.add_argument("--app-name", help="Databricks App name (default: saved settings, else bi-migration-review)")
     parser.add_argument("--component", choices=("all", "jobs", "app"), default="all")
     # Defaults come from the deployed semantic workflow bundle; pass them only to override.
     parser.add_argument("--datasource-semantic-proposal-job-id")
@@ -177,7 +176,6 @@ def main() -> None:
     settings = require_settings(args.profile)
     apply_settings(settings, args.target)
     args.upload_volume_full_name = args.upload_volume_full_name or settings["upload_volume"]
-    args.app_name = args.app_name or settings.get("app_name") or "bi-migration-review"
     args.datasource_semantic_volume_full_name = args.datasource_semantic_volume_full_name or settings["output_volume"]
     if not (
         args.datasource_semantic_proposal_job_id
@@ -402,7 +400,7 @@ def main() -> None:
                 json.dumps(
                     {
                         "operation": "DEPLOY_APP",
-                        "app_name": args.app_name,
+                        "app_name": APP_NAME,
                         "dashboard_import_job_id": dashboard_job_id,
                         "semantic_build_job_id": semantic_job_id,
                         "metric_view_repair_job_id": repair_job_id,
@@ -460,14 +458,12 @@ def main() -> None:
         "--var",
         f"datasource_semantic_volume_full_name={args.datasource_semantic_volume_full_name}",
         *(["--var", f"volume_full_name={args.upload_volume_full_name}"] if args.upload_volume_full_name else []),
-        "--var",
-        f"app_name={args.app_name}",
     )
     run_cli(
         args.profile,
         "apps",
         "deploy",
-        args.app_name,
+        APP_NAME,
         "--source-code-path",
         f"{bundle_root}/app/bi-migration-review",
     )

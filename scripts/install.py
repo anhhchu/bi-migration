@@ -13,7 +13,6 @@ needs (after confirmation), deploys the workflow Jobs, then deploys the App wire
 from __future__ import annotations
 
 import argparse
-import re
 import json
 import os
 import shutil
@@ -23,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_settings import ROOT, WORKFLOW_DIR, apply_settings, save_settings  # noqa: E402
+from install_settings import APP_NAME, ROOT, WORKFLOW_DIR, apply_settings, save_settings  # noqa: E402
 
 WORKFLOW = WORKFLOW_DIR
 
@@ -86,11 +85,6 @@ def main() -> None:
     parser.add_argument("--warehouse-id", help="SQL warehouse ID (default: running, serverless, or starter warehouse)")
     parser.add_argument("--upload-volume", help="Existing Volume for App uploads, as catalog.schema.volume")
     parser.add_argument("--target", default="dev", help="Bundle target name")
-    parser.add_argument(
-        "--app-name",
-        default="bi-migration-review",
-        help="Databricks App name; must be unique in the workspace (lowercase letters, numbers, hyphens)",
-    )
     parser.add_argument("--yes", action="store_true", help="Create missing schemas and Volumes without asking")
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without changing the workspace")
     parser.add_argument(
@@ -101,8 +95,6 @@ def main() -> None:
     args = parser.parse_args()
 
     # The staging schema is only recorded today, so by default it is the candidate schema (nothing extra to create).
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?", args.app_name):
-        fail("--app-name must be 2-30 lowercase letters, numbers, or hyphens, starting and ending with a letter or number")
     staging_schema = args.staging_schema or args.schema
     output_volume = args.output_volume or f"{args.catalog}.{args.schema}.semantic_workflows"
     upload_volume = args.upload_volume or f"{args.catalog}.{args.schema}.migration_inputs"
@@ -123,10 +115,13 @@ def main() -> None:
     warehouse = pick_warehouse(args.profile, args.warehouse_id)
     print(f"  SQL warehouse: {warehouse['name']} ({warehouse['id']}); choose another with --warehouse-id")
 
-    existing_app = cli(args.profile, "apps", "get", args.app_name, check=False)
+    existing_app = cli(args.profile, "apps", "get", APP_NAME, check=False)
     app_owner = (existing_app or {}).get("creator")
     if existing_app and app_owner and app_owner != user.get("userName"):
-        fail(f"App '{args.app_name}' already exists in this workspace (created by {app_owner}). Choose another --app-name.")
+        fail(
+            f"App '{APP_NAME}' is already installed in this workspace by {app_owner}. "
+            "There is one installation per workspace: ask them for access to it."
+        )
     app_state = "exists, will be updated" if existing_app else "will be created"
 
     missing = []
@@ -142,7 +137,7 @@ def main() -> None:
     print(f"  Staging schema          {args.catalog}.{staging_schema}")
     print(f"  Run artifacts Volume    {output_volume}")
     print(f"  Upload Volume           {upload_volume}")
-    print(f"  App                     {args.app_name} ({app_state})")
+    print(f"  App                     {APP_NAME} ({app_state})")
     print(f"  Create first            {', '.join(name for _, name in missing) or 'nothing'}")
     print("  Then deploy             semantic workflow Jobs, dashboard Jobs, and the App")
     settings = {
@@ -153,7 +148,6 @@ def main() -> None:
         "upload_volume": upload_volume,
         "warehouse_id": warehouse["id"],
         "target": args.target,
-        "app_name": args.app_name,
     }
     if args.dry_run:
         return
@@ -208,7 +202,7 @@ def main() -> None:
         cwd=ROOT,
         env={},
     )
-    app = cli(args.profile, "apps", "get", args.app_name, check=False) or {}
+    app = cli(args.profile, "apps", "get", APP_NAME, check=False) or {}
 
     print("\n✔ Installed.")
     print(f"  App: {app.get('url', 'see Compute → Apps in your workspace')}")
