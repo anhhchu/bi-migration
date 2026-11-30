@@ -1,6 +1,6 @@
 # Dashboard migration (paused)
 
-Migrates Tableau dashboards with Genie Code `/importBI`, then builds a Metric View and Genie Agent from the imported dashboards. Work is paused while the semantic-model workflow (`../datasource-semantic-migration/`) is the main path.
+Migrates Tableau dashboards with Genie Code `/importBI`, then builds a Metric View and Genie Agent from the imported dashboards. Work is paused while the semantic-model workflow (`../semantic-migration/`) is the main path.
 
 ## Contents
 

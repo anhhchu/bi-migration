@@ -139,7 +139,7 @@ def deploy_job(
 def workflow_bundle_outputs(profile: str, target: str) -> dict[str, str]:
     """Job IDs and output Volume of the deployed datasource semantic workflow bundle."""
     command = ["databricks", "bundle", "summary", "-t", target, "--profile", profile, "-o", "json"]
-    result = subprocess.run(command, cwd=ROOT / "workflows" / "datasource-semantic-migration", capture_output=True, text=True)
+    result = subprocess.run(command, cwd=ROOT / "workflows" / "semantic-migration", capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(
             "Deploy the semantic workflow first (or run scripts/install.py): "

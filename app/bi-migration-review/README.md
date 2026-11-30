@@ -1,6 +1,6 @@
 # bi-migration-review
 
-Databricks App ([AppKit](https://developers.databricks.com/docs/appkit/v0/), React, TypeScript) for migrating Tableau semantic models to Unity Catalog Metric Views. It is the front end for the [datasource semantic workflow](../../workflows/datasource-semantic-migration/README.md); the Jobs do the work, the App starts them and shows the results.
+Databricks App ([AppKit](https://developers.databricks.com/docs/appkit/v0/), React, TypeScript) for migrating Tableau semantic models to Unity Catalog Metric Views. It is the front end for the [datasource semantic workflow](../../workflows/semantic-migration/README.md); the Jobs do the work, the App starts them and shows the results.
 
 ## What users do
 

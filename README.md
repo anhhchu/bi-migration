@@ -12,7 +12,7 @@ Migrate Tableau semantic models to governed Unity Catalog **Metric Views**. Poin
 | 2. Approve | Review each group's datasources and Databricks target tables in the App, then approve                              |
 | 3. Review  | Each group gets a candidate Metric View, a release gate (Translation → Certify), and action items grouped by owner |
 
-Evaluation checks translation, contract (grain and additivity), and design (structure and query execution). Parity with Tableau numbers, performance, and certification are reported as "not run" until those steps exist. Details: [workflow README](workflows/datasource-semantic-migration/README.md).
+Evaluation checks translation, contract (grain and additivity), and design (structure and query execution). Parity with Tableau numbers, performance, and certification are reported as "not run" until those steps exist. Details: [workflow README](workflows/semantic-migration/README.md).
 
 ## Install
 
@@ -39,8 +39,8 @@ Other options: `--app-name` (the App name must be unique in the workspace), `--w
 Workspace choices (catalog, schemas, Volumes, warehouse, App name) are saved per CLI profile in `.databricks/bi-migration/<profile>.json` (gitignored), not in `databricks.yml`. To redeploy after code changes:
 
 ```bash
-(cd workflows/datasource-semantic-migration && uv run python deploy.py --profile my-ws --target dev)  # workflow
-python3 scripts/deploy.py --profile my-ws --target dev --component app                             # App
+(cd workflows/semantic-migration && uv run python deploy.py --profile my-ws --target dev)  # workflow
+python3 scripts/deploy.py --profile my-ws --target dev --component app                    # App
 ```
 
 Use these scripts rather than plain `databricks bundle deploy`: they set the Genie Code tasks and the App's Job and Volume bindings.
@@ -70,7 +70,7 @@ Candidate Metric Views are created as `<catalog>.<schema>.bim_<group>_<hash>_can
 
 ## Repository layout
 
-- `workflows/datasource-semantic-migration/` — the semantic migration workflow: Jobs, evaluator, repair, reports, and tests. Source-specific parsing lives in `src/datasource_semantic_migration/sources/<source>/` (today `tableau/`; Power BI is planned).
+- `workflows/semantic-migration/` — the semantic migration workflow: Jobs, evaluator, repair, reports, and tests. Source-specific parsing lives in `src/datasource_semantic_migration/sources/<source>/` (today `tableau/`; Power BI is planned).
 - `workflows/dashboard-migration/` — dashboard migration (paused): inventory, `/importBI` dashboard prompts, and its Job notebooks. The root bundle still deploys its Jobs.
 - `app/bi-migration-review/` — the Databricks App (AppKit, React).
 - `scripts/install.py`, `scripts/deploy.py` — install and deploy everything.
@@ -78,10 +78,10 @@ Candidate Metric Views are created as `<catalog>.<schema>.bim_<group>_<hash>_can
 ## Development
 
 ```bash
-(cd workflows/datasource-semantic-migration && uv run pytest)   # workflow tests
-(cd workflows/dashboard-migration && uv run pytest)             # paused dashboard migration tests
-(cd app/bi-migration-review && npm install && npm test)         # App tests
-(cd app/bi-migration-review && npm run dev)                     # local App, see its README
+(cd workflows/semantic-migration && uv run pytest)          # workflow tests
+(cd workflows/dashboard-migration && uv run pytest)         # paused dashboard migration tests
+(cd app/bi-migration-review && npm install && npm test)     # App tests
+(cd app/bi-migration-review && npm run dev)                 # local App, see its README
 ```
 
 ## Current limits

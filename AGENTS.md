@@ -2,14 +2,14 @@
 
 ## Project Structure & Module Organization
 
-- `workflows/datasource-semantic-migration/` is the active semantic-model workflow (its own bundle, `deploy.py`, and tests). Code shared by every BI tool sits in `src/datasource_semantic_migration/`; each BI tool's parsing sits in `sources/<source>/` (today `tableau/`). Prompts sit in `prompts/<source>/` or `prompts/shared/`.
+- `workflows/semantic-migration/` is the active semantic-model workflow (its own bundle, `deploy.py`, and tests). Code shared by every BI tool sits in `src/datasource_semantic_migration/`; each BI tool's parsing sits in `sources/<source>/` (today `tableau/`). Prompts sit in `prompts/<source>/` or `prompts/shared/`.
 - `workflows/dashboard-migration/` is the paused dashboard workflow: `src/bi_migration/` (inventory, grouping, mapping, preflight, pipeline; `bi-migrate` CLI in `cli.py`), Job `notebooks/`, `prompts/`, `schemas/`, `skills/`, and `tests/` (fixtures in `tests/fixtures/tableau/`). The root `databricks.yml` and `scripts/deploy.py` still deploy its Jobs.
 - `app/bi-migration-review/` is the Databricks AppKit application. Backend routes are in `server/server.ts`; React UI code is in `client/src/`.
 - Treat `build/` and generated app `dist/` directories as disposable artifacts.
 
 ## Build, Test, and Development Commands
 
-From `workflows/datasource-semantic-migration/`:
+From `workflows/semantic-migration/`:
 
 - `uv run pytest` runs the workflow tests.
 - `uv run python deploy.py --profile DEFAULT --target dev` deploys the workflow.

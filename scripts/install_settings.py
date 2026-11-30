@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW_DIR = ROOT / "workflows" / "datasource-semantic-migration"
+WORKFLOW_DIR = ROOT / "workflows" / "semantic-migration"
 SETTINGS_DIR = ROOT / ".databricks" / "bi-migration"
 
 
