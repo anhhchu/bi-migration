@@ -303,3 +303,10 @@ def test_one_datasource_with_differently_labelled_tables_gets_no_guessed_label()
     ]}
     members = [{"datasource_name": "HR Data", "table": "c.s.extract_hr", "columns": ["id"]}]
     assert member_labels(source, members, mapping, ["record_type"]) == {}
+
+
+def test_a_label_that_differs_between_union_branches_is_not_rebuilt_from_the_first_branch():
+    source = """SELECT 'employee' AS record_type, id FROM main.hr.employees
+    UNION ALL SELECT 'store' AS record_type, id FROM main.hr.stores"""
+    binding = bind_columns([("record_type", "string"), ("id", "int")], ["id"], metric_view={"source": source})
+    assert binding["derived"] == {} and binding["unbound"] == ["record_type"] and binding["computed"] == ["record_type"]

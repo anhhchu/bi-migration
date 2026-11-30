@@ -284,11 +284,19 @@ def bind_columns(
             bound[name], how[name] = extract_by_key[key], "same name"
         elif key in by_item_name:
             bound[name], how[name] = by_item_name[key], "named item"
-    derived = {
-        name: expression
-        for name, expression in derived_columns(str(metric_view.get("source") or ""), bound).items()
-        if name in {output for output, _ in output_columns}
-    }
+    source_text = str(metric_view.get("source") or "")
+    branches = union_branches(source_text)
+    if branches:
+        # A UNION ALL: a computed column is rebuilt only when every branch computes it the same way
+        # ('employee' AS record_type in one branch and 'store' in another is a label, not one expression).
+        per_branch = [derived_columns(branch, bound) for branch in branches]
+        candidates = {
+            name: expression for name, expression in per_branch[0].items()
+            if all(other.get(name) == expression for other in per_branch[1:])
+        }
+    else:
+        candidates = derived_columns(source_text, bound)
+    derived = {name: expression for name, expression in candidates.items() if name in {output for output, _ in output_columns}}
     unbound = [name for name, _ in output_columns if name not in bound and name not in derived]
     computed = computed_outputs(str(metric_view.get("source") or ""))
     return {
