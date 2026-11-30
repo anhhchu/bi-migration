@@ -3,8 +3,8 @@ import { catalogExplorerUrl } from './catalog-links';
 
 describe('catalogExplorerUrl', () => {
   it('links a three-part name to Catalog Explorer', () => {
-    expect(catalogExplorerUrl('https://example.cloud.databricks.com/', 'main.bi_migration.bim_sales_candidate')).toBe(
-      'https://example.cloud.databricks.com/explore/data/main/bi_migration/bim_sales_candidate'
+    expect(catalogExplorerUrl('https://example.cloud.databricks.com/', 'main.bi_migration.sales_candidate')).toBe(
+      'https://example.cloud.databricks.com/explore/data/main/bi_migration/sales_candidate'
     );
   });
 

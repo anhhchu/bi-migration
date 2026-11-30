@@ -162,7 +162,7 @@ def test_build_semantic_groups_writes_readable_group_contract(tmp_path):
     manifest = json.loads(Path(group["group_manifest_path"]).read_text(encoding="utf-8"))
     assert manifest["display_name"] == "Superstore"
     assert manifest["source_system"] == group["source_system"] == "tableau"
-    assert manifest["candidate_metric_view_fqn"].startswith("main.bi_migration.bim_superstore_")
+    assert manifest["candidate_metric_view_fqn"] == "main.bi_migration.superstore_candidate"
     immutable_mapping = yaml.safe_load(Path(manifest["mapping_path"]).read_text(encoding="utf-8"))
     assert immutable_mapping["table_mappings"]
     assert all(

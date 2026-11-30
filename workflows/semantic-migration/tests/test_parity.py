@@ -42,10 +42,10 @@ def test_columns_bind_by_name_named_item_and_column_mapping():
 
 def test_shadow_view_keeps_the_candidate_but_reads_the_extract():
     binding = bind_columns(OUTPUTS, EXTRACT, metric_view=METRIC_VIEW)
-    sql = shadow_source_sql("cat.stage.bim_x_1", OUTPUTS, binding)
+    sql = shadow_source_sql("cat.stage.extract_1", OUTPUTS, binding)
     assert sql == (
         "SELECT `Sales` AS `sales`, `State` AS `state_province`, `Region` AS `region`, CAST(NULL AS int) AS `days` "
-        "FROM cat.stage.bim_x_1"
+        "FROM cat.stage.extract_1"
     )
     shadow = shadow_metric_view(METRIC_VIEW, sql)
     assert "joins" not in shadow and shadow["measures"] == METRIC_VIEW["measures"]

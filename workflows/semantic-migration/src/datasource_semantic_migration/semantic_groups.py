@@ -464,7 +464,8 @@ def build_semantic_groups(
             ],
         }
         immutable_mapping_path.write_text(yaml.safe_dump(mapping_subset, sort_keys=False), encoding="utf-8")
-        candidate_name = f"bim_{group_slug.replace('-', '_')}_{semantic_hash[:8]}_candidate"
+        # One stable name per group: a rerun replaces the view; run history stays in the output Volume.
+        candidate_name = f"{group_slug.replace('-', '_')}_candidate"
         candidate_fqn = f"{candidate_catalog}.{candidate_schema}.{candidate_name}"
         group_manifest = {
             "schema_version": "1.0",

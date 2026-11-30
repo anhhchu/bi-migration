@@ -68,7 +68,7 @@ def locate_extract(manifest: dict[str, Any], inventory: dict[str, Any]) -> dict[
 
 
 def extract_table_name(catalog: str, staging_schema: str, key: str) -> str:
-    return f"{quote(catalog)}.{quote(staging_schema)}.{quote('bim_x_' + key)}"
+    return f"{quote(catalog)}.{quote(staging_schema)}.{quote('extract_' + key)}"
 
 
 def ensure_extract_table(
@@ -77,7 +77,7 @@ def ensure_extract_table(
     """The extract as a staging table, loaded once (cached by content key) with Delta-safe column names."""
     table = extract_table_name(catalog, staging_schema, extract["key"])
     record: dict[str, Any] = {"table": table.replace("`", ""), "loaded_now": False}
-    if not spark.catalog.tableExists(f"{catalog}.{staging_schema}.bim_x_{extract['key']}"):
+    if not spark.catalog.tableExists(f"{catalog}.{staging_schema}.extract_{extract['key']}"):
         work = Path(tempfile.mkdtemp(prefix="extract-"))
         try:
             local_hyper = work / "extract.hyper"
@@ -173,7 +173,7 @@ def _search_rewrites(
     trial_plans: list[dict[str, Any]] = []
     for position, outcome in enumerate(candidates):
         for index, expression in enumerate(rewrite_alternatives(outcome["candidate_expression"])):
-            name = f"bim_try_{position}_{index}"
+            name = f"trial_{position}_{index}"
             shadow.setdefault("measures", []).append({"name": name, "expr": expression})
             trial_plans.append({**by_name[outcome["measure"]], "measure": name, "comparable": True,
                                 "_original": outcome["measure"], "_expression": expression})
@@ -251,7 +251,7 @@ def run_number_check(
     suffix = f"_{label}" if label else ""
     shadow_view = (
         f"{quote(catalog)}.{quote(staging_schema)}."
-        + quote(f"bim_shadow_{manifest['group_id'].replace('-', '_')[:36]}_{extract_record['extract']['key'][:8]}{suffix}")
+        + quote(f"shadow_{manifest['group_id'].replace('-', '_')[:36]}_{extract_record['extract']['key'][:8]}{suffix}")
     )
     result.update(
         datasource=extract_record.get("datasource_name"),

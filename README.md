@@ -78,7 +78,7 @@ Results are written to the output Volume:
   _internal/                        # IR, query results, repair evidence
 ```
 
-Candidate Metric Views are created as `<catalog>.<schema>.bim_<group>_<hash>_candidate`.
+Each group's candidate Metric View is `<catalog>.<schema>.<group>_candidate`, one stable name per group: a rerun replaces it, and earlier runs stay in the output Volume. Number checks keep extract tables (`extract_<key>`) and temporary shadow views in the staging schema.
 
 ## Repository layout
 

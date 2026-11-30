@@ -147,6 +147,20 @@ profile = {
     "status": profile_status,
 }
 profile_path = write_json_artifact(profile, group_internal_path / "target-profile.json")
+
+# The candidate name is stable per group, so a rerun replaces the previous run's view. Drop it before
+# the import, so the reconcile step only finds a view this run created. Only a Metric View is dropped.
+candidate_fqn = group_manifest["candidate_metric_view_fqn"]
+if spark.catalog.tableExists(candidate_fqn):
+    quoted_candidate = ".".join(f"`{part}`" for part in candidate_fqn.split("."))
+    existing_definition = "\n".join(str(row[0]) for row in spark.sql(f"SHOW CREATE TABLE {quoted_candidate}").collect())
+    if "WITH METRICS" not in existing_definition.upper():
+        raise RuntimeError(
+            f"{candidate_fqn} already exists and is not a Metric View, so it was not replaced. "
+            "Rename or remove it, or install into another schema."
+        )
+    spark.sql(f"DROP VIEW {quoted_candidate}")
+    print(f"Dropped the previous candidate {candidate_fqn}; this run's import creates it again.")
 result_path = group_internal_path / "importbi-result.json"
 prompt_path = group_internal_path / "importbi-prompt.md"
 prompt_path.write_text(

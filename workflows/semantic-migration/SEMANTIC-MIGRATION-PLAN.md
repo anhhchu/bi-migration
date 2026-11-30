@@ -184,11 +184,13 @@ than approximating it. Write the required structured result artifacts beneath:
 The downstream deterministic evaluator decides whether the candidate passes.
 ```
 
-Candidate names use:
+Candidate names use one stable name per group, replaced on rerun (run history stays in the output Volume):
 
 ```text
-bim_<group_slug>_<semantic_hash8>_candidate
+<group_slug>_candidate
 ```
+
+Number checks keep `extract_<key>` tables and temporary `shadow_<group>_<key>` views in the staging schema.
 
 ## 7. Mapping and Relationship Safety
 

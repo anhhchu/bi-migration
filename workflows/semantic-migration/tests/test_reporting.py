@@ -21,7 +21,7 @@ def test_grouping_review_renders_membership_targets_and_approval_handoff():
                 {"name": "Menu", "file": "Superstore.tdsx", "role": "SUPPORTING"},
             ],
             "target_tables": ["main.superstore.sales_order_line_bitemporal"],
-            "candidate_metric_view": "main.bi_migration.bim_superstore_candidate",
+            "candidate_metric_view": "main.bi_migration.superstore_candidate",
         }
     ]
     review = build_grouping_review(
@@ -56,7 +56,7 @@ def test_workflow_review_surfaces_actions_and_translation_evidence():
     }
     final_result = {
         "status": "PARTIAL",
-        "metric_view_fqn": "main.bi.bim_superstore_candidate",
+        "metric_view_fqn": "main.bi.superstore_candidate",
         "evaluation_path": "/Volumes/main/bi/runs/1/groups/superstore/evaluation.json",
     }
     evaluation = {
@@ -249,23 +249,23 @@ def test_report_links_the_metric_view_to_catalog_explorer():
     from datasource_semantic_migration.report_html import catalog_explorer_url
 
     assert (
-        catalog_explorer_url("https://w.example/", "main.bi_migration.bim_sales_candidate")
-        == "https://w.example/explore/data/main/bi_migration/bim_sales_candidate"
+        catalog_explorer_url("https://w.example/", "main.bi_migration.sales_candidate")
+        == "https://w.example/explore/data/main/bi_migration/sales_candidate"
     )
     assert catalog_explorer_url(None, "main.bi.x") is None
     review = build_group_review(
         group={"group_id": "sales", "group_path": "/Volumes/main/bi/runs/1/groups/sales"},
-        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.bim_sales_candidate"},
+        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.sales_candidate"},
         evaluation={"agent_result": {}, "findings": []},
     )
     html = render_workflow_html({"workspace_url": "https://w.example", **build_workflow_review(workflow_run_id="1", groups=[review])})
-    assert "href='https://w.example/explore/data/main/bi/bim_sales_candidate'" in html
+    assert "href='https://w.example/explore/data/main/bi/sales_candidate'" in html
 
 
 def test_group_review_reports_unknown_coverage_for_result_rebuilt_from_catalog():
     review = build_group_review(
         group={"group_id": "sales", "group_path": "/Volumes/main/bi/runs/1/groups/sales"},
-        final_result={"status": "PASS_SEMANTIC_ONLY", "metric_view_fqn": "main.bi.bim_sales_candidate"},
+        final_result={"status": "PASS_SEMANTIC_ONLY", "metric_view_fqn": "main.bi.sales_candidate"},
         evaluation={
             "agent_result": {
                 "status": "RECOVERED_FROM_CATALOG",
@@ -286,7 +286,7 @@ def test_group_review_reports_unknown_coverage_for_result_rebuilt_from_catalog()
 def test_group_review_accepts_created_item_counts_instead_of_names():
     review = build_group_review(
         group={"group_id": "sales", "group_path": "/Volumes/main/bi/runs/1/groups/sales"},
-        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.bim_sales_candidate"},
+        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.sales_candidate"},
         evaluation={
             "agent_result": {
                 "dimensions_created": 3,
@@ -304,7 +304,7 @@ def test_group_review_accepts_created_item_counts_instead_of_names():
 def test_group_review_names_the_source_bi_tool():
     review = build_group_review(
         group={"group_id": "sales", "group_path": "/Volumes/main/bi/runs/1/groups/sales", "source_system": "powerbi"},
-        final_result={"status": "PASS_SEMANTIC_ONLY", "metric_view_fqn": "main.bi.bim_sales_candidate"},
+        final_result={"status": "PASS_SEMANTIC_ONLY", "metric_view_fqn": "main.bi.sales_candidate"},
         evaluation={
             "agent_result": {
                 "dimensions_created": ["Region"],
@@ -325,7 +325,7 @@ def test_group_review_names_the_source_bi_tool():
 def test_semantic_coverage_counts_each_field_in_a_grouped_entry():
     review = build_group_review(
         group={"group_id": "sales", "group_path": "/Volumes/main/bi/runs/1/groups/sales"},
-        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.bim_sales_candidate"},
+        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.sales_candidate"},
         evaluation={
             "agent_result": {
                 "dimensions_created": ["Region"],
