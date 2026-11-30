@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
-from install_settings import load_settings, workflow_variables, write_overrides  # noqa: E402
+from install_settings import load_settings, progress, workflow_variables, write_overrides  # noqa: E402
 AUTOMATION_ENDPOINT = "/api/2.0/alerts-internal/scheduled-insights"
 # Prompt files beneath prompts/: tableau/ holds Tableau-specific prompts; shared/ works for every source system.
 AUTOMATIONS = {
@@ -23,11 +23,14 @@ AUTOMATIONS = {
 }
 
 
-def run_cli(arguments: list[str], *, profile: str, target: str | None = None) -> Any:
+def run_cli(arguments: list[str], *, profile: str, target: str | None = None, stream: bool = False) -> Any:
+    """Run the CLI and parse its JSON output; `stream` shows the CLI's own progress (stderr) live."""
     command = ["databricks", *arguments, "--profile", profile]
     if target:
         command.extend(["--target", target])
-    completed = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True)
+    completed = subprocess.run(
+        command, cwd=ROOT, check=True, stdout=subprocess.PIPE, stderr=None if stream else subprocess.PIPE, text=True
+    )
     output = completed.stdout.strip()
     return json.loads(output) if output else None
 
@@ -142,6 +145,7 @@ def main() -> None:
     if settings:
         write_overrides(ROOT, arguments.target, workflow_variables(settings))
     # Without saved settings, values may still come from a target in databricks.yml or BUNDLE_VAR_* variables.
+    progress("Validating the workflow bundle")
     try:
         run_cli(["bundle", "validate", "--strict", "--output", "json"], profile=arguments.profile, target=arguments.target)
     except subprocess.CalledProcessError as error:
@@ -150,13 +154,15 @@ def main() -> None:
             "If catalog, schema, Volume, or warehouse values are missing, run from the repository root: "
             f"python3 scripts/install.py --profile {arguments.profile} --catalog <catalog>"
         ) from error
-    run_cli(["bundle", "deploy", "--output", "json"], profile=arguments.profile, target=arguments.target)
+    progress("Deploying the workflow bundle: uploads code and updates the Jobs (about 1-2 minutes)")
+    run_cli(["bundle", "deploy", "--output", "json"], profile=arguments.profile, target=arguments.target, stream=True)
     summary = run_cli(["bundle", "summary", "--output", "json"], profile=arguments.profile, target=arguments.target)
     summary["target"] = arguments.target
     proposal_job_id = resource_id(summary, "datasource_semantic_orchestrator")
     migration_job_id = resource_id(summary, "datasource_semantic_migration")
     child_job_id = resource_id(summary, "datasource_semantic_group")
     repair_job_id = resource_id(summary, "datasource_semantic_repair")
+    progress("Connecting the Genie Code tasks (propose groups, import Metric Views, repair)")
     grouping_configuration_id = automation_id(
         profile=arguments.profile,
         target=arguments.target,

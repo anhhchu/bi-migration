@@ -47,10 +47,10 @@ def cli(profile: str, *arguments: str, check: bool = True) -> Any:
 
 
 def run_script(command: list[str], *, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
-    """Run a deploy script and return the JSON summary it prints last."""
-    result = subprocess.run(command, cwd=cwd, env={**os.environ, **env}, capture_output=True, text=True)
+    """Run a deploy script, showing its progress (stderr) live, and return the JSON summary it prints last."""
+    result = subprocess.run(command, cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE, text=True)
     if result.returncode:
-        fail(f"{' '.join(command[:2])} failed:\n{(result.stderr or result.stdout).strip()[-2000:]}")
+        fail(f"{' '.join(command[:2])} failed; see the messages above.\n{result.stdout.strip()[-2000:]}")
     output = result.stdout.strip()
     return json.loads(output[output.rfind("\n{") + 1 :] if "\n{" in output else output)
 
@@ -184,7 +184,7 @@ def main() -> None:
     apply_settings(settings, args.target)
     print(f"  Saved settings to {saved.relative_to(ROOT)}")
 
-    step("Deploying the semantic workflow (Jobs and Genie Code tasks)")
+    step("Deploying the semantic workflow: Jobs and Genie Code tasks (about 2-3 minutes)")
     workflow = run_script(
         ["uv", "run", "python", "deploy.py", "--profile", args.profile, "--target", args.target],
         cwd=WORKFLOW,
@@ -192,7 +192,7 @@ def main() -> None:
     )
     print(f"  Propose Job {workflow['proposal_job_id']} · Migrate Job {workflow['migration_job_id']}")
 
-    step("Deploying the App")
+    step("Deploying the App (usually 5-10 minutes)")
     run_script(
         [
             sys.executable, "scripts/deploy.py",

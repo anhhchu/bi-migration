@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_settings import APP_NAME, apply_settings, require_settings  # noqa: E402
+from install_settings import APP_NAME, apply_settings, progress, require_settings  # noqa: E402
 JOB_PARAMETERS = [
     {"name": "run_id", "default": ""},
     {"name": "group_id", "default": ""},
@@ -35,11 +35,14 @@ ENVIRONMENTS = [
 ]
 
 
-def run_cli(profile: str, *arguments: str) -> str:
+def run_cli(profile: str, *arguments: str, stream: bool = False) -> str:
+    """Run the CLI; `stream` shows its own progress (stderr) live instead of capturing it."""
     command = ["databricks", *arguments, "--profile", profile]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(
+        command, cwd=ROOT, stdout=subprocess.PIPE, stderr=None if stream else subprocess.PIPE, text=True
+    )
     if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip() or "Unknown Databricks CLI error"
+        detail = (result.stderr or "").strip() or result.stdout.strip() or "see the output above"
         raise RuntimeError(f"Databricks command failed: {' '.join(command[:3])}: {detail}")
     return result.stdout
 
@@ -350,6 +353,8 @@ def main() -> None:
     ]
 
     if args.component in {"all", "jobs"}:
+        if not args.dry_run:
+            progress("Updating the paused dashboard migration Jobs")
         dashboard_job_id = deploy_job(
             args.profile,
             dashboard_name,
@@ -439,6 +444,7 @@ def main() -> None:
             "datasource_semantic_migration_job_id": str(args.datasource_semantic_migration_job_id),
         },
     )
+    progress("Deploying the App bundle: uploads code, updates the dashboard Jobs and the App (about 2-3 minutes)")
     run_cli(
         args.profile,
         "bundle",
@@ -458,6 +464,11 @@ def main() -> None:
         "--var",
         f"datasource_semantic_volume_full_name={args.datasource_semantic_volume_full_name}",
         *(["--var", f"volume_full_name={args.upload_volume_full_name}"] if args.upload_volume_full_name else []),
+        stream=True,
+    )
+    progress(
+        f"Building and starting the App: Databricks installs its packages and builds it (usually 3-8 minutes). "
+        f"Follow it in the workspace under Compute > Apps > {APP_NAME} > Deployments."
     )
     run_cli(
         args.profile,

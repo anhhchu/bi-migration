@@ -10,6 +10,7 @@ back and also writes them to each bundle's variable-overrides.json so plain
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,11 @@ def workflow_variables(settings: dict[str, Any]) -> dict[str, str]:
         "staging_schema": settings["staging_schema"],
         "warehouse_id": settings["warehouse_id"],
     }
+
+
+def progress(message: str) -> None:
+    """Show a deploy sub-step. Stderr, so the JSON summary on stdout stays parseable."""
+    print(f"  · {message}", file=sys.stderr, flush=True)
 
 
 # One installation per workspace: the App always has this name, which matches its bundle.
