@@ -160,7 +160,7 @@ class FormulaTranslator:
     """Translates the calculations of one parsed Tableau datasource over one extract's columns."""
 
     def __init__(self, datasource_ir: dict[str, Any], extract_columns: list[str]):
-        self.usage: dict[str, Any] = {"nested_calculations": 0, "parameters": 0, "date_logic": False}
+        self.usage: dict[str, Any] = {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0}
         self.extract_by_key = {_key(name): name for name in extract_columns}
         # Tableau formulas name fields and calculations by internal ID; captions are only a fallback, because a
         # calculation may carry a field's caption (a calculation captioned Order Date that shifts [Order Date]).
@@ -183,12 +183,13 @@ class FormulaTranslator:
     def field_column(self, field: dict[str, Any]) -> str:
         for name in (field.get("name"), field.get("remote_name")):
             if _key(name) in self.extract_by_key:
+                self.usage["columns"] += 1
                 return _quote(self.extract_by_key[_key(name)])
         raise Untranslatable(f"field {field.get('name')!r} is not in the extract")
 
     def translate(self, formula: str, *, depth: int = 0, seen: frozenset[str] = frozenset()) -> str:
         if depth == 0:
-            self.usage = {"nested_calculations": 0, "parameters": 0, "date_logic": False}
+            self.usage = {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0}
         if depth > MAXIMUM_DEPTH:
             raise Untranslatable("calculations are nested too deeply")
         # The shared tokenizer returns whitespace as symbols; it carries no meaning here.
@@ -425,5 +426,8 @@ class FormulaTranslator:
         # through the calculations it references.
         if SQL_AGGREGATE_PATTERN.search(translated):
             return translated, "CALCULATION", trusted
+        # Only constants and parameters (Selected Year = [Year]): Tableau shows the value, it does not total it.
+        if not usage["columns"]:
+            return f"MAX({translated})", "CALCULATION", trusted
         # Row-level calculations are totalled with SUM, Tableau's default for numeric measures.
         return f"SUM({translated})", "CALCULATION", trusted
