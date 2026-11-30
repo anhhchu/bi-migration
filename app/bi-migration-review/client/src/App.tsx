@@ -227,6 +227,8 @@ type SemanticRun = {
 
 type SemanticRunsResponse = {
   root: string;
+  // The output Volume this App was installed with.
+  defaultRoot?: string;
   runs: SemanticRun[];
   error?: string;
   detail?: string;
@@ -1666,7 +1668,12 @@ function SemanticRunBrowser({
       const payload = (await response.json()) as SemanticRunsResponse;
       if (!response.ok) throw new Error([payload.error, payload.detail].filter(Boolean).join(' '));
       setRoot(payload.root);
-      writePersistedValue('semantic-output-root', payload.root);
+      // Remember only a folder the user chose over the installed default, so a reinstall with
+      // another output Volume takes effect instead of being masked by an old remembered folder.
+      writePersistedValue(
+        'semantic-output-root-override',
+        payload.root !== (payload.defaultRoot ?? '') ? payload.root : ''
+      );
       setRuns(payload.runs ?? []);
       setSelectedRunId((current) =>
         current && payload.runs.some((run) => run.runId === current) ? current : (payload.runs[0]?.runId ?? null)
@@ -1681,7 +1688,7 @@ function SemanticRunBrowser({
   };
 
   useEffect(() => {
-    void loadRuns(readPersistedValue('semantic-output-root', '', isString) || undefined);
+    void loadRuns(readPersistedValue('semantic-output-root-override', '', isString) || undefined);
   }, []);
 
   // Apply a navigation request: the just-proposed run, else the newest run awaiting approval.

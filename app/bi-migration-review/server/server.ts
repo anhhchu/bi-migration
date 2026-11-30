@@ -886,7 +886,7 @@ await createApp({
             if (newest) run.supersededBy = newest;
             else newestPendingByInput.set(inputKey, run.runFolder);
           }
-          response.json({ root, runs: sortedRuns });
+          response.json({ root, defaultRoot: normalizeVolumePath(defaultRoot), runs: sortedRuns });
         } catch (error) {
           response.status(404).json({
             error: 'Semantic workflow runs could not be loaded from this Volume folder.',
