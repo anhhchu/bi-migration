@@ -22,5 +22,6 @@ Write JSON to `{{importbi_result_path}}` matching `schemas/v1/importbi-result.sc
 - `source_tables_used` — list of physical tables the Metric View reads.
 - `notes` — list of strings.
 - Optional: `parameters_created` (list of names) and `approximations` (objects with `name`, `kind`, and `detail`) for translated items that differ from the source only in form, never in results. Set `kind` to `display` when only how the value is shown differs (number or date format, arrows or other symbols, colors) and the values are identical; set it to `value` when the values themselves look different (for example text built with STR(), or Yes/No instead of true/false).
+- Optional: `renamed` (objects with `source_name`, `datasource`, and `metric_view_name`) for every measure or dimension whose Metric View name differs from its Tableau caption, for example when two datasources define the same name differently and one gets a suffix.
 
 If no Metric View is saved, write `FAILED` and fail the task.

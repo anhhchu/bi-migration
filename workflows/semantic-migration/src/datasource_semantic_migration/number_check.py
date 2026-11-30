@@ -29,6 +29,7 @@ from .parity import (
     parity_summary,
     plan_measures,
     quote,
+    renamed_measures,
     rewrite_join_references,
     safe_column_names,
     shadow_metric_view,
@@ -333,17 +334,27 @@ def run_number_check(
         for position, item in enumerate(ordered):
             translators.append(FormulaTranslator(_read(item["datasource_ir_path"]), extract_columns))
             for measure in _read(item["metric_ir_path"])["measures"]:
-                source_measures.append({**measure, "_definition": position})
+                source_measures.append(
+                    {
+                        **measure, "_definition": position, "_datasource_name": item.get("datasource_name"),
+                        "_workbook": Path(str(item.get("source_path") or "")).stem,
+                    }
+                )
                 if item["datasource_id"] in member_by_datasource:
                     defined_by.setdefault(normalized_name(measure.get("display_name")), set()).add(
                         member_by_datasource[item["datasource_id"]]
                     )
+        import_result_path = Path(str(manifest.get("group_path") or "")) / "_internal" / "importbi-result.json"
+        import_result = _read(import_result_path) if manifest.get("group_path") and import_result_path.is_file() else {}
+        renamed = renamed_measures(metric_view, source_measures, import_result.get("renamed"))
+        result["renamed"] = {name: item.get("display_name") for name, item in renamed.items()}
         plans = plan_measures(
             metric_view=metric_view,
             source_measures=source_measures,
             output_columns=output_columns,
             binding=binding,
             reference_for=lambda measure: translators[measure["_definition"]].measure_reference(measure),
+            renamed=renamed,
         )
         for plan in plans:
             if plan["comparable"] and plan["measure"] in join_missing:
@@ -358,7 +369,9 @@ def run_number_check(
         # datasource counts that datasource's rows; a measure every datasource defines covers all rows.
         everyone = tuple(range(len(members)))
         for plan in plans:
-            plan["reference_members"] = sorted(defined_by.get(normalized_name(plan["measure"])) or everyone)
+            plan["reference_members"] = sorted(
+                defined_by.get(normalized_name(plan.get("source_measure") or plan["measure"])) or everyone
+            )
 
         def reference_relation(member_indexes: tuple[int, ...]) -> str:
             if len(members) == 1 or member_indexes == everyone:

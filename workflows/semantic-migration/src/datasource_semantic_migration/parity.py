@@ -347,6 +347,51 @@ def with_parameter_defaults(sql: str, parameters: list[dict[str, Any]]) -> str:
     )
 
 
+def renamed_measures(
+    metric_view: dict[str, Any],
+    definitions: list[dict[str, Any]],
+    renames: list[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Metric View measures whose name differs from their source measure, paired with that measure.
+
+    definitions are the source measures, each with `_datasource_name` and `_workbook` (the file name).
+    First the renames the import reported (source name, Metric View name, optionally the datasource); then,
+    for older runs, only an exact name with a bracketed suffix naming one datasource or workbook of the group,
+    as the import writes when two datasources define the same name differently. Nothing else is guessed.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for item in definitions:
+        by_name.setdefault(normalized_name(item.get("display_name")), []).append(item)
+
+    def owned_by(candidates: list[dict[str, Any]], tag: str | None) -> dict[str, Any] | None:
+        if not tag:
+            return candidates[0] if len(candidates) == 1 else None
+        key = normalized_name(tag)
+        owners = [
+            item for item in candidates
+            if key and (key in normalized_name(item.get("_datasource_name")) or key in normalized_name(item.get("_workbook")))
+        ]
+        return owners[0] if len(owners) == 1 else None
+
+    paired: dict[str, dict[str, Any]] = {}
+    names = [str(item.get("name")) for item in metric_view.get("measures", [])]
+    for rename in renames or []:
+        target, source = rename.get("metric_view_name"), rename.get("source_name")
+        if target in names and source:
+            match = owned_by(by_name.get(normalized_name(source), []), rename.get("datasource"))
+            if match:
+                paired[target] = match
+    for name in names:
+        if name in paired or normalized_name(name) in by_name:
+            continue
+        suffix = re.fullmatch(r"(?P<base>.*\S)\s*\((?P<tag>[^()]+)\)\s*", name)
+        if suffix:
+            match = owned_by(by_name.get(normalized_name(suffix.group("base")), []), suffix.group("tag"))
+            if match:
+                paired[name] = match
+    return paired
+
+
 MEMBER_COLUMN = "_member"
 
 
@@ -524,8 +569,11 @@ def plan_measures(
     output_columns: list[tuple[str, str]],
     binding: dict[str, Any],
     reference_for: Callable[[dict[str, Any]], tuple[Any, ...]],
+    renamed: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """For every candidate measure: the reference expression, or why it cannot be compared.
+
+    renamed pairs Metric View names the import changed with the source measure they came from.
 
     reference_for turns a parsed source measure into (reference SQL over the extract, aggregate family,
     optionally trusted); the source system supplies it and raises ValueError, with the reason, when it
@@ -536,6 +584,8 @@ def plan_measures(
     sources: dict[str, dict[str, Any]] = {}
     for item in source_measures:
         sources.setdefault(normalized_name(item.get("display_name")), item)
+    # Measures the import renamed (Profit Cy (Financial Insights)), paired with their own definition.
+    sources.update({normalized_name(name): item for name, item in (renamed or {}).items()})
     unbound = set(binding["unbound"])
     plans = []
     for measure in metric_view.get("measures", []):
@@ -544,8 +594,9 @@ def plan_measures(
             "measure": name, "comparable": False, "reason": None, "reason_code": None, "reference_sql": None, "family": None,
             "trusted": False, "candidate_expression": str(measure.get("expr", "")),
         }
-        missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         source = sources.get(normalized_name(name))
+        plan["source_measure"] = source.get("display_name") if source else None
+        missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         computed = [name for name in missing if name in set(binding.get("computed", []))]
         if missing and len(computed) == len(missing):
             plan["reason_code"] = "COMPUTED_COLUMN"

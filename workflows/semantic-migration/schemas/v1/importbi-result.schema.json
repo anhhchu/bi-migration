@@ -50,6 +50,19 @@
         }
       }
     },
+    "renamed": {
+      "type": "array",
+      "description": "Measures and dimensions whose Metric View name differs from the Tableau caption, so checks can pair them.",
+      "items": {
+        "type": "object",
+        "required": ["source_name", "metric_view_name"],
+        "properties": {
+          "source_name": {"type": "string", "minLength": 1},
+          "datasource": {"type": "string"},
+          "metric_view_name": {"type": "string", "minLength": 1}
+        }
+      }
+    },
     "source_tables_used": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
     "validation": {"type": "object"},
     "notes": {"type": "array", "items": {"type": "string"}}

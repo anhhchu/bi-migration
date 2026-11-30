@@ -155,3 +155,11 @@ def test_a_measure_of_only_parameters_is_not_totalled_but_a_literal_counts_rows(
     assert translator.measure_reference(row_level)[0] == "SUM(`Amount` * 2)"
     records = {"display_name": "Number of Records", "expression": {"kind": "calculation", "formula": "1"}}
     assert translator.measure_reference(records)[0] == "SUM(1)"
+
+
+def test_datediff_week_start_is_ignored_except_for_weeks(translator):
+    assert translator.translate("DATEDIFF('day', [Order Date], [Ship Date], 'Sunday')") == (
+        "CAST(DATEDIFF(DAY, (DATEADD(YEAR, 4, `Order Date`)), `Ship Date`) AS INT)"
+    )
+    with pytest.raises(Untranslatable):
+        translator.translate("DATEDIFF('week', [Order Date], [Ship Date], 'Sunday')")

@@ -13,6 +13,7 @@ from datasource_semantic_migration.parity import (
     member_relation_sql,
     parity_summary,
     plan_measures,
+    renamed_measures,
     rewrite_join_references,
     shadow_metric_view,
     shadow_source_sql,
@@ -310,3 +311,19 @@ def test_a_label_that_differs_between_union_branches_is_not_rebuilt_from_the_fir
     UNION ALL SELECT 'store' AS record_type, id FROM main.hr.stores"""
     binding = bind_columns([("record_type", "string"), ("id", "int")], ["id"], metric_view={"source": source})
     assert binding["derived"] == {} and binding["unbound"] == ["record_type"] and binding["computed"] == ["record_type"]
+
+
+def test_renamed_measures_pair_with_their_own_datasource_and_nothing_is_guessed():
+    definitions = [
+        {"display_name": "Profit Cy ", "_datasource_name": "Orders", "_workbook": "Super Stores Regional Dashboard"},
+        {"display_name": "Profit Cy", "_datasource_name": "Orders", "_workbook": "SuperStore Financial Insights"},
+        {"display_name": "# Customers", "_datasource_name": "DATA", "_workbook": "SuperStore SuperInteractivity"},
+    ]
+    view = {"measures": [{"name": "Profit Cy"}, {"name": "Profit Cy (Financial Insights)"}, {"name": "Count of Customers"},
+                         {"name": "Sales (East)"}]}
+    paired = renamed_measures(view, definitions)
+    # The suffix names exactly one workbook; the plain name keeps the first definition; no similar-name guessing.
+    assert paired == {"Profit Cy (Financial Insights)": definitions[1]}
+
+    reported = [{"source_name": "# Customers", "datasource": "DATA", "metric_view_name": "Count of Customers"}]
+    assert renamed_measures(view, definitions, reported)["Count of Customers"] is definitions[2]

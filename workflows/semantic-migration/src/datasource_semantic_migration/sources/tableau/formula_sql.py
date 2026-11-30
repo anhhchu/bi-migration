@@ -54,6 +54,15 @@ def _unit(argument: str) -> str:
     return unit
 
 
+def _datediff(arguments: list[str]) -> str:
+    """DATEDIFF(part, start, end[, week start]). The week start only changes week counts."""
+    _arguments(range(3, 5), "DATEDIFF", arguments)
+    unit = _unit(arguments[0])
+    if len(arguments) == 4 and unit == "week":
+        raise Untranslatable("DATEDIFF in weeks with a week start is not supported")
+    return f"CAST(DATEDIFF({unit.upper()}, {arguments[1]}, {arguments[2]}) AS INT)"
+
+
 def _arguments(count: range, name: str, arguments: list[str]) -> list[str]:
     if len(arguments) not in count:
         raise Untranslatable(f"{name} with {len(arguments)} argument(s) is not supported")
@@ -147,7 +156,7 @@ FUNCTIONS: dict[str, Callable[[list[str]], str]] = {
     "DATEPART": lambda a: f"DATE_PART('{_unit(_arguments(range(2, 3), 'DATEPART', a)[0])}', {a[1]})",
     "DATETRUNC": lambda a: f"DATE_TRUNC('{_unit(_arguments(range(2, 3), 'DATETRUNC', a)[0])}', {a[1]})",
     # Databricks returns BIGINT; Tableau date arithmetic such as [Date] - DATEDIFF(...) needs INT.
-    "DATEDIFF": lambda a: f"CAST(DATEDIFF({_unit(_arguments(range(3, 4), 'DATEDIFF', a)[0]).upper()}, {a[1]}, {a[2]}) AS INT)",
+    "DATEDIFF": _datediff,
     "DATEADD": lambda a: f"DATEADD({_unit(_arguments(range(3, 4), 'DATEADD', a)[0]).upper()}, {a[1]}, {a[2]})",
 }
 
