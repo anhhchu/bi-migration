@@ -315,13 +315,11 @@ button,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Full Volume paths wrap (at any character when needed) instead of being cut off. */
 .upload-volume-path {
-  max-width: 42rem;
-  overflow: hidden;
   color: var(--db-neutral-700);
   font-family: var(--db-font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .upload-file--pending {
   border-inline-start: 0.25rem solid var(--db-warning);
@@ -2213,11 +2211,9 @@ button,
   font-weight: 700;
 }
 .upload-destination__path code {
-  overflow: hidden;
   font-family: var(--db-font-mono);
   font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .upload-dropzone__actions {
   justify-content: flex-start;
