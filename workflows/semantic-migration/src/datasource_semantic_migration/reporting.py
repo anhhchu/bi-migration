@@ -479,6 +479,13 @@ FAILURE_CODE_GUIDE = {
         "meaning": "The calculation uses a field from another {source} datasource that table-mapping.yaml does not map.",
         "action": "Add that datasource's tables to table-mapping.yaml, then run Propose semantic groups again.",
     },
+    "DEPENDS_ON_UNSUPPORTED": {
+        "meaning": (
+            "The calculation is built on one a Metric View cannot hold: a {source} table calculation (INDEX, "
+            "WINDOW_MAX) or an item the import left out. Translating it on its own cannot work."
+        ),
+        "action": "Rebuild it in the dashboard together with what it depends on, or accept it as not migrated.",
+    },
     "UNSUPPORTED_METRIC_SHAPE": {
         "meaning": (
             "The calculation uses a {source} feature with no Metric View equivalent, such as a table calculation "

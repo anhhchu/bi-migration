@@ -633,3 +633,33 @@ def test_a_column_sum_named_like_a_count_is_not_scored_against_the_count():
     assert cards["Patients"]["target_name"] == "Patients" and "AGGREGATION_MISMATCH" not in cards["Patients"]["failure_codes"]
     assert cards["patients"]["status"] == "EXCLUDED_BY_IMPORT"
     assert not [card for card in evaluation["scorecards"] if "DUPLICATE_MEASURE_NAME" in card["failure_codes"]]
+
+
+def test_a_measure_built_on_a_table_calculation_is_not_sent_to_genie():
+    def calc(name, deps=(), semantic="ROW_LEVEL", functions=(), status="NEEDS_AGGREGATION_COMPILATION"):
+        return {"measure_id": name, "display_name": name, "status": status, "aggregation": "SOURCE_DEFAULT",
+                "expression": {"kind": "source_calculation", "classification": {"semantic_type": semantic, "table_calculation_functions": list(functions)}},
+                "dependencies": [{"kind": "calculation", "target_name": dep} for dep in deps]}
+    source = {"measures": [
+        calc("Customer Name Index", semantic="TABLE_CALCULATION", functions=["INDEX"], status="UNSUPPORTED"),
+        calc("Page Customer Name Index", deps=["Customer Name Index"]),
+        calc("page number", deps=["Page Customer Name Index"]),
+        calc("Orders up", deps=["Order Diff"]),
+        calc("Order Diff", semantic="AGGREGATE", status="READY"),
+        calc("Sales", status="READY"),
+    ]}
+    evaluation = evaluate_candidate(
+        source_metric_irs=[source], metric_view={"measures": []}, target_profile={"relationships": []},
+        excluded_measures=["Order Diff"],
+    )
+    cards = {card["source_name"]: card for card in evaluation["scorecards"]}
+    assert cards["page number"]["failure_codes"] == ["DEPENDS_ON_UNSUPPORTED"]
+    assert cards["page number"]["translation"]["differences"][0] == {
+        "field": "dependency", "dependency": "Customer Name Index", "reason": "a table calculation (INDEX)",
+        "via": "Page Customer Name Index",
+    }
+    assert cards["Orders up"]["failure_codes"] == ["DEPENDS_ON_UNSUPPORTED"]
+    assert "left out by the import" in cards["Orders up"]["translation"]["differences"][0]["reason"]
+    # A measure that is simply missing still goes to Genie.
+    assert cards["Sales"]["repair_route"] == "GENIE_PATCH"
+    assert all(card["repair_route"] != "GENIE_PATCH" for name, card in cards.items() if name != "Sales")

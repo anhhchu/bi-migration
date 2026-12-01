@@ -195,6 +195,46 @@ def _definition(measure: dict[str, Any]) -> tuple[Any, Any]:
     return (measure.get("aggregation"), " ".join(str(expression.get("formula") or "").split()).casefold())
 
 
+def _unsupported_dependencies(
+    source_measures: dict[str, dict[str, Any]], excluded: set[str]
+) -> dict[str, dict[str, str]]:
+    """Measures built on something a Metric View cannot hold: per measure, the first such dependency and why.
+
+    Roots are table calculations (INDEX, WINDOW_MAX, ...) and items the import left out on purpose; a measure that
+    depends on one, directly or through other calculations, cannot be repaired by translating it.
+    """
+    def root_reason(measure: dict[str, Any]) -> str | None:
+        classification = (measure.get("expression") or {}).get("classification") or {}
+        if classification.get("semantic_type") == "TABLE_CALCULATION" or classification.get("table_calculation_functions"):
+            functions = ", ".join(classification.get("table_calculation_functions") or []) or "table calculation"
+            return f"a table calculation ({functions})"
+        if normalized_name(measure.get("display_name")) in excluded:
+            return "left out by the import"
+        if measure.get("status") == "UNSUPPORTED":
+            return "not supported in a Metric View"
+        return None
+
+    result: dict[str, dict[str, str]] = {}
+    for name, measure in source_measures.items():
+        seen, stack = {name}, [(measure, None)]
+        while stack and name not in result:
+            current, via = stack.pop()
+            for dependency in current.get("dependencies", []):
+                if dependency.get("kind") != "calculation":
+                    continue
+                dependency_name = exact_name(dependency.get("target_name"))
+                target = source_measures.get(dependency_name)
+                if not target or dependency_name in seen:
+                    continue
+                seen.add(dependency_name)
+                reason = root_reason(target)
+                if reason:
+                    result[name] = {"dependency": dependency_name, "reason": reason, **({"via": via} if via else {})}
+                    break
+                stack.append((target, via or dependency_name))
+    return result
+
+
 def _source_measure_index(
     source_metric_irs: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, dict[str, Any]]]]:
@@ -326,6 +366,7 @@ def evaluate_candidate(
         exact_name(item.get("display_name") or item.get("name")): item for item in metric_view.get("measures", []) if isinstance(item, dict)
     }
     pairing = pair_measures(source_measures, targets)
+    blocked_by = _unsupported_dependencies(source_measures, excluded)
     scorecards = []
     for key, source in sorted(source_measures.items()):
         name = source.get("display_name") or source.get("measure_id")
@@ -348,6 +389,12 @@ def evaluate_candidate(
             status = "EXCLUDED_UNSUPPORTED"
             failure_codes = ["UNSUPPORTED_METRIC_SHAPE"]
             repair_route = "GOVERNED_FUNCTION_OR_EXCLUSION"
+        elif target is None and key in blocked_by:
+            # Built on a table calculation or an item left out: translating it cannot work, so no Genie.
+            status = "EXCLUDED_UNSUPPORTED"
+            failure_codes = ["DEPENDS_ON_UNSUPPORTED"]
+            repair_route = "GOVERNED_FUNCTION_OR_EXCLUSION"
+            differences.append({"field": "dependency", **blocked_by[key]})
         elif target is None:
             status = "FAILED_SEMANTICS"
             failure_codes = ["MISSING_TARGET_MEASURE", "NEEDS_SEMANTIC_TRANSLATION"]
