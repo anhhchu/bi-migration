@@ -190,10 +190,12 @@ def test_measure_left_out_by_import_waits_for_a_person_and_skips_genie():
     assert rank["repair_route"] == "HUMAN_DECISION"
     assert evaluation["needs_genie"] is False
     assert evaluation["blocking_findings"] == []
-    # The exclusion no longer counts against evidence; only translation coverage shows it.
+    # A measure left out on purpose counts against neither evidence nor translation coverage: the release gate's
+    # Translation stage lists it for a person, and the translated count (1 of 2) still shows it.
     assert evaluation["coverage"]["evidence_coverage"] == 1.0
     assert evaluation["coverage"]["governed_disposition_coverage"] == 1.0
-    assert evaluation["coverage"]["translation_coverage"] == 0.5
+    assert evaluation["coverage"]["translation_coverage"] == 1.0
+    assert (evaluation["coverage"]["translated_metric_count"], evaluation["coverage"]["source_business_metric_count"]) == (1, 2)
     assert evaluation["excluded_measures"] == ["rank"]
 
 

@@ -421,7 +421,8 @@ def test_design_stage_counts_only_design_items_and_the_report_shows_options_and_
 
 def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_decisions():
     scorecards = (
-        [{"source_name": f"m{index}", "target_name": f"m{index}", "status": "PASS_EXACT", "failure_codes": []} for index in range(3)]
+        [{"source_name": f"m{index}", "target_name": f"m{index}", "status": "PASS_EXACT", "failure_codes": [],
+          "queryability": "PASS"} for index in range(3)]
         + [{"source_name": "Left", "status": "EXCLUDED_BY_IMPORT", "failure_codes": ["EXCLUDED_WITH_REASON"]}]
     )
     removed = {"source_name": "Hour Label", "target_name": None, "status": "FAILED_SEMANTICS",
@@ -438,5 +439,6 @@ def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_d
                                   "operation": {"op": "remove_field", "name": "Hour Label"}}]},
     )
     design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
+    # The removed measure is left out on purpose too, so nothing blocks and every acceptance check is met.
     assert design["status"] != "FAIL", design
-    assert design["summary"].startswith("3 of 5 measure(s) pass, 1 left out on purpose; 0 need a fix")
+    assert design["summary"] == "3 of 5 measure(s) pass, 2 left out on purpose; 0 need a fix; 0 unsafe join(s)."

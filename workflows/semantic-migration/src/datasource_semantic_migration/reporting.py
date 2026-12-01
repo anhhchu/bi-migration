@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .decisions import removed_by_decision
+from .metric_repair import with_removals
 from .action_items import (
     hidden_unused_fields,
     build_action_groups,
@@ -322,17 +324,29 @@ def build_group_review(
         names = {" ".join(str(finding.get(key) or "").split()).casefold() for key in ("source_name", "target_name")} - {""}
         return bool(names & open_names)
 
-    gate_evaluation = (
-        {**scorecard_evaluation, "blocking_findings": [item for item in scorecard_evaluation.get("blocking_findings", []) if still_open(item)]}
-        if scorecard_evaluation else scorecard_evaluation
-    )
+    # Measures people removed after the evaluation ran are left out on purpose: coverage and gates are recounted.
+    gate_evaluation = with_removals(scorecard_evaluation, removed_by_decision(decisions), parity) if scorecard_evaluation else None
+    if gate_evaluation:
+        gate_evaluation = {
+            **gate_evaluation,
+            "blocking_findings": [item for item in gate_evaluation.get("blocking_findings", []) if still_open(item)],
+        }
+        gate_evaluation["gates"] = {
+            **(gate_evaluation.get("gates") or {}), "blocking_finding_count": not gate_evaluation["blocking_findings"],
+        }
+    # Items people accepted as not migrated are settled for the gate; they still count as not migrated in coverage.
+    accepted = {" ".join(str(name).split()).casefold() for item in action_groups.get("decided") or [] for name in item.get("names") or []}
+    gate_untranslated = [
+        entry for entry in human_untranslated
+        if not all(" ".join(name.split()).casefold() in accepted for name in (entry_names(entry) or ["unnamed"]))
+    ]
     gate = build_gate(
         has_candidate=bool(final_result.get("metric_view_fqn")),
         repair=repair,
         scorecard_evaluation=gate_evaluation,
         metric_view=metric_view,
         group_mapping=group_mapping,
-        untranslated=human_untranslated,
+        untranslated=gate_untranslated,
         review_actions=[
             {
                 "priority": "BLOCKING" if any(item["blocking"] for item in design) else "REVIEW",

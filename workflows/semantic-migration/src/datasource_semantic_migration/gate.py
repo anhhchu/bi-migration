@@ -80,7 +80,14 @@ def _translation_stage(
             f"{ratio}; {entry_field_count(untranslated)} item(s) not migrated, each with a stated reason ({names}).",
             "Confirm each item is acceptable to leave out, or rebuild it in the dashboard or SQL.",
         )
-    return _stage("translation", "Translation", PASS, f"{ratio}; nothing left out.")
+    left_out = (total or 0) - (translated or 0)
+    return _stage(
+        "translation", "Translation", PASS,
+        f"{ratio}; " + (
+            f"the other {left_out} are left out on purpose (dashboard only, or decided)." if left_out > 0
+            else "nothing left out."
+        ),
+    )
 
 
 def _contract_stage(*, metric_view: dict[str, Any] | None, group_mapping: dict[str, Any] | None) -> dict[str, Any]:

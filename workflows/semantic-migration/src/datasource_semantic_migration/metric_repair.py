@@ -408,6 +408,91 @@ def _query_result(
     }
 
 
+def _coverage_and_gates(
+    scorecards: list[dict[str, Any]],
+    relationship_blockers: list[dict[str, Any]],
+    policy: dict[str, Any],
+    parity: dict[str, Any] | None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bool]]:
+    """Coverage, blocking findings, and acceptance gates of a set of scorecards.
+
+    Measures left out on purpose (by the import, a person, or as unsupported) count as governed and are not held
+    against translation or evidence: a Metric View cannot or should not hold them.
+    """
+    passed = [item for item in scorecards if str(item.get("status") or "").startswith("PASS_")]
+    excluded_scorecards = [item for item in scorecards if str(item.get("status") or "") in EXCLUSION_STATUSES]
+    governed = [item for item in scorecards if str(item.get("status") or "").startswith("PASS_")] + excluded_scorecards
+    translated = [item for item in scorecards if item.get("target_name") is not None]
+    query_passed = [item for item in translated if item.get("queryability") == "PASS"]
+    query_failed = [item for item in translated if item.get("queryability") == "FAIL"]
+    query_not_run = [item for item in translated if item.get("queryability") == "NOT_RUN"]
+    total = len(scorecards)
+    # Settled exclusions cannot carry passing evidence, so they are not counted against it.
+    evidence_candidates = total - len(excluded_scorecards)
+    # Nor against translation: of the measures left out on purpose, none has a Metric View measure to count.
+    translatable = total - sum(item.get("target_name") is None for item in excluded_scorecards)
+    coverage = {
+        "source_business_metric_count": total,
+        "translated_metric_count": len(translated),
+        "translatable_metric_count": translatable,
+        "governed_metric_count": len(governed),
+        "evidenced_metric_count": len(passed),
+        "evidence_candidate_count": evidence_candidates,
+        "excluded_metric_count": len(excluded_scorecards),
+        "query_candidate_count": len(translated),
+        "query_pass_count": len(query_passed),
+        "query_fail_count": len(query_failed),
+        "query_not_run_count": len(query_not_run),
+        "translation_coverage": len(translated) / translatable if translatable else (1.0 if total else 0.0),
+        "governed_disposition_coverage": len(governed) / total if total else 0.0,
+        "evidence_coverage": len(passed) / evidence_candidates if evidence_candidates else (1.0 if total else 0.0),
+        "measure_queryability": len(query_passed) / len(translated) if translated else 0.0,
+    }
+    coverage.update(number_coverage(parity))
+    blocking = [
+        item
+        for item in scorecards
+        if str(item.get("status") or "") in {"BLOCKED_UNRESOLVED_MAPPING", "FAILED_SEMANTICS", "FAILED_VALUE"}
+    ]
+    gates = {
+        "overall_metric_translation_coverage": coverage["translation_coverage"]
+        >= policy["overall_metric_translation_coverage"],
+        "governed_disposition_coverage": coverage["governed_disposition_coverage"]
+        >= policy["governed_disposition_coverage"],
+        "retained_metric_evidence_coverage": coverage["evidence_coverage"]
+        >= policy["retained_metric_evidence_coverage"],
+        "measure_queryability": coverage["measure_queryability"] >= policy["measure_queryability"],
+        "unsafe_relationship_count": len(relationship_blockers) <= policy["unsafe_relationship_count"],
+        "blocking_finding_count": len(blocking) <= policy["blocking_finding_count"],
+        # A different number blocks; measures that could not be compared are reported, not failed.
+        "number_parity": coverage["number_mismatch_count"] == 0,
+    }
+    return coverage, blocking, gates
+
+
+def with_removals(
+    evaluation: dict[str, Any], removed: Iterable[str], parity: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The evaluation as if the measures people removed since it ran had been removed when it ran: they are left out
+    on purpose (EXCLUDED_BY_DECISION), and coverage, blocking findings, gates, and readiness follow."""
+    keys = {normalized_name(name) for name in removed}
+    if not keys or not evaluation or not evaluation.get("scorecards"):
+        return evaluation
+    scorecards = [
+        {**card, "status": "EXCLUDED_BY_DECISION", "failure_codes": ["REMOVED_BY_DECISION"], "repair_route": "NONE"}
+        if card.get("target_name") is None and normalized_name(card.get("source_name")) in keys
+        and "MISSING_TARGET_MEASURE" in (card.get("failure_codes") or [])
+        else card
+        for card in evaluation["scorecards"]
+    ]
+    coverage, blocking, gates = _coverage_and_gates(
+        scorecards, evaluation.get("relationship_blockers") or [], {**DEFAULT_POLICY, **(evaluation.get("policy") or {})}, parity
+    )
+    readiness = "READY" if all(gates.values()) else evaluation.get("readiness")
+    return {**evaluation, "scorecards": scorecards, "blocking_findings": blocking, "coverage": coverage, "gates": gates,
+            "readiness": readiness}
+
+
 def evaluate_candidate(
     *,
     source_metric_irs: list[dict[str, Any]],
@@ -561,39 +646,7 @@ def evaluate_candidate(
             {"name": f"Reads {table}", "status": "BLOCKED", "reason": f"{table} is not a table in the approved mapping."}
             for table in disallowed_tables(metric_view, allowed_tables)
         )
-    passed = [item for item in scorecards if item["status"].startswith("PASS_")]
-    excluded_scorecards = [item for item in scorecards if item["status"] in EXCLUSION_STATUSES]
-    governed = [item for item in scorecards if item["status"].startswith("PASS_")] + excluded_scorecards
-    translated = [item for item in scorecards if item["target_name"] is not None]
-    query_passed = [item for item in translated if item["queryability"] == "PASS"]
-    query_failed = [item for item in translated if item["queryability"] == "FAIL"]
-    query_not_run = [item for item in translated if item["queryability"] == "NOT_RUN"]
-    total = len(scorecards)
-    # Settled exclusions cannot carry passing evidence, so they are not counted against it.
-    evidence_candidates = total - len(excluded_scorecards)
-    coverage = {
-        "source_business_metric_count": total,
-        "translated_metric_count": len(translated),
-        "governed_metric_count": len(governed),
-        "evidenced_metric_count": len(passed),
-        "evidence_candidate_count": evidence_candidates,
-        "excluded_metric_count": len(excluded_scorecards),
-        "query_candidate_count": len(translated),
-        "query_pass_count": len(query_passed),
-        "query_fail_count": len(query_failed),
-        "query_not_run_count": len(query_not_run),
-        "translation_coverage": len(translated) / total if total else 0.0,
-        "governed_disposition_coverage": len(governed) / total if total else 0.0,
-        "evidence_coverage": len(passed) / evidence_candidates if evidence_candidates else (1.0 if total else 0.0),
-        "measure_queryability": len(query_passed) / len(translated) if translated else 0.0,
-    }
-    coverage.update(number_coverage(parity))
-    mismatched = coverage["number_mismatch_count"]
-    blocking = [
-        item
-        for item in scorecards
-        if item["status"] in {"BLOCKED_UNRESOLVED_MAPPING", "FAILED_SEMANTICS", "FAILED_VALUE"}
-    ]
+    coverage, blocking, gates = _coverage_and_gates(scorecards, relationship_blockers, policy, parity)
     deterministic_repairs = any(item["repair_route"] == "DETERMINISTIC_METRIC_PATCH" for item in blocking)
     blocked_evidence = bool(relationship_blockers) or any(
         item["status"] == "BLOCKED_UNRESOLVED_MAPPING" for item in blocking
@@ -601,19 +654,6 @@ def evaluate_candidate(
     # A mapping or relationship blocker stops the attempt anyway, so Genie output would be discarded.
     decision = genie_decision(scorecards, blocking, relationship_blockers)
     needs_genie = decision["use_genie"]
-    gates = {
-        "overall_metric_translation_coverage": coverage["translation_coverage"]
-        >= policy["overall_metric_translation_coverage"],
-        "governed_disposition_coverage": coverage["governed_disposition_coverage"]
-        >= policy["governed_disposition_coverage"],
-        "retained_metric_evidence_coverage": coverage["evidence_coverage"]
-        >= policy["retained_metric_evidence_coverage"],
-        "measure_queryability": coverage["measure_queryability"] >= policy["measure_queryability"],
-        "unsafe_relationship_count": len(relationship_blockers) <= policy["unsafe_relationship_count"],
-        "blocking_finding_count": len(blocking) <= policy["blocking_finding_count"],
-        # A different number blocks; measures that could not be compared are reported, not failed.
-        "number_parity": mismatched == 0,
-    }
     if all(gates.values()):
         readiness = "READY"
     elif blocked_evidence:
