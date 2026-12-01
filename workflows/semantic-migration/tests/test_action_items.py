@@ -232,3 +232,15 @@ def test_unlabelled_differences_are_display_only_only_when_their_description_say
     assert not is_display_only({"detail": "Shown as Yes/No instead of true/false; display only."})
     assert not is_display_only({"detail": "Rounded to two decimals."})
     assert not is_display_only({"kind": "value", "detail": "Tableau format '0.0%' became 0.0%."})
+
+
+def test_a_measure_matching_in_the_latest_number_check_drops_older_repair_findings():
+    stale = {"scorecards": [], "relationship_blockers": [], "blocking_findings": [
+        {"source_name": "Selected Year", "target_name": "Selected Year", "failure_codes": ["VALUE_MISMATCH"],
+         "number_check": {"checks": [{"grouped_by": None, "differences": [{"group": "total", "candidate": 2023, "reference": 20217862}]}]}},
+        {"source_name": "Margin", "target_name": "Margin", "failure_codes": ["AGGREGATION_MISMATCH"]},
+    ]}
+    parity = {"outcomes": [{"measure": "Selected Year", "status": "PASS_EXACT", "checks": []}]}
+    titles = [title for group in by_category(actions(scorecard_evaluation=stale, parity=parity)).values() for title in group]
+    assert "Selected Year" not in titles
+    assert "Margin" in titles

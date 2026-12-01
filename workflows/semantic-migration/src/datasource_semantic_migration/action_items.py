@@ -367,7 +367,16 @@ def build_action_groups(
             )
         )
 
+    # The latest number check outranks findings of an earlier repair run, as numbers outrank the structural
+    # checks in evaluation: a measure whose numbers now match has nothing left to fix.
+    matched_now = {
+        _name_key(item.get("measure")) for item in (parity or {}).get("outcomes", [])
+        if item.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}
+    }
     for scorecard in (scorecard_evaluation or {}).get("blocking_findings", []):
+        names = {_name_key(scorecard.get("target_name")), _name_key(scorecard.get("source_name"))} - {""}
+        if names & matched_now:
+            continue
         category, item = _scorecard_item(scorecard, repair_status, source)
         buckets[category].append(item)
 
@@ -526,6 +535,7 @@ def build_action_groups(
         str(item.get("target_name") or item.get("source_name") or "").casefold()
         for item in (scorecard_evaluation or {}).get("blocking_findings", [])
         if "VALUE_MISMATCH" in item.get("failure_codes", [])
+        and not ({_name_key(item.get("target_name")), _name_key(item.get("source_name"))} - {""}) & matched_now
     }
     _add_parity_items(buckets, automatic, parity, source, value_mismatches)
     buckets["sign_off"].append(
