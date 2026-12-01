@@ -31,3 +31,16 @@ def test_a_saved_decision_reaches_the_rebuilt_reports_and_run_index(tmp_path):
     reports = tmp_path / "runs" / "1--2026-12-01T00-00Z" / "reports"
     assert "Decided" in (reports / "groups" / "orders" / "migration-review.html").read_text()
     assert json.loads((reports / "index.json").read_text())["groups"][0]["group_id"] == "orders"
+
+
+def test_reports_written_before_options_carried_edits_still_render():
+    # The run index renders every group's stored report, including ones written by older code.
+    from datasource_semantic_migration.report_html import _action_items
+
+    older = {
+        "groups": [{"category": "decide", "label": "Decide how to handle", "owner": "Metric owner", "why_human": "x",
+                    "blocking": False, "items": [{"title": "Region filter", "detail": "d", "what_to_do": "Pick one.",
+                                                  "blocking": False, "options": ["Add the filter", "No filter needed"]}]}],
+        "automatic": [], "dashboard_only": [], "blocking_count": 0, "review_count": 1,
+    }
+    assert "No filter needed" in _action_items(older, [])

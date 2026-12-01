@@ -167,7 +167,7 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
             + _suggested_edit_html(item.get("suggested_edit"))
             + f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p>"
             + (
-                "<ol class='options'>" + "".join(f"<li>{escape(str(option['label']))}</li>" for option in item["options"]) + "</ol>"
+                "<ol class='options'>" + "".join(f"<li>{escape(_option_label(option))}</li>" for option in item["options"]) + "</ol>"
                 if item.get("options")
                 else ""
             )
@@ -206,6 +206,11 @@ def _decision_html(decision: dict[str, Any] | None) -> str:
         + (f"<br><span class='why'>Note: {escape(str(decision['note']))}</span>" if decision.get("note") else "")
         + "</p>"
     )
+
+
+def _option_label(option: Any) -> str:
+    """An option's label; reports written before options carried edits hold the label alone."""
+    return str(option.get("label") if isinstance(option, dict) else option)
 
 
 def _suggested_edit_html(edit: dict[str, Any] | None) -> str:

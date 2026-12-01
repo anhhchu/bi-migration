@@ -262,7 +262,7 @@ type ActionItem = {
   // Stable across runs, so a person's decision finds the item again.
   id?: string;
   kind?: string;
-  // What a person can decide; an option with an operation edits the Metric View.
+  // What a person can decide; an option with an operation edits the Metric View. Older reports hold labels only.
   options?: DecisionOption[];
   // The person's decision when it is not settled yet (an edit waiting for Repair and recheck).
   decision?: Decision | null;
@@ -346,17 +346,19 @@ function ActionGroupsView({
                   <code className="action-expression">{item.expression}</code>
                 ) : null}
                 <small>What to do: {item.what_to_do}</small>
-                {decisionContext ? (
+                {/* Items from a report written before decisions existed have no id and plain-text options. */}
+                {decisionContext && item.id ? (
                   <ItemDecision
                     item={item}
-                    latest={(item.id ? latest.get(item.id) : undefined) ?? item.decision ?? undefined}
+                    latest={latest.get(item.id) ?? item.decision ?? undefined}
                     context={decisionContext}
                   />
                 ) : item.options?.length ? (
                   <ol className="action-options">
-                    {item.options.map((option) => (
-                      <li key={option.id}>{option.label}</li>
-                    ))}
+                    {(item.options as Array<DecisionOption | string>).map((option) => {
+                      const label = typeof option === 'string' ? option : option.label;
+                      return <li key={label}>{label}</li>;
+                    })}
                   </ol>
                 ) : null}
               </li>
