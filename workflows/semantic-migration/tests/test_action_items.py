@@ -33,7 +33,9 @@ def test_card_payment_items_are_handled_automatically_not_sent_for_review():
     )
 
     automatic_names = {name for item in result["automatic"] for name in item["names"]}
-    assert automatic_names == {"No.", "Action groups (Action (Card Brand))", "Current Value"}
+    dashboard_names = {name for item in result["dashboard_only"] for name in item["names"]}
+    assert automatic_names == {"Current Value"}
+    assert dashboard_names == {"No.", "Action groups (Action (Card Brand))"}
     assert set(by_category(result)) == {"number_checks", "sign_off"}
     assert result["blocking_count"] == 0
 
@@ -257,3 +259,23 @@ def test_a_duplicate_name_is_resolved_only_when_both_definitions_match():
     ]}
     assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("business_definition", [])
     assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("business_definition", [])
+
+
+def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_review():
+    result = actions(
+        business_untranslated=[
+            {"kind": "calculation", "name": "CSAT - Min/Max", "reason": "Table calculation (WINDOW_MAX/WINDOW_MIN) evaluated over the worksheet's marks"},
+            {"kind": "calculation", "name": "Heatmap", "reason": "Spatial MAKEPOINT drawing calc at row level over the point scaffold cross join"},
+            {"kind": "calculation", "name": "Order Diff", "reason": "row-level FIXED with source-default aggregation, aggregation ambiguous"},
+        ],
+        scorecard_evaluation={"blocking_findings": [], "relationship_blockers": [], "scorecards": [
+            {"source_name": "page number", "status": "EXCLUDED_UNSUPPORTED", "failure_codes": ["DEPENDS_ON_UNSUPPORTED"],
+             "translation": {"differences": [{"field": "dependency", "dependency": "Customer Name Index",
+                                              "reason": "a table calculation (INDEX)", "via": "Page Customer Name Index"}]}},
+        ]},
+    )
+    dashboard = {name: item["detail"] for item in result["dashboard_only"] for name in item["names"]}
+    assert set(dashboard) == {"CSAT - Min/Max", "Heatmap", "page number"}
+    assert dashboard["page number"] == "Built on Customer Name Index (a table calculation (INDEX), through Page Customer Name Index)."
+    # A real decision stays a review item.
+    assert by_category(result)["business_definition"] == ["Order Diff"]

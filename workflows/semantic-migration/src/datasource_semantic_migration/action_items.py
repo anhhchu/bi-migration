@@ -70,6 +70,12 @@ _CYCLE_REASON = re.compile(r"BLOCKED_CYCLE|\bcycle\b|circular|\bblocked\b", re.I
 _AVERAGED = re.compile(r"^\s*(AVG|MEAN|MEDIAN|PERCENTILE\w*|STDDEV\w*|VARIANCE|VAR_POP|VAR_SAMP)\s*\(", re.IGNORECASE)
 # INDEX() numbers rows in a worksheet table; it is layout, not a business measure.
 _ROW_NUMBERING = re.compile(r"\bINDEX\(\)", re.IGNORECASE)
+# What only a dashboard can do: table calculations over a chart's marks, map drawing, worksheet layout.
+_DASHBOARD_ONLY = re.compile(
+    r"table calculations?|\bINDEX\(|\bWINDOW_\w+|\bRUNNING_\w+|\bRANK\w*\(|\bLOOKUP\(|\bPREVIOUS_VALUE\b|"
+    r"\bMAKEPOINT\b|\bMAKELINE\b|\bspatial\b|\bscaffold\b|\bworksheet\b|\bmarks?\b|no semantic-layer equivalent|dashboard action",
+    re.IGNORECASE,
+)
 
 
 _JARGON = (
@@ -357,6 +363,8 @@ def build_action_groups(
     """source is the display name of the BI tool the Metric View was migrated from."""
     buckets: dict[str, list[dict[str, Any]]] = {key: [] for key in CATEGORIES}
     automatic: list[dict[str, str]] = []
+    # What a Metric View cannot express: listed for the dashboard, not counted as review items.
+    dashboard_only: list[dict[str, str]] = []
     repair_status = repair.get("status")
 
     if not has_candidate:
@@ -453,12 +461,15 @@ def build_action_groups(
         name = ", ".join(names) if len(names) <= 3 else f"{', '.join(names[:3])} and {len(names) - 3} more"
         reason = plain_language(str(entry.get("reason") or ""), source)
         kind = str(entry.get("kind") or "")
+        dashboard_before = len(dashboard_only)
         if _DASHBOARD_LAYER.search(name) or "no semantic-layer equivalent" in reason.casefold():
-            automatic.append({"title": name, "detail": f"Dashboard behaviour, not part of the model: {reason}"})
+            dashboard_only.append({"title": name, "detail": f"Dashboard behaviour, not part of the model: {reason}"})
         elif _ROW_NUMBERING.search(reason):
-            automatic.append({"title": name, "detail": "Row numbering for a worksheet table; rebuilt by the dashboard."})
+            dashboard_only.append({"title": name, "detail": "Row numbering for a worksheet table; rebuilt by the dashboard."})
+        elif _DASHBOARD_ONLY.search(reason):
+            dashboard_only.append({"title": name, "detail": f"Works on a chart's marks or layout, which a Metric View cannot hold: {reason}"})
         elif _HELPER_REASON.search(reason):
-            automatic.append({"title": name, "detail": f"Visual helper for the dashboard, not a business measure: {reason}"})
+            dashboard_only.append({"title": name, "detail": f"Visual helper for the dashboard, not a business measure: {reason}"})
         elif _CYCLE_REASON.search(reason):
             buckets["calculation"].append(
                 _item(
@@ -488,7 +499,7 @@ def build_action_groups(
                 )
             )
 
-        if len(automatic) == automatic_before:
+        if len(automatic) == automatic_before and len(dashboard_only) == dashboard_before:
             needs_people.append(entry)
 
     exact_matches = {
@@ -567,6 +578,27 @@ def build_action_groups(
         for entry in merged_automatic.values()
     ]
 
+    # Measures evaluation found built on, or being, table calculations (not in the Metric View, never sent to Genie).
+    listed = {name.casefold() for item in dashboard_only for name in [item["title"]]}
+    for card in (scorecard_evaluation or {}).get("scorecards", []):
+        name = str(card.get("source_name") or "")
+        if card.get("status") != "EXCLUDED_UNSUPPORTED" or not name or name.casefold() in listed:
+            continue
+        if "DEPENDS_ON_UNSUPPORTED" in card.get("failure_codes", []):
+            found = next((item for item in (card.get("translation") or {}).get("differences", []) if item.get("field") == "dependency"), {})
+            via = f", through {found['via']}" if found.get("via") else ""
+            dashboard_only.append({"title": name, "detail": f"Built on {found.get('dependency')} ({found.get('reason')}{via})."})
+        else:
+            dashboard_only.append({"title": name, "detail": f"A {source} table calculation or another shape a Metric View cannot hold."})
+        listed.add(name.casefold())
+    merged_dashboard: dict[str, dict[str, Any]] = {}
+    for entry in dashboard_only:
+        merged_dashboard.setdefault(entry["detail"], {"detail": entry["detail"], "names": []})["names"].append(entry["title"])
+    dashboard_only = [
+        {"title": entry["names"][0] if len(entry["names"]) == 1 else f"{len(entry['names'])} items", **entry}
+        for entry in merged_dashboard.values()
+    ]
+
     groups = [
         {"category": key, **fill_source(CATEGORIES[key], source), "items": _merge_items(items), "blocking": any(item["blocking"] for item in items)}
         for key, items in buckets.items()
@@ -575,6 +607,7 @@ def build_action_groups(
     return {
         "groups": groups,
         "automatic": automatic,
+        "dashboard_only": dashboard_only,
         "untranslated_needing_people": entry_field_count(needs_people),
         "_needs_people": needs_people,
         "blocking_count": sum(item["blocking"] for group in groups for item in group["items"]),

@@ -263,6 +263,7 @@ type ActionGroups = {
     items: ActionItem[];
   }>;
   automatic: Array<{ title: string; detail: string; names?: string[] }>;
+  dashboard_only?: Array<{ title: string; detail: string; names?: string[] }>;
   blocking_count: number;
   review_count: number;
 };
@@ -312,6 +313,28 @@ function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
           </ul>
         </section>
       ))}
+      {actionGroups.dashboard_only?.length ? (
+        <details className="action-automatic">
+          <summary>
+            Dashboard only · {actionGroups.dashboard_only.reduce((count, item) => count + (item.names?.length ?? 1), 0)}{' '}
+            (a Metric View cannot express these; rebuild them in the dashboard or accept them as not migrated)
+          </summary>
+          <ul>
+            {actionGroups.dashboard_only.map((item) => (
+              <li key={item.detail}>
+                <strong>{item.title}</strong>: {item.detail}
+                {(item.names?.length ?? 0) > 1 ? (
+                  <div className="action-names">
+                    {item.names?.map((name) => (
+                      <span key={name}>{name}</span>
+                    ))}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {actionGroups.automatic.length ? (
         <details className="action-automatic">
           <summary>Handled automatically · {actionGroups.automatic.length} (no action needed)</summary>

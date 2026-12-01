@@ -234,6 +234,18 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
         if automatic
         else ""
     )
+    dashboard_only = (action_groups or {}).get("dashboard_only", [])
+    dashboard_body = (
+        "<p>A Metric View cannot express these; rebuild them in the dashboard, or accept them as not migrated.</p>"
+        "<ul class='plain'>"
+        + "".join(
+            f"<li><strong>{escape(', '.join(item.get('names') or [str(item['title'])]))}</strong>: {escape(str(item['detail']))}</li>"
+            for item in dashboard_only
+        )
+        + "</ul>"
+        if dashboard_only
+        else ""
+    )
     contract = next((stage for stage in gate.get("stages", []) if stage["key"] == "contract"), {})
     grain_rows = [[f"<code>{escape(str(item['table']))}</code>", escape(str(item.get("grain") or "Not recorded"))] for item in contract.get("tables", [])]
     additivity_rows = [
@@ -274,6 +286,7 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
         f"<div class='kpis'>{kpis}</div>"
         "<div>"
         + _details("Stage evidence", _table(["Stage", "Status", "Evidence"], stage_rows))
+        + _details("Dashboard only", dashboard_body, sum(len(item.get("names") or [1]) for item in dashboard_only), "not part of a Metric View")
         + _details("Handled automatically", automatic_body, len(automatic), "no action needed")
         + _details("Contract: grain and additivity", contract_body)
         + _details("Everything not migrated", _table(["Item", "Reason"], not_migrated_rows), len(not_migrated_rows))
