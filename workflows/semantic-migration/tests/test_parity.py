@@ -392,3 +392,20 @@ def test_date_and_year_parameters_shift_together_and_pair_one_to_one():
     ]
     # Same name, or one equal default; strings never shift; two equal defaults are ambiguous.
     assert pair_parameters(tableau, metric_view) == {"Minimum Date": "min_date", "Year P": "year_p"}
+
+
+def test_engine_rounding_is_exact_and_larger_rounding_is_named():
+    plans = [
+        {"measure": "Sales", "comparable": True, "family": "SUM"},
+        {"measure": "Margin diff", "comparable": True, "family": "CALCULATION"},
+        {"measure": "Profit", "comparable": True, "family": "SUM"},
+    ]
+    candidate = [{"m0": 2297200.8603000003, "m1": 0.00331, "m2": 100.0}]
+    reference = [{"m0": 2297200.8603, "m1": 0.003310262810748643, "m2": 101.0}]
+    results = compare_results(plans, candidate, reference, grouped_by=None)
+    assert results["Sales"]["status"] == "EXACT"
+    assert results["Margin diff"]["status"] == "WITHIN_TOLERANCE"
+    assert 7e-5 < results["Margin diff"]["largest_rounding"] < 8e-5
+    assert results["Profit"]["status"] == "MISMATCH"
+    outcome = next(item for item in measure_outcomes(plans, [results]) if item["measure"] == "Margin diff")
+    assert outcome["status"] == "PASS_WITH_TOLERANCE" and "rounding difference of up to 7.9e-05" in outcome["reason"]

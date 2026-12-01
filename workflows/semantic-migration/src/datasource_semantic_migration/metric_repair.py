@@ -498,6 +498,7 @@ def number_coverage(parity: dict[str, Any] | None) -> dict[str, Any]:
         "number_matched_count": matched,
         "number_mismatch_count": mismatched,
         "number_not_compared_count": len(outcomes) - matched - mismatched,
+        "number_rounding_count": sum(item.get("status") == "PASS_WITH_TOLERANCE" for item in outcomes),
         "number_parity": matched / (matched + mismatched) if matched + mismatched else 0.0,
     }
 

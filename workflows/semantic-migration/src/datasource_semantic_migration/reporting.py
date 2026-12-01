@@ -536,7 +536,9 @@ def _number_parity_gate(before: dict[str, Any], after: dict[str, Any], source: s
     def formula(coverage: dict[str, Any]) -> str:
         compared = int(coverage.get("number_compared_count", 0))
         not_compared = int(coverage.get("number_not_compared_count", 0))
+        rounding = int(coverage.get("number_rounding_count", 0))
         text = f"{int(coverage.get('number_matched_count', 0))}/{compared} matched" if compared else "none compared"
+        text += f" ({rounding} with rounding differences)" if rounding else ""
         return text + (f", {not_compared} not compared" if not_compared else "")
 
     run = bool(after.get("number_check_run")) and int(after.get("number_compared_count", 0)) > 0

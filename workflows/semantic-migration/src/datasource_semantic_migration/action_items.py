@@ -283,9 +283,15 @@ def _add_parity_items(
             _item(f"Compare numbers with {source}", f"Not compared: {reason}.",
                   "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False)
         )
-    matched = [item["measure"] for item in outcomes if item["status"] in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}]
-    for name in matched:
-        automatic.append({"title": name, "detail": f"Numbers match the {source} extract."})
+    for item in outcomes:
+        if item["status"] == "PASS_EXACT":
+            automatic.append({"title": item["measure"], "detail": f"Numbers match the {source} extract."})
+        elif item["status"] == "PASS_WITH_TOLERANCE":
+            # A match that is not exact: named, so a small precision loss is seen rather than hidden.
+            automatic.append({"title": item["measure"], "detail": (
+                f"Numbers match the {source} extract except for small rounding differences (for example a ratio "
+                "computed in DECIMAL, rounded to 6 decimal places). Cast to DOUBLE before dividing for full precision."
+            )})
 
 
 def _name_key(value: Any) -> str:

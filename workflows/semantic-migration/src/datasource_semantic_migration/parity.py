@@ -24,6 +24,9 @@ from .metric_repair import normalized_name
 
 # Counts must match exactly; sums and averages within a relative tolerance for engine differences.
 RELATIVE_TOLERANCE = 1e-4
+# Below this relative difference two numbers are the same (engine rounding is around 1e-14). Between it and
+# RELATIVE_TOLERANCE the measure still matches, but as a rounding difference that the report names.
+EXACT_RELATIVE_TOLERANCE = 1e-9
 EXACT_FAMILIES = {"ROW_COUNT", "COUNT", "COUNT_DISTINCT"}
 MAXIMUM_GROUP_VALUES = 50
 MAXIMUM_DIMENSIONS = 2
@@ -815,12 +818,21 @@ def values_match(candidate: Any, reference: Any, family: str) -> tuple[bool, boo
         return left == right, True
     if left is None or right is None:
         return (left or 0.0) == (right or 0.0), True
-    if left == right:
+    if left == right or math.isclose(left, right, rel_tol=EXACT_RELATIVE_TOLERANCE, abs_tol=1e-12):
         return True, True
     if family in EXACT_FAMILIES:
         return False, False
     close = math.isclose(left, right, rel_tol=RELATIVE_TOLERANCE, abs_tol=1e-9)
     return close, False
+
+
+def relative_difference(candidate: Any, reference: Any) -> float | None:
+    """|candidate - reference| relative to the larger value, for two numbers; None otherwise."""
+    left, right = _number(candidate), _number(reference)
+    if left is None or right is None or isinstance(candidate, str) or isinstance(reference, str):
+        return None
+    scale = max(abs(left), abs(right))
+    return abs(left - right) / scale if scale else 0.0
 
 
 def _plain(value: Any) -> Any:
@@ -855,12 +867,14 @@ def compare_results(
     results = {}
     for index, plan in enumerate(comparable):
         column = f"m{index}"
-        exact, differences, values = True, [], []
+        exact, differences, values, largest = True, [], [], 0.0
         for group in groups:
             candidate_value = candidate_by_group.get(group, {}).get(column)
             reference_value = reference_by_group.get(group, {}).get(column)
             matches, is_exact = values_match(candidate_value, reference_value, plan["family"])
             exact = exact and is_exact
+            if matches and not is_exact:
+                largest = max(largest, relative_difference(candidate_value, reference_value) or 0.0)
             pair = {"group": group, "candidate": _plain(candidate_value), "reference": _plain(reference_value)}
             values.append(pair)
             if not matches:
@@ -874,6 +888,8 @@ def compare_results(
             "values": values[:MAXIMUM_GROUP_VALUES],
             "differences": differences[:5],
             "difference_count": len(differences),
+            # The largest rounding difference among matching groups (0 when every group is exact).
+            "largest_rounding": largest,
         }
     return results
 
@@ -909,7 +925,15 @@ def measure_outcomes(plans: list[dict[str, Any]], comparisons: list[dict[str, di
         elif all(check["status"] == "EXACT" for check in checks):
             status, reason = "PASS_EXACT", None
         else:
-            status, reason = "PASS_WITH_TOLERANCE", None
+            largest = max((check.get("largest_rounding") or 0.0) for check in checks)
+            status, reason = "PASS_WITH_TOLERANCE", (
+                f"Matches except for a rounding difference of up to {largest:.2g} (relative), for example a ratio the "
+                "Metric View computes in DECIMAL, which Databricks rounds to 6 decimal places."
+            )
+            outcomes.append(
+                {"measure": name, "status": status, "reason": reason, "largest_rounding": largest, "checks": checks, **context}
+            )
+            continue
         outcomes.append({"measure": name, "status": status, "reason": reason, "checks": checks, **context})
     return outcomes
 

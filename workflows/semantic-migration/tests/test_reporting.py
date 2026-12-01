@@ -369,6 +369,10 @@ def test_number_parity_gate_counts_matches_and_shows_what_was_not_compared():
     gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
     assert gate["passed"] and gate["status"] == "PASS"
     assert gate["after_formula"] == "11/11 matched, 15 not compared"
+    rounding = {**coverage, "number_rounding_count": 2}
+    review = build_repair_review(summary={**summary, "coverage_after": rounding}, evaluation={"scorecards": [], "blocking_findings": []})
+    gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
+    assert gate["after_formula"] == "11/11 matched (2 with rounding differences), 15 not compared"
     assert "match Tableau" in gate["definition"]
 
     mismatch = {**coverage, "number_matched_count": 10, "number_mismatch_count": 1, "number_parity": 10 / 11}
