@@ -323,9 +323,22 @@ DISPLAY_ONLY_DETAIL = (
 )
 
 
+_DISPLAY_WORDS = re.compile(r"\b(format|formats|glyphs?|arrows?|symbols?|display)\b", re.IGNORECASE)
+_VALUE_WORDS = re.compile(r"\bSTR\(|\bCAST\s+AS\s+STRING\b|\btext\b|\bstrings?\b|\bYes/No\b|\bboolean\b", re.IGNORECASE)
+
+
 def is_display_only(approximation: dict[str, Any]) -> bool:
-    """Whether an import approximation changes only how a value is shown. Unlabelled ones count as value changes."""
-    return str(approximation.get("kind") or "").strip().casefold() == "display"
+    """Whether an import approximation changes only how a value is shown.
+
+    The import labels each one (kind display or value). Unlabelled ones, from imports before the label existed,
+    are display-only only when the import's own description is about a format, glyph, arrow, symbol, or display
+    and never about text, strings, STR(), or Yes/No; anything else counts as a value change.
+    """
+    kind = str(approximation.get("kind") or "").strip().casefold()
+    if kind:
+        return kind == "display"
+    detail = str(approximation.get("detail") or "")
+    return bool(_DISPLAY_WORDS.search(detail)) and not _VALUE_WORDS.search(detail)
 
 
 def build_action_groups(

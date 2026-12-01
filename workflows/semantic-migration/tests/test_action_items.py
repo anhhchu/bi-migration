@@ -221,3 +221,14 @@ def test_advice_for_a_measure_not_compared_follows_the_reason():
     assert items["Volume Growth(-)"].startswith("Nothing to fix if the measure is expected to be empty")
     assert "table-mapping.yaml" in items["Margin"]
     assert "trusted Tableau report" in items["Rank"] and "table-mapping.yaml" not in items["Rank"]
+
+
+def test_unlabelled_differences_are_display_only_only_when_their_description_says_so():
+    from datasource_semantic_migration.action_items import is_display_only
+
+    assert is_display_only({"detail": "Glyph format '🡯 0.0%' became a 1-decimal percentage. Values are unchanged."})
+    assert is_display_only({"detail": "Tableau date display format '*mmmm dd, yyyy' was not carried over. TODAY() became CURRENT_DATE()."})
+    assert not is_display_only({"detail": "STR() became CAST AS STRING. The text of the numbers can differ. The underlying values are unchanged."})
+    assert not is_display_only({"detail": "Shown as Yes/No instead of true/false; display only."})
+    assert not is_display_only({"detail": "Rounded to two decimals."})
+    assert not is_display_only({"kind": "value", "detail": "Tableau format '0.0%' became 0.0%."})
