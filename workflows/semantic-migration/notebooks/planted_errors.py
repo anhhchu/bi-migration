@@ -26,8 +26,8 @@ for group_path in [Path(item.strip().rstrip("/")) for item in dbutils.widgets.ge
     metric_view = yaml.safe_load((group_path / "metric-view.yaml").read_text(encoding="utf-8")) or {}
     group_mapping = yaml.safe_load((group_path / "mapping.yaml").read_text(encoding="utf-8")) or {}
     extract_record = prepare_extract(spark, group_path=group_path, catalog=catalog, staging_schema=staging_schema)
-    common = dict(manifest=manifest, group_mapping=group_mapping, extract_record=extract_record,
-                  catalog=catalog, staging_schema=staging_schema)
+    common = {"manifest": manifest, "group_mapping": group_mapping, "extract_record": extract_record,
+              "catalog": catalog, "staging_schema": staging_schema}
     baseline = run_number_check(spark, metric_view=metric_view, label="pe_base", **common)
     numeric_columns = [
         name for name, data_type in _output_columns(spark, str(metric_view.get("source") or ""), metric_view.get("parameters"))

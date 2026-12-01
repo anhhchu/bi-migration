@@ -1,4 +1,8 @@
-from datasource_semantic_migration.mutations import mutate_expression, mutate_view, score
+from datasource_semantic_migration.mutations import (
+    mutate_expression,
+    mutate_view,
+    score,
+)
 
 
 def test_each_planted_error_changes_the_measure_one_way():

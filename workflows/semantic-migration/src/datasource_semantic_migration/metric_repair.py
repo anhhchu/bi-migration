@@ -432,20 +432,8 @@ def evaluate_candidate(
         "evidence_coverage": len(passed) / evidence_candidates if evidence_candidates else (1.0 if total else 0.0),
         "measure_queryability": len(query_passed) / len(translated) if translated else 0.0,
     }
-    # Number parity: measures compared with Tableau's numbers on the extract, and how many matched.
-    parity_outcomes = (parity or {}).get("outcomes", [])
-    matched = sum(item.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"} for item in parity_outcomes)
-    mismatched = sum(item.get("status") == "FAILED_VALUE" for item in parity_outcomes)
-    coverage.update(
-        {
-            "number_check_run": bool(parity_outcomes),
-            "number_compared_count": matched + mismatched,
-            "number_matched_count": matched,
-            "number_mismatch_count": mismatched,
-            "number_not_compared_count": len(parity_outcomes) - matched - mismatched,
-            "number_parity": matched / (matched + mismatched) if matched + mismatched else 0.0,
-        }
-    )
+    coverage.update(number_coverage(parity))
+    mismatched = coverage["number_mismatch_count"]
     blocking = [
         item
         for item in scorecards
@@ -496,6 +484,21 @@ def evaluate_candidate(
         "failure_signature": document_hash(signature_basis),
         "excluded_measures": sorted(excluded),
         "policy": policy,
+    }
+
+
+def number_coverage(parity: dict[str, Any] | None) -> dict[str, Any]:
+    """Number parity counts: measures compared with the source's numbers on the extract, and how many matched."""
+    outcomes = (parity or {}).get("outcomes", [])
+    matched = sum(item.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"} for item in outcomes)
+    mismatched = sum(item.get("status") == "FAILED_VALUE" for item in outcomes)
+    return {
+        "number_check_run": bool(outcomes),
+        "number_compared_count": matched + mismatched,
+        "number_matched_count": matched,
+        "number_mismatch_count": mismatched,
+        "number_not_compared_count": len(outcomes) - matched - mismatched,
+        "number_parity": matched / (matched + mismatched) if matched + mismatched else 0.0,
     }
 
 
