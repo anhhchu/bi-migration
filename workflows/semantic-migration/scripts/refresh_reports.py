@@ -97,6 +97,7 @@ def main() -> None:
             scorecard_evaluation=scorecard_evaluation,
             group_mapping=read_yaml(args.profile, f"{group_path}/mapping.yaml"),
             parity=parity,
+            decisions=read_json(args.profile, f"{group_path}/decisions.json"),
         )
         write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n")
         write_text(args.profile, f"{report}/migration-review.html", render_workflow_html(

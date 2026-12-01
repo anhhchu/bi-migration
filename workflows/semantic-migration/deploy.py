@@ -186,6 +186,7 @@ def main() -> None:
     migration_job_id = resource_id(summary, "datasource_semantic_migration")
     child_job_id = resource_id(summary, "datasource_semantic_group")
     repair_job_id = resource_id(summary, "datasource_semantic_repair")
+    report_refresh_job_id = resource_id(summary, "datasource_report_refresh")
     progress("Connecting the Genie Code tasks (propose groups, import Metric Views, repair)")
     grouping_configuration_id = automation_id(
         profile=arguments.profile,
@@ -249,6 +250,7 @@ def main() -> None:
                 "migration_job_id": migration_job_id,
                 "child_job_id": child_job_id,
                 "repair_job_id": repair_job_id,
+                "report_refresh_job_id": report_refresh_job_id,
                 "grouping_genie_configuration_id": grouping_configuration_id,
                 "import_genie_configuration_id": import_configuration_id,
                 "repair_genie_configuration_id": repair_configuration_id,

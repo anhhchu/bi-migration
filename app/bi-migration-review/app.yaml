@@ -16,5 +16,9 @@ env:
     valueFrom: ds-semantic-proposal-job
   - name: DATABRICKS_JOB_SEMANTIC_MIGRATION
     valueFrom: ds-semantic-migration-job
+  - name: DATABRICKS_JOB_SEMANTIC_REPAIR
+    valueFrom: ds-semantic-repair-job
+  - name: DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH
+    valueFrom: ds-report-refresh-job
   - name: DATASOURCE_SEMANTIC_OUTPUT_PATH
     valueFrom: semantic-workflows

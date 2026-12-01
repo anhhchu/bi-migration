@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DocsDialog, type AppDocument } from './DocsDialog';
+import { ItemDecision, RecheckBar, type DecisionContext } from './ActionDecisions';
+import {
+  latestByItem,
+  withSavedDecisions,
+  type Decision,
+  type DecisionOption,
+  type DecisionsDocument,
+} from '@/lib/decisions';
 import { HomePage } from './HomePage';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
@@ -251,8 +259,13 @@ type ActionItem = {
   blocking: boolean;
   expression?: string | null;
   names?: string[];
-  // For a choice: the options to pick from.
-  options?: string[];
+  // Stable across runs, so a person's decision finds the item again.
+  id?: string;
+  kind?: string;
+  // What a person can decide; an option with an operation edits the Metric View.
+  options?: DecisionOption[];
+  // The person's decision when it is not settled yet (an edit waiting for Repair and recheck).
+  decision?: Decision | null;
   // For a Metric View edit: the current expression and the one to replace it with.
   suggested_edit?: { current: string; suggested: string } | null;
 };
@@ -268,16 +281,28 @@ type ActionGroups = {
   }>;
   automatic: Array<{ title: string; detail: string; names?: string[] }>;
   dashboard_only?: Array<{ title: string; detail: string; names?: string[] }>;
+  // Items settled by people's decisions.
+  decided?: Array<{ id: string; title: string; names?: string[]; detail: string; decision: Decision }>;
   blocking_count: number;
   review_count: number;
 };
 
-function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
+function ActionGroupsView({
+  actionGroups,
+  decisionContext,
+}: {
+  actionGroups: ActionGroups;
+  decisionContext?: DecisionContext;
+}) {
+  // Decisions saved since the report was built count at once; the report refresh Job catches the files up.
+  const latest = latestByItem(decisionContext?.decisions);
+  actionGroups = decisionContext ? withSavedDecisions(actionGroups, decisionContext.decisions) : actionGroups;
   return (
     <div className="action-groups">
       <p className="action-groups__summary">
         {actionGroups.blocking_count} blocking · {actionGroups.review_count} to review
       </p>
+      {decisionContext ? <RecheckBar context={decisionContext} /> : null}
       {actionGroups.groups.map((group) => (
         <section
           key={group.category}
@@ -297,7 +322,7 @@ function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
           </p>
           <ul>
             {group.items.map((item) => (
-              <li key={item.title}>
+              <li key={item.id ?? item.title}>
                 <div className="action-group__title">
                   <span>{item.title}</span>
                   {item.blocking ? <StatusBadge status="BLOCKING" /> : null}
@@ -321,10 +346,16 @@ function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
                   <code className="action-expression">{item.expression}</code>
                 ) : null}
                 <small>What to do: {item.what_to_do}</small>
-                {item.options?.length ? (
+                {decisionContext ? (
+                  <ItemDecision
+                    item={item}
+                    latest={(item.id ? latest.get(item.id) : undefined) ?? item.decision ?? undefined}
+                    context={decisionContext}
+                  />
+                ) : item.options?.length ? (
                   <ol className="action-options">
                     {item.options.map((option) => (
-                      <li key={option}>{option}</li>
+                      <li key={option.id}>{option.label}</li>
                     ))}
                   </ol>
                 ) : null}
@@ -333,6 +364,23 @@ function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
           </ul>
         </section>
       ))}
+      {actionGroups.decided?.length ? (
+        <details className="action-automatic">
+          <summary>
+            Decided · {actionGroups.decided.reduce((count, item) => count + (item.names?.length ?? 1), 0)} (settled by
+            people&apos;s decisions)
+          </summary>
+          <ul>
+            {actionGroups.decided.map((item) => (
+              <li key={item.id}>
+                <strong>{(item.names ?? [item.title]).join(', ')}</strong>: {item.decision.label} (
+                {item.decision.decided_by}, {item.decision.decided_at.slice(0, 10)})
+                {item.decision.note ? ` — ${item.decision.note}` : ''}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {actionGroups.dashboard_only?.length ? (
         <details className="action-automatic">
           <summary>
@@ -456,6 +504,8 @@ function ReleaseGateCard({ gate }: { gate: ReleaseGate }) {
 
 type SemanticGroupReview = {
   group: SemanticRunGroup;
+  // People's decisions on the action items (groups/<group>/decisions.json).
+  decisions?: DecisionsDocument;
   sourceSummary?: {
     grouping_rationale?: string;
     datasource_count?: number;
@@ -1803,6 +1853,43 @@ function SemanticRunBrowser({
     void loadGroup();
   }, [root, selectedRunId, selectedGroupId, selectedGroupResult]);
 
+  // Decisions on the selected group's action items, saved as the signed-in user.
+  const decisionContext: DecisionContext | undefined =
+    groupReview && selectedRunId && selectedGroupId && root
+      ? {
+          decisions: groupReview.decisions ?? { schema_version: '1.0', decisions: [] },
+          save: async (decision) => {
+            const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/decisions`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ root, decision }),
+            });
+            const payload = (await response.json()) as {
+              decisions?: DecisionsDocument;
+              error?: string;
+              detail?: string;
+            };
+            if (!response.ok || !payload.decisions) {
+              throw new Error(
+                [payload.error, payload.detail].filter(Boolean).join(' ') || 'The decision was not saved.'
+              );
+            }
+            const saved = payload.decisions;
+            setGroupReview((current) => (current ? { ...current, decisions: saved } : current));
+          },
+          recheck: async () => {
+            const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/recheck`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ root }),
+            });
+            const payload = (await response.json()) as { runUrl?: string | null; error?: string };
+            if (!response.ok) throw new Error(payload.error ?? 'Repair and recheck did not start.');
+            return { runUrl: payload.runUrl };
+          },
+        }
+      : undefined;
+
   const startMigration = async () => {
     if (!selectedRunId || submitting) return;
     setSubmitting(true);
@@ -2091,6 +2178,7 @@ function SemanticRunBrowser({
                 awaitingApproval={awaitingApproval}
                 showResults={stage === 3 && !awaitingApproval}
                 inProgress={groupDisplayStatus(groupReview.group, selectedRun?.status) === 'MIGRATION_IN_PROGRESS'}
+                decisionContext={stage === 3 && !awaitingApproval ? decisionContext : undefined}
               />
             ) : null}
             {!loadingGroup && !groupReview && selectedRun && selectedRun.groups.length === 0 ? (
@@ -2171,11 +2259,13 @@ function SemanticGroupReviewPanel({
   awaitingApproval = false,
   showResults = true,
   inProgress = false,
+  decisionContext,
 }: {
   review: SemanticGroupReview;
   awaitingApproval?: boolean;
   showResults?: boolean;
   inProgress?: boolean;
+  decisionContext?: DecisionContext;
 }) {
   const migration = review.migrationReview;
   const repair = review.repairReview;
@@ -2261,7 +2351,7 @@ function SemanticGroupReviewPanel({
                     <span>{migration.headline}</span>
                   </div>
                   {migration.action_groups ? (
-                    <ActionGroupsView actionGroups={migration.action_groups} />
+                    <ActionGroupsView actionGroups={migration.action_groups} decisionContext={decisionContext} />
                   ) : (migration.recommended_actions ?? []).length ? (
                     <div className="review-action-list">
                       {migration.recommended_actions?.map((action) => (

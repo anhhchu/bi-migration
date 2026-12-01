@@ -153,12 +153,16 @@ def workflow_bundle_outputs(profile: str, target: str) -> dict[str, str]:
     try:
         proposal = jobs["datasource_semantic_orchestrator"]["id"]
         migration = jobs["datasource_semantic_migration"]["id"]
+        repair = jobs["datasource_semantic_repair"]["id"]
+        report_refresh = jobs["datasource_report_refresh"]["id"]
     except KeyError as error:
         raise RuntimeError("The semantic workflow Jobs are not deployed yet; run scripts/install.py.") from error
     volume_path = summary["variables"]["output_volume_path"]["value"]
     return {
         "proposal_job_id": str(proposal),
         "migration_job_id": str(migration),
+        "repair_job_id": str(repair),
+        "report_refresh_job_id": str(report_refresh),
         "volume": ".".join(volume_path.removeprefix("/Volumes/").strip("/").split("/")[:3]),
     }
 
@@ -171,6 +175,8 @@ def main() -> None:
     # Defaults come from the deployed semantic workflow bundle; pass them only to override.
     parser.add_argument("--datasource-semantic-proposal-job-id")
     parser.add_argument("--datasource-semantic-migration-job-id")
+    parser.add_argument("--datasource-semantic-repair-job-id")
+    parser.add_argument("--datasource-report-refresh-job-id")
     parser.add_argument("--datasource-semantic-volume-full-name")
     parser.add_argument("--upload-volume-full-name", help="Volume for App uploads (default: saved settings)")
     parser.add_argument("--dry-run", action="store_true")
@@ -183,12 +189,18 @@ def main() -> None:
     if not (
         args.datasource_semantic_proposal_job_id
         and args.datasource_semantic_migration_job_id
+        and args.datasource_semantic_repair_job_id
+        and args.datasource_report_refresh_job_id
         and args.datasource_semantic_volume_full_name
     ):
         workflow = workflow_bundle_outputs(args.profile, args.target)
         args.datasource_semantic_proposal_job_id = args.datasource_semantic_proposal_job_id or workflow["proposal_job_id"]
         args.datasource_semantic_migration_job_id = (
             args.datasource_semantic_migration_job_id or workflow["migration_job_id"]
+        )
+        args.datasource_semantic_repair_job_id = args.datasource_semantic_repair_job_id or workflow["repair_job_id"]
+        args.datasource_report_refresh_job_id = (
+            args.datasource_report_refresh_job_id or workflow["report_refresh_job_id"]
         )
         args.datasource_semantic_volume_full_name = args.datasource_semantic_volume_full_name or workflow["volume"]
 
@@ -411,6 +423,8 @@ def main() -> None:
                         "metric_view_repair_job_id": repair_job_id,
                         "datasource_semantic_proposal_job_id": int(args.datasource_semantic_proposal_job_id),
                         "datasource_semantic_migration_job_id": int(args.datasource_semantic_migration_job_id),
+                        "datasource_semantic_repair_job_id": int(args.datasource_semantic_repair_job_id),
+                        "datasource_report_refresh_job_id": int(args.datasource_report_refresh_job_id),
                         "datasource_semantic_volume_full_name": args.datasource_semantic_volume_full_name,
                     },
                     indent=2,
@@ -424,6 +438,8 @@ def main() -> None:
         "metric_view_repair_job_id": repair_job_id,
         "datasource_semantic_proposal_job_id": int(args.datasource_semantic_proposal_job_id),
         "datasource_semantic_migration_job_id": int(args.datasource_semantic_migration_job_id),
+        "datasource_semantic_repair_job_id": int(args.datasource_semantic_repair_job_id),
+        "datasource_report_refresh_job_id": int(args.datasource_report_refresh_job_id),
         "datasource_semantic_volume_full_name": args.datasource_semantic_volume_full_name,
     }
     if args.component == "jobs":
@@ -442,6 +458,8 @@ def main() -> None:
             "metric_view_repair_job_id": str(repair_job_id),
             "datasource_semantic_proposal_job_id": str(args.datasource_semantic_proposal_job_id),
             "datasource_semantic_migration_job_id": str(args.datasource_semantic_migration_job_id),
+            "datasource_semantic_repair_job_id": str(args.datasource_semantic_repair_job_id),
+            "datasource_report_refresh_job_id": str(args.datasource_report_refresh_job_id),
         },
     )
     progress("Deploying the App bundle: uploads code, updates the dashboard Jobs and the App (about 2-3 minutes)")
@@ -461,6 +479,10 @@ def main() -> None:
         f"datasource_semantic_proposal_job_id={args.datasource_semantic_proposal_job_id}",
         "--var",
         f"datasource_semantic_migration_job_id={args.datasource_semantic_migration_job_id}",
+        "--var",
+        f"datasource_semantic_repair_job_id={args.datasource_semantic_repair_job_id}",
+        "--var",
+        f"datasource_report_refresh_job_id={args.datasource_report_refresh_job_id}",
         "--var",
         f"datasource_semantic_volume_full_name={args.datasource_semantic_volume_full_name}",
         *(["--var", f"volume_full_name={args.upload_volume_full_name}"] if args.upload_volume_full_name else []),

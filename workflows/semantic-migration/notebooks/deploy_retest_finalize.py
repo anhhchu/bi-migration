@@ -13,10 +13,12 @@ from datasource_semantic_migration.metric_repair import (
     import_exclusions,
     import_renames,
     next_attempt_decision,
+    normalized_name,
     query_measures,
     query_results_record,
     target_lineage,
 )
+from datasource_semantic_migration.decisions import draft_changes, intended_changes, load_decisions, record_outcome, save_decisions
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.number_check import read_extract_record, run_number_check
 from datasource_semantic_migration.parity import load_parity
@@ -42,6 +44,7 @@ for widget_name in (
     "max_attempts",
     "repair_job_id",
     "requested_by",
+    "mode",
     "catalog",
     "staging_schema",
 ):
@@ -57,6 +60,8 @@ attempt = int(dbutils.widgets.get("attempt") or "1")
 max_attempts = int(dbutils.widgets.get("max_attempts") or "3")
 repair_job_id = int(dbutils.widgets.get("repair_job_id") or "0")
 requested_by = dbutils.widgets.get("requested_by").strip()
+# decisions: people's decisions were applied as written; Genie Code output is a draft for them, never deployed.
+from_decisions = dbutils.widgets.get("mode").strip() == "decisions"
 manifest = json.loads((group_internal_path / "group-manifest.json").read_text(encoding="utf-8"))
 target_profile = json.loads((group_internal_path / "target-profile.json").read_text(encoding="utf-8"))
 source_metric_irs = [
@@ -78,7 +83,28 @@ if genie_patch is not None:
         raise ValueError(f"Unsupported Genie patch status: {genie_patch['status']}")
     if genie_patch["status"] == "APPLIED" and not genie_path.is_file():
         raise FileNotFoundError(f"Applied Genie patch did not write candidate YAML: {genie_path}")
-candidate = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else deterministic
+drafts = {}
+if from_decisions:
+    candidate = deterministic
+    if genie_patch is not None:
+        # One draft for every decision that asked for it; a person takes its measure edits one by one in the App.
+        draft = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else None
+        draft_path = group_internal_path / "drafts" / f"{repair_series_id}-attempt-{attempt:02d}-genie.yaml"
+        if draft:
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            draft_path.write_text(yaml.safe_dump(draft, sort_keys=False, width=120), encoding="utf-8")
+        request = json.loads((attempt_dir / "genie-request.json").read_text(encoding="utf-8"))
+        summary_of_draft = {
+            "status": genie_patch["status"],
+            "notes": genie_patch.get("notes"),
+            "path": str(draft_path) if draft else None,
+            **(draft_changes(deterministic, draft) if draft else {"measures": [], "other_changes": []}),
+        }
+        for finding in request.get("findings", []):
+            if finding.get("decision_id"):
+                drafts[finding["decision_id"]] = summary_of_draft
+else:
+    candidate = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else deterministic
 candidate = candidate or {}
 allowed_tables = set(manifest["target_tables"])
 unexpected_tables = sorted(set(target_lineage(candidate)) - allowed_tables)
@@ -139,10 +165,23 @@ evaluation = evaluate_candidate(
     renames=import_renames(group_internal_path / "importbi-result.json"),
 )
 initial_evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
+# A measure a person removed is not a regression, and a renamed one is checked under its new name.
+applied_patch = json.loads((attempt_dir / "deterministic-patch.json").read_text(encoding="utf-8")) if from_decisions else {}
+removed, renamed = intended_changes(applied_patch)
+removed_keys = {normalized_name(name) for name in removed}
+renamed_keys = {normalized_name(old): new for old, new in renamed.items()}
+
+
+def after_name(name):
+    """The measure's name after this patch: its new name when a person renamed it."""
+    return renamed_keys.get(normalized_name(name), name)
+
+
 regressions = [
-    {"measure": name, "before": "PASS", "after": query_results.get(name, {}).get("status", "MISSING")}
+    {"measure": name, "before": "PASS", "after": query_results.get(normalized_name(after_name(name)), {}).get("status", "MISSING")}
     for name, result in before_query_results.items()
-    if result.get("status") == "PASS" and query_results.get(name, {}).get("status") != "PASS"
+    if normalized_name(name) not in removed_keys
+    and result.get("status") == "PASS" and query_results.get(normalized_name(after_name(name)), {}).get("status") != "PASS"
 ]
 # A measure whose numbers matched before the patch must still match after it.
 matched = {"PASS_EXACT", "PASS_WITH_TOLERANCE"}
@@ -150,7 +189,8 @@ after_status = {item["measure"]: item["status"] for item in (number_check or {})
 regressions += [
     {"measure": item["measure"], "before": item["status"], "after": after_status.get(item["measure"], "MISSING"), "kind": "numbers"}
     for item in (number_check_before or {}).get("outcomes", [])
-    if item["status"] in matched and after_status.get(item["measure"]) not in matched
+    if normalized_name(item["measure"]) not in removed_keys
+    and item["status"] in matched and after_status.get(after_name(item["measure"])) not in matched
 ]
 rolled_back = False
 rollback_reason = None
@@ -165,7 +205,8 @@ if regressions and changed:
 
 attempted_evaluation = evaluation
 progress = evaluate_progress(initial_evaluation, attempted_evaluation)
-if changed and not rolled_back and not progress["measurable_improvement"]:
+# A person's edit is kept unless it broke something; automatic repair must also improve something.
+if changed and not rolled_back and not progress["measurable_improvement"] and not from_decisions:
     spark.sql(create_metric_view_sql(metric_view_fqn, before))
     candidate = before
     candidate_hash = before_hash
@@ -200,7 +241,10 @@ if final_number_check is not None:
 next_run_id = None
 decision = next_attempt_decision(initial_evaluation, evaluation, genie_ran=genie_patch is not None)
 stop_reason = None
-if evaluation["readiness"] == "READY":
+if from_decisions:
+    # People's decisions are applied once; nothing is retried automatically.
+    status = "REGRESSION_REJECTED" if rolled_back else "DECISIONS_APPLIED"
+elif evaluation["readiness"] == "READY":
     status = "READY"
 elif genie_patch and genie_patch["status"] == "UNRESOLVABLE":
     status = "UNRESOLVABLE_AUTOMATICALLY"
@@ -257,6 +301,21 @@ summary = {
     "next_run_id": next_run_id,
     "attempt_dir": str(attempt_dir),
 }
+if from_decisions:
+    applied_ids = [str(operation.get("decision_id")) for operation in applied_patch.get("operations", [])]
+    current_decisions = load_decisions(group_path)  # Re-read: people may have decided more while this ran.
+    save_decisions(group_path, record_outcome(
+        current_decisions,
+        applied=applied_ids if not rolled_back else [],
+        rolled_back=applied_ids if rolled_back else [],
+        stale=applied_patch.get("stale_decisions") or {},
+        drafts=drafts,
+        run={"repair_series_id": repair_series_id, "attempt_dir": str(attempt_dir), "requested_by": requested_by,
+             "rollback_reason": rollback_reason, "regressions": regressions[:20]},
+    ))
+    summary["mode"] = "decisions"
+    summary["decisions_applied"] = applied_ids if not rolled_back else []
+    summary["genie_drafts"] = sorted(drafts)
 write_json_artifact(summary, attempt_dir / "summary.json")
 write_json_artifact(summary, group_internal_path / "repair" / "latest.json")
 if changed and not rolled_back:
@@ -301,6 +360,7 @@ group_review = build_group_review(
     scorecard_evaluation=evaluation,
     group_mapping=yaml.safe_load(group_mapping_path.read_text(encoding="utf-8")) if group_mapping_path.is_file() else None,
     parity=load_parity(group_internal_path),
+    decisions=load_decisions(group_path),
 )
 write_json_artifact(group_review, report_path / "migration-review.json")
 (report_path / "migration-review.html").write_text(

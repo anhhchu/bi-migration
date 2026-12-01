@@ -8,7 +8,7 @@ You are running unattended inside a bounded Metric View repair attempt.
 
 Read the repair request, source and target Metric IR, scorecards, approved group mapping, target profile, and deterministic candidate paths referenced by that request.
 
-Translate only findings routed as `GENIE_PATCH`. Do not modify Unity Catalog, mappings, dashboards, Genie Agents, source files, or any asset other than the two required output artifacts. Use only physical target tables already declared by the approved group mapping. Preserve every previously passing measure and dimension.
+Translate only findings routed as `GENIE_PATCH`. A finding with `person_note` was requested by a person reviewing the Metric View: follow the note, change only the measures it names, and expect a person to read your draft before anything is deployed. Do not modify Unity Catalog, mappings, dashboards, Genie Agents, source files, or any asset other than the two required output artifacts. Use only physical target tables already declared by the approved group mapping. Preserve every previously passing measure and dimension.
 
 Write `{{genie_patch_path}}` as JSON containing: `schema_version`, `patch_id`, `status`, `failure_ids`, `operations`, `notes`, and `confidence`. Status must be `APPLIED`, `NOOP`, or `UNRESOLVABLE`.
 

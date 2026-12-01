@@ -929,17 +929,65 @@ def build_deterministic_patch(evaluation: dict[str, Any], metric_view: dict[str,
 
 
 def apply_metric_patch(metric_view: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Apply patch operations; any operation that does not match the Metric View as it is raises ValueError.
+
+    set_measure_expression (measure, before, after) and, from people's decisions, remove_field (name, before
+    optional: a measure or dimension), rename_measure (measure, after_name), add_measure (measure, after), and
+    set_filter (before, after). before
+    is the expression the patch expects to replace, so a patch written for an older Metric View is never applied.
+    """
     updated = copy.deepcopy(metric_view)
-    measures = {item.get("name"): item for item in updated.get("measures", []) if isinstance(item, dict)}
     for operation in patch.get("operations", []):
-        if operation.get("op") != "set_measure_expression":
-            raise ValueError(f"Unsupported patch operation: {operation.get('op')}")
-        measure = measures.get(operation.get("measure"))
-        if measure is None:
-            raise ValueError(f"Patch measure does not exist: {operation.get('measure')}")
-        if str(measure.get("expr", "")).strip() != operation.get("before"):
-            raise ValueError(f"Patch precondition failed for measure {operation.get('measure')}")
-        measure["expr"] = operation["after"]
+        op = operation.get("op")
+        measures = {item.get("name"): item for item in updated.get("measures", []) if isinstance(item, dict)}
+        if op == "set_measure_expression":
+            measure = measures.get(operation.get("measure"))
+            if measure is None:
+                raise ValueError(f"Patch measure does not exist: {operation.get('measure')}")
+            if str(measure.get("expr", "")).strip() != str(operation.get("before") or "").strip():
+                raise ValueError(f"Patch precondition failed for measure {operation.get('measure')}")
+            if not str(operation.get("after") or "").strip():
+                raise ValueError(f"Patch gives no expression for measure {operation.get('measure')}")
+            measure["expr"] = str(operation["after"]).strip()
+        elif op == "remove_field":
+            name = operation.get("name")
+            for key in ("measures", "dimensions"):
+                fields = updated.get(key) or []
+                found = [item for item in fields if isinstance(item, dict) and item.get("name") == name]
+                if found:
+                    if operation.get("before") is not None and str(found[0].get("expr", "")).strip() != str(operation["before"]).strip():
+                        raise ValueError(f"Patch precondition failed for {name}")
+                    updated[key] = [item for item in fields if item is not found[0]]
+                    break
+            else:
+                raise ValueError(f"Patch field does not exist: {name}")
+            if not updated.get("measures"):
+                raise ValueError("Patch would leave the Metric View without measures")
+        elif op == "rename_measure":
+            measure = measures.get(operation.get("measure"))
+            new_name = str(operation.get("after_name") or "").strip()
+            if measure is None:
+                raise ValueError(f"Patch measure does not exist: {operation.get('measure')}")
+            taken = {str(item.get("name")) for key in ("measures", "dimensions") for item in updated.get(key) or []}
+            if not new_name or new_name in taken:
+                raise ValueError(f"Patch name is empty or already used: {new_name!r}")
+            measure["name"] = new_name
+        elif op == "add_measure":
+            name = str(operation.get("measure") or "").strip()
+            taken = {str(item.get("name")) for key in ("measures", "dimensions") for item in updated.get(key) or []}
+            if not name or name in taken or not str(operation.get("after") or "").strip():
+                raise ValueError(f"Patch cannot add measure {name!r}: no name or expression, or the name is used")
+            updated.setdefault("measures", []).append({"name": name, "expr": str(operation["after"]).strip()})
+        elif op == "set_filter":
+            if str(updated.get("filter") or "").strip() != str(operation.get("before") or "").strip():
+                raise ValueError("Patch precondition failed for the Metric View filter")
+            after = str(operation.get("after") or "").strip()
+            if after:
+                updated["filter"] = after
+            else:
+                updated.pop("filter", None)
+        else:
+            raise ValueError(f"Unsupported patch operation: {op}")
     return updated
 
 

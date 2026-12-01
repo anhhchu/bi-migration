@@ -225,6 +225,14 @@ databricks bundle run datasource_semantic_repair \
   --params group_path=/Volumes/<catalog>/<schema>/<volume>/runs/<run-id>--<UTC-start-time>/groups/<group-slug>
 ```
 
+### 4. Decide action items, then repair and recheck
+
+Each action item lists its options. A person picks one in the App (**Decide**); the App appends the decision to `groups/<group-slug>/decisions.json` as the signed-in user, who therefore needs write access to the output Volume. A decision records the item (its kind and names, so it is found again in later runs), the option, the exact Metric View edit when the option makes one, a note, who, and when.
+
+- Options that accept an item as it is (accept as not migrated, keep the average, structure-checked only) settle it: the report lists it under **Decided** and no longer counts it. The App counts it at once; each save also starts the **Datasource report refresh** Job, which rebuilds the group's reports and the run index from saved files (no SQL, no Genie), so the HTML reports and release gate match.
+- Options that edit the Metric View (set an expression, add, remove, or rename a measure, set the filter) wait for **Repair and recheck**. It runs the repair Job with `mode=decisions`: the edits are applied exactly as written, then the Metric View is deployed and its numbers checked again. Nothing is repaired automatically and nothing is retried. If a measure whose numbers matched before stops matching, the previous Metric View is restored and the decisions are marked `ROLLED_BACK`; removing or renaming a measure on purpose is not a regression. An edit that no longer fits the Metric View (it changed since, or a new name is taken) is left out and marked `STALE` with the reason.
+- **Ask Genie Code to draft a fix** sends only the named measures and the person's note to Genie Code. Its draft is saved under `_internal/drafts/` and never deployed: the App shows each measure change with **Use this**, which becomes an ordinary edit decision. A draft's other changes (source, joins, filter, dimensions) affect every measure, so they are shown but not offered.
+
 ## How Metric Views Are Evaluated
 
 Evaluation compares Tableau Metric IR with the candidate Metric View YAML and target profile. It currently evaluates definitions and execution, not Tableau-displayed values.

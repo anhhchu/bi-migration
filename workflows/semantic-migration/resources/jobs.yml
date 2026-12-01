@@ -243,6 +243,33 @@ resources:
               - PyYAML==6.0.3
               - tableauhyperapi==0.0.26479
 
+    datasource_report_refresh:
+      name: 'Datasource report refresh'
+      tags:
+        aidevkit_project: bi-migration-blueprint
+      # One at a time, queued, so the last run always reads the latest decisions.
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      parameters:
+        - name: group_path
+          default: ''
+      tasks:
+        - task_key: refresh_group_report
+          notebook_task:
+            notebook_path: ../notebooks/refresh_group_report.py
+            base_parameters:
+              group_path: '{{job.parameters.group_path}}'
+          environment_key: reports
+      environments:
+        - environment_key: reports
+          spec:
+            environment_version: '4'
+            dependencies:
+              - ../dist/*.whl
+              - lark==1.3.1
+              - PyYAML==6.0.3
+
     datasource_semantic_number_check:
       name: 'Datasource number check'
       performance_target: PERFORMANCE_OPTIMIZED
@@ -288,6 +315,9 @@ resources:
           default: '3'
         - name: requested_by
           default: ''
+        # decisions: apply people's decisions (groups/<group>/decisions.json) instead of automatic repair.
+        - name: mode
+          default: ''
       tasks:
         - task_key: snapshot_evaluate_classify
           notebook_task:
@@ -308,6 +338,8 @@ resources:
             notebook_path: ../notebooks/build_deterministic_patches.py
             base_parameters:
               attempt_dir: '{{tasks.snapshot_evaluate_classify.values.attempt_dir}}'
+              group_path: '{{job.parameters.group_path}}'
+              mode: '{{job.parameters.mode}}'
           environment_key: workflow
         - task_key: should_use_genie
           depends_on:
@@ -341,6 +373,7 @@ resources:
               max_attempts: '{{job.parameters.max_attempts}}'
               repair_job_id: '{{job.id}}'
               requested_by: '{{job.parameters.requested_by}}'
+              mode: '{{job.parameters.mode}}'
               catalog: ${var.candidate_catalog}
               staging_schema: ${var.staging_schema}
           environment_key: workflow

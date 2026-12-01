@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .decisions import decided_names, decision_for, item_id, resolves_item
 from .source_systems import fill_source
 
 CATEGORIES: dict[str, dict[str, str]] = {
@@ -106,14 +107,63 @@ def plain_language(text: str, source: str = "Tableau") -> str:
     return text
 
 
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")[:48] or "option"
+
+
+def _option(label: str, operation: dict[str, Any] | None = None, needs: str | None = None) -> dict[str, Any]:
+    """One option of an item. operation is the Metric View edit it makes (none: accepted as it is); needs is what
+    the person types to complete it: an expression, a name, a filter, or a note for Genie Code."""
+    option: dict[str, Any] = {"id": _slug(label), "label": label}
+    if operation:
+        option["operation"] = operation
+    if needs:
+        option["needs"] = needs
+    return option
+
+
 def _item(
-    title: str, detail: str, what_to_do: str, *, blocking: bool, stage: str, options: list[str] | None = None, **extra: Any
+    title: str,
+    detail: str,
+    what_to_do: str,
+    *,
+    blocking: bool,
+    stage: str,
+    kind: str,
+    options: list[str | dict[str, Any]] | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
-    """One action item. stage is the release-gate stage it belongs to; options, for a choice, are the choices."""
-    item = {"title": title, "detail": detail, "what_to_do": what_to_do, "blocking": blocking, "stage": stage, **extra}
+    """One action item.
+
+    stage is the release-gate stage it belongs to; kind says what it is, so a person's decision on it can be found
+    again in a later run. options are what a person can decide: a plain string accepts the item as it is.
+    """
+    item = {"title": title, "detail": detail, "what_to_do": what_to_do, "blocking": blocking, "stage": stage, "kind": kind, **extra}
     if options:
-        item["options"] = options
+        item["options"] = [option if isinstance(option, dict) else _option(option) for option in options]
     return item
+
+
+def _edit_options(measure: str | None, current: str | None, suggested: str | None = None, *, keep: str | None = None) -> list[dict[str, Any]]:
+    """Options that edit one Metric View measure: the suggested expression, one the person writes, a Genie Code
+    draft, or removing it; keep, when given, accepts the measure as it is."""
+    options = []
+    if measure and current is not None:
+        if suggested:
+            options.append(_option("Use the suggested expression", {
+                "op": "set_measure_expression", "measure": measure, "before": current, "after": suggested,
+            }))
+        options.append(_option("Write the expression myself", {
+            "op": "set_measure_expression", "measure": measure, "before": current,
+        }, needs="expression"))
+    options.append(_option("Ask Genie Code to draft a fix (you see the draft before it is used)", {
+        "op": "genie_draft", "measures": [measure] if measure else [],
+    }, needs="note"))
+    if measure and current is not None:
+        options.append(_option("Remove the measure from the Metric View", {"op": "remove_field", "name": measure, "before": current}))
+    if keep:
+        options.append(_option(keep))
+    return options
 
 
 def _suggested_edit(scorecard: dict[str, Any]) -> dict[str, str] | None:
@@ -139,11 +189,13 @@ def _scorecard_item(
     formula = ((scorecard.get("source") or {}).get("expression") or {}).get("formula")
     tried = f" Automatic repair stopped with {repair_status}." if repair_status and repair_status != "READY" else ""
     extra = {"expression": expression, "source_formula": formula}
+    target_name = scorecard.get("target_name")
+    current = str(expression).strip() if expression is not None and target_name else None
     if "EXTERNAL_DATASOURCE_UNMAPPED" in codes:
         return "table_mapping", _item(
             name, f"Uses a field from another {source} datasource that table-mapping.yaml does not map.",
             "Add that datasource's tables to table-mapping.yaml, then propose again; or accept the measure as not migrated.",
-            blocking=True, stage="design", **extra,
+            blocking=True, stage="design", kind="unmapped_datasource", options=["Accept it as not migrated"], **extra,
         )
     if "MEASURE_QUERY_FAILED" in codes:
         error = _query_error(scorecard)
@@ -151,36 +203,44 @@ def _scorecard_item(
             return "databricks", _item(
                 name, f"The query was refused: {error}",
                 "Grant SELECT on the mapped tables to the Job's run-as identity, then rerun repair.",
-                blocking=True, stage="design", **extra,
+                blocking=True, stage="design", kind="query_refused", **extra,
             )
         if _PLATFORM_ERRORS.search(error):
             return "databricks", _item(
                 name, f"The SQL warehouse could not run the query: {error}",
                 "Check that the configured warehouse is running and sized, then rerun repair.",
-                blocking=True, stage="design", **extra,
+                blocking=True, stage="design", kind="warehouse_error", **extra,
             )
         if _DATA_ERRORS.search(error):
             return "table_mapping", _item(
                 name, f"The query references a table or column that does not exist: {error}",
                 "Fix the target table or column in table-mapping.yaml (or create it in Databricks), then propose again.",
-                blocking=True, stage="design", **extra,
+                blocking=True, stage="design", kind="missing_table_or_column", **extra,
             )
         return "metric_view", _item(
             name, f"The measure query fails: {error or 'no error captured'}.{tried}",
             f"Correct the expression in groups/<group>/metric-view.yaml so the query runs, {REPAIR_AFTER_EDIT}.",
-            blocking=True, stage="design", **extra,
+            blocking=True, stage="design", kind="query_failed", options=_edit_options(target_name, current), **extra,
         )
     if "VALUE_MISMATCH" in codes:
-        return _value_mismatch_item(name, scorecard.get("number_check") or {}, source, repair_status, expression)
+        return _value_mismatch_item(
+            name, scorecard.get("number_check") or {}, source, repair_status, expression, measure=target_name
+        )
     if "DUPLICATE_MEASURE_NAME" in codes:
         return "decide", _item(
             name, f"Two {source} datasources in this group define a measure with this name differently; a Metric View holds one per name.",
-            f"Pick one, then edit metric-view.yaml and {REPAIR_AFTER_EDIT.removeprefix('then ')}.",
-            blocking=True, stage="translation",
+            "Pick one.",
+            blocking=True, stage="translation", kind="duplicate_name",
             options=[
                 "Keep the definition now in the Metric View",
-                "Replace it with the other datasource's definition",
-                "Keep both: add the other as a second measure with a datasource suffix, e.g. Profit (Financial Insights)",
+                *([_option("Replace it with the other datasource's definition: write its expression", {
+                    "op": "set_measure_expression", "measure": target_name, "before": current,
+                }, needs="expression")] if current is not None else []),
+                _option(
+                    "Keep both: ask Genie Code to draft the other as a second measure with a datasource suffix, "
+                    "e.g. Profit (Financial Insights)",
+                    {"op": "genie_draft", "measures": [target_name or name]}, needs="note",
+                ),
             ],
             **extra,
         )
@@ -188,19 +248,21 @@ def _scorecard_item(
         return "databricks", _item(
             name, "The measure exists, but its test query has no recorded result, so it is unverified.",
             "Run the Datasource semantic repair Job again; if it stays unverified, report it as a workflow issue.",
-            blocking=True, stage="design", **extra,
+            blocking=True, stage="design", kind="query_not_run", **extra,
         )
     if "UNSUPPORTED_METRIC_SHAPE" in codes:
         return "decide", _item(
             name, f"Uses a {source} feature with no Metric View equivalent.", "Pick one.",
-            blocking=False, stage="translation", options=NOT_MIGRATED_OPTIONS, **extra,
+            blocking=False, stage="translation", kind="unsupported_shape", options=NOT_MIGRATED_OPTIONS, **extra,
         )
     edit = _suggested_edit(scorecard)
     return "metric_view", _item(
         name, f"The generated definition does not match the {source} formula.{tried}",
         (f"Replace the expression with the suggested one in metric-view.yaml, {REPAIR_AFTER_EDIT}." if edit else
          f"Rewrite the expression in groups/<group>/metric-view.yaml to follow the {source} formula, {REPAIR_AFTER_EDIT}."),
-        blocking=True, stage="design", **({"suggested_edit": edit} if edit else {}), **extra,
+        blocking=True, stage="design", kind="formula_mismatch",
+        options=_edit_options(target_name, current, (edit or {}).get("suggested"), keep="Keep the expression as it is"),
+        **({"suggested_edit": edit} if edit else {}), **extra,
     )
 
 
@@ -242,7 +304,8 @@ def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item.get("expression"):
             merged[(id(item),)] = {**item, "names": [item["title"]]}
             continue
-        key = (item["detail"], item["what_to_do"], item["blocking"], tuple(item.get("options") or ()))
+        key = (item["kind"], item["detail"], item["what_to_do"], item["blocking"],
+               tuple(option["id"] for option in item.get("options") or ()))
         if key in merged:
             merged[key]["names"].append(item["title"])
         else:
@@ -263,7 +326,13 @@ def _difference_text(check: dict[str, Any]) -> str:
 
 
 def _value_mismatch_item(
-    name: str, number_check: dict[str, Any], source: str, repair_status: str | None, expression: str | None = None
+    name: str,
+    number_check: dict[str, Any],
+    source: str,
+    repair_status: str | None,
+    expression: str | None = None,
+    *,
+    measure: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """A measure whose numbers differ from the extract: the numbers, both SQL expressions, and the lever.
 
@@ -273,6 +342,7 @@ def _value_mismatch_item(
     check = next((item for item in number_check.get("checks", []) if item.get("status") == "MISMATCH"), {})
     numbers = _difference_text(check) if check else "numbers differ"
     current = number_check.get("candidate_expression") or expression
+    measure = measure or name  # The Metric View measure; a number check outcome is named after it.
     detail = (
         f"Numbers differ from the {source} extract: {numbers}. Metric View: {current or '—'}. "
         f"Reference from the {source} formula: {number_check.get('reference_sql') or '—'}."
@@ -288,15 +358,21 @@ def _value_mismatch_item(
             f"in metric-view.yaml to compute the reference, {REPAIR_AFTER_EDIT}."
         ) + tried
         return "metric_view", _item(
-            name, detail, what_to_do, blocking=True, stage="parity", **({"suggested_edit": edit} if edit else {})
+            name, detail, what_to_do, blocking=True, stage="parity", kind="value_mismatch",
+            options=_edit_options(measure, current, suggested, keep=f"Keep the Metric View: its numbers are right and {source}'s are not"),
+            **({"suggested_edit": edit} if edit else {}),
         )
     return "decide", _item(
         name, detail,
         f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
         "side may be wrong. Compare the two expressions and pick one.",
-        blocking=True, stage="parity",
+        blocking=True, stage="parity", kind="value_mismatch",
         options=[
-            f"The Metric View is wrong: correct it in metric-view.yaml, {REPAIR_AFTER_EDIT}",
+            *[
+                {**option, "label": f"The Metric View is wrong: {option['label'][0].lower()}{option['label'][1:]}"}
+                for option in _edit_options(measure, current)
+                if option["operation"]["op"] in {"set_measure_expression", "genie_draft"}
+            ],
             "The reference is wrong: keep the Metric View and report the measure so the translation can be fixed",
         ],
     )
@@ -319,37 +395,39 @@ def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[
             name, detail,
             f"Empty in {source} too. Nothing to fix if that is expected; otherwise correct the formula in {source} and "
             "upload the datasource again.",
-            blocking=False, stage="parity",
+            blocking=False, stage="parity", kind="not_compared", options=["Nothing to fix: it is expected to be empty"],
         )
     if code == "MISSING_COLUMN":
         return "table_mapping", _item(
             name, detail,
             f"Add the missing column to that table's columns in table-mapping.yaml ({source} field: Databricks column), "
             f"then run the Datasource number check again; or {STRUCTURE_ONLY_CLAUSE}.",
-            blocking=False, stage="parity",
+            blocking=False, stage="parity", kind="not_compared", options=[STRUCTURE_ONLY],
         )
     if code in {"TABLE_NOT_IN_EXTRACT", "JOINED_COLUMN_MISSING"} or (code == "NO_REFERENCE" and "not in the extract" in reason):
         return "source_datasource", _item(
             name, detail,
             f"Include that table or field in the {source} extract, upload the TDSX or TWBX again, and run the "
             f"Datasource number check; or {STRUCTURE_ONLY_CLAUSE}.",
-            blocking=False, stage="parity",
+            blocking=False, stage="parity", kind="not_compared", options=[STRUCTURE_ONLY],
         )
     if code == "NO_SOURCE_MEASURE":
         return "decide", _item(
             name, f"Not compared: no {source} measure has this name, so there is no reference to compare with.", "Pick one.",
-            blocking=False, stage="parity",
+            blocking=False, stage="parity", kind="not_compared",
             options=[
-                f"If it is a renamed {source} measure, give it the {source} name in metric-view.yaml and run the number check again",
-                f"If it is not a {source} measure, remove it from metric-view.yaml",
+                _option(f"It is a renamed {source} measure: give it the {source} name", {
+                    "op": "rename_measure", "measure": name,
+                }, needs="name"),
+                _option(f"It is not a {source} measure: remove it from the Metric View", {"op": "remove_field", "name": name}),
                 STRUCTURE_ONLY,
             ],
         )
     # The check cannot rebuild this reference (an unsupported function, a computed column, several tables).
     return "decide", _item(
         name, detail + " The number check cannot compare this yet.", "Pick one.",
-        blocking=False, stage="parity",
-        options=[f"Compare it with a trusted {source} report yourself", STRUCTURE_ONLY],
+        blocking=False, stage="parity", kind="not_compared",
+        options=[f"I compared it with a trusted {source} report: the numbers agree", STRUCTURE_ONLY],
     )
 
 
@@ -367,7 +445,7 @@ def _add_parity_items(
                 f"Compare numbers with {source}",
                 f"Definitions were checked, but no values were compared with {source}.",
                 "Run the Datasource number check Job for this group; it needs the TDSX or TWBX with its extract in the upload.",
-                blocking=False, stage="parity",
+                blocking=False, stage="parity", kind="numbers_not_compared", options=[STRUCTURE_ONLY],
             )
         )
         return
@@ -385,7 +463,8 @@ def _add_parity_items(
         reason = (parity.get("summary") or {}).get("reason") or "no measure could be compared"
         buckets["source_datasource"].append(
             _item(f"Compare numbers with {source}", f"Not compared: {reason}.",
-                  "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False, stage="parity")
+                  "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False, stage="parity",
+                  kind="numbers_not_compared", options=[STRUCTURE_ONLY])
         )
     for item in outcomes:
         if item["status"] == "PASS_EXACT":
@@ -445,8 +524,19 @@ def build_action_groups(
     has_candidate: bool,
     source: str = "Tableau",
     parity: dict[str, Any] | None = None,
+    metric_view: dict[str, Any] | None = None,
+    decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """source is the display name of the BI tool the Metric View was migrated from."""
+    """source is the display name of the BI tool the Metric View was migrated from.
+
+    metric_view, when given, lets options edit its fields; decisions (decisions.json) mark the items people decided:
+    settled ones move to `decided`, others carry their decision until "Repair and recheck" applies it.
+    """
+    field_expressions = {
+        str(item.get("name")): str(item.get("expr", "")).strip()
+        for key in ("measures", "dimensions") for item in (metric_view or {}).get(key) or [] if isinstance(item, dict)
+    }
+    metric_view_filter = str((metric_view or {}).get("filter") or "").strip()
     buckets: dict[str, list[dict[str, Any]]] = {key: [] for key in CATEGORIES}
     automatic: list[dict[str, str]] = []
     # What a Metric View cannot express: listed for the dashboard, not counted as review items.
@@ -458,6 +548,7 @@ def build_action_groups(
             _item(
                 "No candidate Metric View", "The import step did not create a Metric View.",
                 "Open the full report for the import error, fix the inputs, and propose again.", blocking=True, stage="design",
+                kind="no_candidate",
             )
         )
 
@@ -487,7 +578,7 @@ def build_action_groups(
                 str(blocker.get("name") or "Join"),
                 str(blocker.get("reason") or "This join could duplicate rows (fan-out) or has an unsafe cardinality."),
                 "Confirm the join keys and cardinality in table-mapping.yaml relationships, then propose again.",
-                blocking=True, stage="design",
+                blocking=True, stage="design", kind="relationship",
             )
         )
 
@@ -505,7 +596,7 @@ def build_action_groups(
                     str(finding.get("code")).replace("_", " ").capitalize(),
                     str(finding.get("message") or (f"Tables: {tables}." if tables else finding.get("code"))),
                     "Fix the tables the Metric View reads so they match table-mapping.yaml, then propose again.",
-                    blocking=True, stage="design",
+                    blocking=True, stage="design", kind="lineage",
                 )
             )
 
@@ -518,7 +609,7 @@ def build_action_groups(
                     _item(
                         str(finding.get("calculation_name") or code or "Finding"),
                         str(finding.get("message") or code),
-                        "Follow the full report's guidance for this finding.", blocking=True, stage="design",
+                        "Follow the full report's guidance for this finding.", blocking=True, stage="design", kind="import_error",
                     )
                 )
 
@@ -529,7 +620,7 @@ def build_action_groups(
                 _item(
                     f"Grain for {target.get('table')}",
                     "The mapping does not say what one row of this table represents.",
-                    "Add grain (and business_keys) for this table in table-mapping.yaml.", blocking=False, stage="design",
+                    "Add grain (and business_keys) for this table in table-mapping.yaml.", blocking=False, stage="design", kind="grain",
                 )
             )
 
@@ -563,7 +654,7 @@ def build_action_groups(
                     f"Not migrated because the formula, or one it depends on, forms a dependency loop as parsed: {reason}",
                     "Pick one. Loops in date-shift calculations are often a parser limitation; report the datasource so "
                     "the parser can be improved.",
-                    blocking=False, stage="design", names=names,
+                    blocking=False, stage="design", kind="not_migrated", names=names,
                     options=[
                         f"If a calculation has the same name as a field (Order Date), rename it in {source} and propose again",
                         "Rebuild this logic in SQL or the dashboard",
@@ -577,9 +668,11 @@ def build_action_groups(
                     name,
                     f"{source} restricts this datasource to selected values, and the workflow could not read which ones."
                     + (f" Import note: {reason}." if reason else ""),
-                    "Pick one.", blocking=False, stage="translation",
+                    "Pick one.", blocking=False, stage="translation", kind="filter",
                     options=[
-                        "The Metric View needs the same restriction: add it as the Metric View filter",
+                        _option("The Metric View needs the same restriction: write it as the Metric View filter", {
+                            "op": "set_filter", "before": metric_view_filter,
+                        }, needs="filter"),
                         "No restriction is needed: the mapped tables hold only the rows reports should see",
                     ],
                 )
@@ -590,12 +683,12 @@ def build_action_groups(
                     name, reason,
                     "Map a Databricks table or column for it in table-mapping.yaml and propose again; or accept it as "
                     "not migrated.",
-                    blocking=False, stage="translation",
+                    blocking=False, stage="translation", kind="not_migrated", options=["Accept it as not migrated"],
                 )
             )
         else:
             buckets["decide"].append(
-                _item(name, reason or "Not migrated.", "Pick one.", blocking=False, stage="translation",
+                _item(name, reason or "Not migrated.", "Pick one.", blocking=False, stage="translation", kind="not_migrated",
                       options=NOT_MIGRATED_OPTIONS)
             )
 
@@ -620,10 +713,12 @@ def build_action_groups(
                 name, str(entry.get("detail") or "Translated approximately."),
                 f"The values may differ from {source} (for example a number shown as text, or Yes/No for a boolean). "
                 "Pick one.",
-                blocking=False, stage="translation",
+                blocking=False, stage="translation", kind="approximation",
                 options=[
                     "Keep it: reports can use the values this way",
-                    "Remove it from metric-view.yaml and let the dashboard compute or format the value",
+                    *([_option("Remove it from the Metric View and let the dashboard compute or format the value", {
+                        "op": "remove_field", "name": name, "before": field_expressions[name],
+                    })] if name in field_expressions else []),
                 ],
             )
         )
@@ -648,11 +743,14 @@ def build_action_groups(
                     entry["name"],
                     f"{source} would total this with SUM by default, but the Metric View averages it.",
                     "Pick the aggregation reports use for this field.",
-                    blocking=False, stage="translation", expression=expression,
+                    blocking=False, stage="translation", kind="average", expression=expression,
                     options=[
                         "Keep the average",
-                        f"Total it with SUM: change the expression to {summed} in metric-view.yaml" if summed
-                        else "Total it with SUM: rewrite the expression in metric-view.yaml",
+                        _option(f"Total it with SUM: change the expression to {summed}", {
+                            "op": "set_measure_expression", "measure": entry["name"], "before": expression, "after": summed,
+                        }) if summed else _option("Total it with SUM: write the expression", {
+                            "op": "set_measure_expression", "measure": entry["name"], "before": expression,
+                        }, needs="expression"),
                     ],
                     **({"suggested_edit": {"current": expression, "suggested": summed}} if summed else {}),
                 )
@@ -673,7 +771,7 @@ def build_action_groups(
             "Certify for production",
             "This is a candidate Metric View.",
             "After the number checks pass, an accountable owner certifies it.",
-            blocking=False, stage="certify",
+            blocking=False, stage="certify", kind="certify",
         )
     )
 
@@ -711,15 +809,30 @@ def build_action_groups(
         for entry in merged_dashboard.values()
     ]
 
-    groups = [
-        {"category": key, **fill_source(CATEGORIES[key], source), "items": _merge_items(items), "blocking": any(item["blocking"] for item in items)}
-        for key, items in buckets.items()
-        if items
-    ]
+    # People's decisions: a settled item moves to `decided`; an edit not yet applied stays, with its decision.
+    by_name = decided_names(decisions)
+    decided: list[dict[str, Any]] = []
+    groups = []
+    for key, items in buckets.items():
+        kept = []
+        for item in _merge_items(items):
+            item["id"] = item_id(item["kind"], item["names"])
+            decision = decision_for(item, by_name)
+            if decision and resolves_item(decision):
+                decided.append({"id": item["id"], "category": key, "title": item["title"], "names": item["names"],
+                                "kind": item["kind"], "detail": item["detail"], "decision": decision})
+                continue
+            if decision:
+                item["decision"] = decision
+            kept.append(item)
+        if kept:
+            groups.append({"category": key, **fill_source(CATEGORIES[key], source), "items": kept,
+                           "blocking": any(item["blocking"] for item in kept)})
     return {
         "groups": groups,
         "automatic": automatic,
         "dashboard_only": dashboard_only,
+        "decided": decided,
         "untranslated_needing_people": entry_field_count(needs_people),
         "_needs_people": needs_people,
         "blocking_count": sum(item["blocking"] for group in groups for item in group["items"]),

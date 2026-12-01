@@ -82,7 +82,7 @@ p{margin:0}code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overfl
 .names{display:flex;flex-wrap:wrap;gap:4px}.names span{background:var(--muted-bg);border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:12px}
 .items code{display:block;background:var(--muted-bg);border-radius:6px;padding:6px 8px}
 .todo{font-size:13px;color:#33454b}.todo b{color:var(--ink);font-weight:600}
-.options{margin:4px 0 0 18px;font-size:13px;color:#33454b}.edit-label{font-size:12px;color:var(--muted);margin-top:4px}
+.options{margin:4px 0 0 18px;font-size:13px;color:#33454b}.decision{font-size:13px;background:#eef6ff;border-radius:6px;padding:6px 8px}.edit-label{font-size:12px;color:var(--muted);margin-top:4px}
 .none{color:var(--muted)}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .kpi{background:var(--muted-bg);border-radius:8px;padding:10px 12px}.kpi span{display:block;color:var(--muted);font-size:12px}.kpi strong{font-size:18px}
@@ -167,10 +167,11 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
             + _suggested_edit_html(item.get("suggested_edit"))
             + f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p>"
             + (
-                "<ol class='options'>" + "".join(f"<li>{escape(str(option))}</li>" for option in item["options"]) + "</ol>"
+                "<ol class='options'>" + "".join(f"<li>{escape(str(option['label']))}</li>" for option in item["options"]) + "</ol>"
                 if item.get("options")
                 else ""
             )
+            + _decision_html(item.get("decision"))
             + "</li>"
             for item in group["items"]
         )
@@ -182,6 +183,29 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
             f"<ul class='items'>{items}</ul></div>"
         )
     return "".join(blocks) or "<p class='none'>No action items.</p>"
+
+
+DECISION_TEXT = {
+    "DECIDED": "waiting for Repair and recheck",
+    "ROLLED_BACK": "not kept: it broke a measure whose numbers matched before",
+    "STALE": "not applied: it does not fit the Metric View as it is; decide again",
+    "DRAFT_READY": "Genie Code drafted a fix; review it in the App",
+}
+
+
+def _decision_html(decision: dict[str, Any] | None) -> str:
+    """A decision on an item that is not settled yet: what was picked, by whom, and where it stands."""
+    if not decision:
+        return ""
+    who = " · ".join(str(part) for part in (decision.get("decided_by"), str(decision.get("decided_at") or "")[:10]) if part)
+    return (
+        f"<p class='decision'><b>Decided:</b> {escape(str(decision.get('label') or ''))}"
+        + (f" ({escape(who)})" if who else "")
+        + f" — {escape(DECISION_TEXT.get(str(decision.get('status')), str(decision.get('status'))))}"
+        + (f"<br><span class='why'>Why: {escape(str(decision['not_applied_reason']))}</span>" if decision.get("not_applied_reason") else "")
+        + (f"<br><span class='why'>Note: {escape(str(decision['note']))}</span>" if decision.get("note") else "")
+        + "</p>"
+    )
 
 
 def _suggested_edit_html(edit: dict[str, Any] | None) -> str:
@@ -264,6 +288,21 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
         if dashboard_only
         else ""
     )
+    decided = (action_groups or {}).get("decided", [])
+    decided_body = (
+        "<ul class='plain'>"
+        + "".join(
+            f"<li><strong>{escape(', '.join(item.get('names') or [str(item['title'])]))}</strong>: "
+            f"{escape(str(item['decision'].get('label') or ''))}"
+            + (f" ({escape(str(item['decision'].get('decided_by')))}, {escape(str(item['decision'].get('decided_at') or '')[:10])})" if item["decision"].get("decided_by") else "")
+            + (f" — {escape(str(item['decision']['note']))}" if item["decision"].get("note") else "")
+            + "</li>"
+            for item in decided
+        )
+        + "</ul>"
+        if decided
+        else ""
+    )
     contract = next((stage for stage in gate.get("stages", []) if stage["key"] == "contract"), {})
     grain_rows = [[f"<code>{escape(str(item['table']))}</code>", escape(str(item.get("grain") or "Not recorded"))] for item in contract.get("tables", [])]
     additivity_rows = [
@@ -304,6 +343,7 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
         f"<div class='kpis'>{kpis}</div>"
         "<div>"
         + _details("Stage evidence", _table(["Stage", "Status", "Evidence"], stage_rows))
+        + _details("Decided", decided_body, sum(len(item.get("names") or [1]) for item in decided), "settled by people's decisions")
         + _details("Dashboard only", dashboard_body, sum(len(item.get("names") or [1]) for item in dashboard_only), "not part of a Metric View")
         + _details("Handled automatically", automatic_body, len(automatic), "no action needed")
         + _details("Contract: grain and additivity", contract_body)

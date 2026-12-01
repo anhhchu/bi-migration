@@ -157,8 +157,10 @@ def build_group_review(
     scorecard_evaluation: dict[str, Any] | None = None,
     group_mapping: dict[str, Any] | None = None,
     parity: dict[str, Any] | None = None,
+    decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """parity is the latest number check result for the group (parity-results.json), when one ran."""
+    """parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
+    people's decisions on its action items (groups/<group>/decisions.json)."""
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -277,6 +279,8 @@ def build_group_review(
         has_candidate=bool(final_result.get("metric_view_fqn")),
         source=source,
         parity=parity,
+        metric_view=metric_view,
+        decisions=decisions,
     )
     # Dashboard-only items are not part of the model, so they do not lower semantic coverage.
     human_untranslated = action_groups.pop("_needs_people")
@@ -671,6 +675,13 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
         )
     if summary.get("stop_reason"):
         decision_reasons.insert(0, f"Automatic repair stopped: {summary['stop_reason']}")
+    if summary.get("mode") == "decisions":
+        applied = len(summary.get("decisions_applied") or [])
+        drafts = len(summary.get("genie_drafts") or [])
+        decision_reasons.insert(0, (
+            f"Applied {applied} edit(s) from people's decisions, exactly as written; nothing was repaired automatically."
+            + (f" Genie Code drafted a fix for {drafts} decision(s); the drafts wait for review in the App." if drafts else "")
+        ))
     if summary.get("rolled_back"):
         decision_reasons.insert(
             0,

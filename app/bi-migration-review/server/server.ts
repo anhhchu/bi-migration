@@ -1,5 +1,5 @@
 import { createApp, files, getExecutionContext, jobs, server } from '@databricks/appkit';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -7,6 +7,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
+import { appendDecision, DECISIONS_FILE, decisionInputSchema, hasWorkForRepair, parseDecisions } from './decisions';
 
 // Databricks Apps provide DATABRICKS_HOST at runtime; derive the URL used for workspace links from it.
 if (!process.env.DATABRICKS_WORKSPACE_URL && process.env.DATABRICKS_HOST) {
@@ -472,6 +473,22 @@ await createApp({
             }),
           }),
         },
+        // After a decision is saved: rebuild that group's reports from saved files (no SQL, no Genie).
+        semantic_report_refresh: {
+          params: z.object({
+            job_parameters: z.object({ group_path: z.string().startsWith('/Volumes/') }),
+          }),
+        },
+        // "Repair and recheck": applies people's decisions to one group's Metric View, then checks its numbers.
+        semantic_repair: {
+          params: z.object({
+            job_parameters: z.object({
+              group_path: z.string().startsWith('/Volumes/'),
+              mode: z.literal('decisions'),
+              requested_by: z.string(),
+            }),
+          }),
+        },
       },
     }),
   ],
@@ -928,17 +945,23 @@ await createApp({
               .catch(() => null);
           const readText = async (artifactPath: string): Promise<string | null> =>
             volume.read(artifactPath).catch(() => null);
-          const [groupsIndex, migrationReview, repairReview, sourceSummary, migrationReviewHtml, repairReviewHtml] =
-            await Promise.all([
-              readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
-              readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
-              readJson<Record<string, unknown>>(`${groupReportPath}/repair-review.json`),
-              readJson<Record<string, unknown>>(
-                `${runPath}/groups/${parsed.data.groupId}/_internal/source-summary.json`
-              ),
-              readText(`${groupReportPath}/migration-review.html`),
-              readText(`${groupReportPath}/repair-review.html`),
-            ]);
+          const [
+            groupsIndex,
+            migrationReview,
+            repairReview,
+            sourceSummary,
+            migrationReviewHtml,
+            repairReviewHtml,
+            decisions,
+          ] = await Promise.all([
+            readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
+            readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
+            readJson<Record<string, unknown>>(`${groupReportPath}/repair-review.json`),
+            readJson<Record<string, unknown>>(`${runPath}/groups/${parsed.data.groupId}/_internal/source-summary.json`),
+            readText(`${groupReportPath}/migration-review.html`),
+            readText(`${groupReportPath}/repair-review.html`),
+            readText(`${runPath}/groups/${parsed.data.groupId}/${DECISIONS_FILE}`),
+          ]);
           const group = groupsIndex?.groups?.find((item) => item.group_id === parsed.data.groupId);
           if (!group) {
             response.status(404).json({ error: 'Semantic group was not found in this run.' });
@@ -949,6 +972,7 @@ await createApp({
             sourceSummary,
             migrationReview,
             repairReview,
+            decisions: parseDecisions(decisions),
             reports: {
               migrationReviewHtml,
               repairReviewHtml,
@@ -966,6 +990,108 @@ await createApp({
             detail: error instanceof Error ? error.message : String(error),
           });
         }
+      });
+
+      const semanticGroupParams = z.object({
+        root: absoluteVolumePathSchema,
+        runId: z.string().regex(/^\d+$/),
+        groupId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+      });
+      const signedInUser = (request: Request) =>
+        request.header('x-forwarded-email') || request.header('x-forwarded-user') || '';
+
+      // Save one decision on an action item, as the signed-in user (it needs write access to the output Volume).
+      app.post('/api/semantic-runs/:runId/groups/:groupId/decisions', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string; decision?: unknown };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        const decision = decisionInputSchema.safeParse(body.decision);
+        if (!params.success || !decision.success) {
+          response.status(400).json({
+            error: decision.success
+              ? 'A valid run folder and semantic group are required.'
+              : 'The decision is incomplete.',
+            detail: decision.success ? undefined : decision.error.issues.map((issue) => issue.message).join(' '),
+          });
+          return;
+        }
+        try {
+          const volume = volumeHandle(request);
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const decisionsPath = `${runPath}/groups/${params.data.groupId}/${DECISIONS_FILE}`;
+          const current = parseDecisions(await volume.read(decisionsPath).catch(() => null));
+          const updated = appendDecision(current, decision.data, {
+            id: randomUUID(),
+            decidedBy: signedInUser(request) || 'unknown user',
+            now: new Date(),
+          });
+          await volume.upload(decisionsPath, `${JSON.stringify(updated, null, 2)}\n`, { overwrite: true });
+          // The App shows the decision at once; this rebuilds the saved reports (counts, gate, HTML) to match.
+          const refresh = await appkit
+            .jobs('semantic_report_refresh')
+            .runNow({ job_parameters: { group_path: `${runPath}/groups/${params.data.groupId}` } })
+            .catch(() => null);
+          response.json({
+            decisions: updated,
+            reportRefreshRunUrl:
+              refresh?.ok && refresh.data.run_id
+                ? workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH, refresh.data.run_id)
+                : null,
+          });
+        } catch (error) {
+          response.status(403).json({
+            error: 'The decision was not saved. Saving needs write access to the semantic workflow output Volume.',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+
+      // Apply the group's decisions: the repair Job edits the Metric View as decided, deploys it, and checks numbers.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/recheck', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        if (!params.success) {
+          response.status(400).json({ error: 'A valid run folder and semantic group are required.' });
+          return;
+        }
+        let groupPath: string;
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          groupPath = `${runPath}/groups/${params.data.groupId}`;
+          const decisions = parseDecisions(
+            await volumeHandle(request)
+              .read(`${groupPath}/${DECISIONS_FILE}`)
+              .catch(() => null)
+          );
+          if (!hasWorkForRepair(decisions)) {
+            response.status(409).json({
+              error:
+                'No decision changes the Metric View yet. Pick an option that edits it, or asks Genie Code for a draft.',
+            });
+            return;
+          }
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
+          return;
+        }
+        const jobResult = await appkit.jobs('semantic_repair').runNow({
+          job_parameters: { group_path: groupPath, mode: 'decisions', requested_by: signedInUser(request) },
+        });
+        if (!jobResult.ok || !jobResult.data.run_id) {
+          response.status(502).json({ error: 'The semantic repair Job could not be started.' });
+          return;
+        }
+        response.status(202).json({
+          runId: jobResult.data.run_id,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, jobResult.data.run_id),
+        });
       });
 
       app.post('/api/semantic-runs/:runId/migrate', async (request, response) => {

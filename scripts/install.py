@@ -201,6 +201,8 @@ def main() -> None:
             "--component", "all",
             "--datasource-semantic-proposal-job-id", str(workflow["proposal_job_id"]),
             "--datasource-semantic-migration-job-id", str(workflow["migration_job_id"]),
+            "--datasource-semantic-repair-job-id", str(workflow["repair_job_id"]),
+            "--datasource-report-refresh-job-id", str(workflow["report_refresh_job_id"]),
         ],
         cwd=ROOT,
         env={},

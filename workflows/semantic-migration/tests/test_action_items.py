@@ -15,6 +15,10 @@ def actions(**overrides):
     return build_action_groups(**{**arguments, **overrides})
 
 
+def labels(item):
+    return [option["label"] for option in item.get("options", [])]
+
+
 def by_category(result):
     return {group["category"]: [item["title"] for item in group["items"]] for group in result["groups"]}
 
@@ -86,7 +90,10 @@ def test_non_sum_aggregation_is_a_choice_with_the_sum_written_out():
     assert by_category(result)["decide"] == ["Days to Ship", "Median Days"]
     days = item_named(result, "Days to Ship")[1]
     assert days["suggested_edit"] == {"current": "AVG(days_to_ship)", "suggested": "SUM(days_to_ship)"}
-    assert "SUM(days_to_ship)" in days["options"][1]
+    assert days["options"][1]["operation"] == {
+        "op": "set_measure_expression", "measure": "Days to Ship", "before": "AVG(days_to_ship)", "after": "SUM(days_to_ship)",
+    }
+    assert "operation" not in days["options"][0]  # Keeping the average changes nothing.
     # A percentile does not become a sum by renaming the function, so no edit is suggested.
     assert "suggested_edit" not in item_named(result, "Median Days")[1]
 
@@ -174,7 +181,7 @@ def test_number_check_mismatches_block_and_matches_are_automatic():
     assert profit["blocking"] and "Metric View 9 vs extract 10 for Region = East (and 1 more)" in profit["detail"]
     lever, forecast = item_named(result, "Forecast")
     assert lever == "decide" and "function X" in forecast["detail"]
-    assert any("structure-checked only" in option for option in forecast["options"])
+    assert any("structure-checked only" in label for label in labels(forecast))
     assert any(entry["detail"].startswith("Numbers match") for entry in result["automatic"])
     assert "metric_view" not in by_category(result)
 
@@ -210,7 +217,8 @@ def test_items_left_out_for_an_unmapped_table_are_a_mapping_change():
     assert by_category(result)["table_mapping"] == ["patients", "Menu, TOC"]
     assert by_category(result)["decide"] == ["State Alias", "Data source filter on Country/Region"]
     # A datasource filter is a filter choice even when the import did not label it kind: filter.
-    assert "Metric View filter" in item_named(result, "Data source filter on Country/Region")[1]["options"][0]
+    restriction = item_named(result, "Data source filter on Country/Region")[1]["options"][0]
+    assert "Metric View filter" in restriction["label"] and restriction["needs"] == "filter"
 
 
 def test_a_number_mismatch_is_one_item_with_both_expressions():
@@ -284,9 +292,10 @@ def test_a_measure_not_compared_says_what_would_allow_a_comparison():
     # Tableau's automatic per-table count is named after its table; the item says so.
     assert 'shown in Tableau as "Visits.csv (Count)"' in item_named(result, "Visits.csv")[1]["detail"]
     rank = item_named(result, "Rank")[1]
-    assert any("trusted Tableau report" in option for option in rank["options"])
-    assert any("structure-checked only" in option for option in rank["options"])
-    assert any("renamed Tableau measure" in option for option in item_named(result, "Count of Customers")[1]["options"])
+    assert any("trusted Tableau report" in label for label in labels(rank))
+    assert any("structure-checked only" in label for label in labels(rank))
+    rename = item_named(result, "Count of Customers")[1]["options"][0]
+    assert "renamed Tableau measure" in rename["label"] and rename["operation"]["op"] == "rename_measure" and rename["needs"] == "name"
     assert all(item["stage"] == "parity" for group in result["groups"] if group["category"] != "sign_off" for item in group["items"])
 
 
@@ -323,7 +332,8 @@ def test_a_duplicate_name_is_resolved_only_when_both_definitions_match():
         {"measure": "Profit Cy (Financial Insights)", "status": "PASS_EXACT", "checks": []},
     ]}
     assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("decide", [])
-    assert len(item_named(actions(scorecard_evaluation=duplicate, parity=one), "Profit Cy")[1]["options"]) == 3
+    # No expression is known for it here, so replacing it is not offered; keeping both goes to a Genie Code draft.
+    assert [option.get("operation", {}).get("op") for option in item_named(actions(scorecard_evaluation=duplicate, parity=one), "Profit Cy")[1]["options"]] == [None, "genie_draft"]
     assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("decide", [])
 
 
