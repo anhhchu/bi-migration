@@ -18,7 +18,14 @@ from datasource_semantic_migration.metric_repair import (
     query_results_record,
     target_lineage,
 )
-from datasource_semantic_migration.decisions import draft_changes, intended_changes, load_decisions, record_outcome, save_decisions
+from datasource_semantic_migration.decisions import (
+    draft_changes,
+    intended_changes,
+    load_decisions,
+    record_outcome,
+    removed_by_decision,
+    save_decisions,
+)
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.number_check import read_extract_record, run_number_check
 from datasource_semantic_migration.parity import load_parity
@@ -163,6 +170,11 @@ evaluation = evaluate_candidate(
     allowed_tables=manifest["target_tables"],
     parity=number_check,
     renames=import_renames(group_internal_path / "importbi-result.json"),
+    # Measures people removed, also by the edits this run applies, are left out on purpose.
+    removed_by_decision=removed_by_decision(
+        load_decisions(group_path),
+        json.loads((attempt_dir / "deterministic-patch.json").read_text(encoding="utf-8")) if from_decisions else None,
+    ),
 )
 initial_evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
 # A measure a person removed is not a regression, and a renamed one is checked under its new name.

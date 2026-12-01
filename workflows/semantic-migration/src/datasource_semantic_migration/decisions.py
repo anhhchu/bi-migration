@@ -92,6 +92,16 @@ def resolves_item(decision: dict[str, Any]) -> bool:
     return decision.get("status") == "DECIDED" and not decision.get("operation") and not decision.get("outside")
 
 
+def removed_by_decision(document: dict[str, Any] | None, patch: dict[str, Any] | None = None) -> set[str]:
+    """Fields people removed from the Metric View: applied remove_field decisions, and those in the patch being applied."""
+    names = {
+        str((decision.get("operation") or {}).get("name"))
+        for decision in latest_decisions(document)
+        if decision.get("status") == "APPLIED" and (decision.get("operation") or {}).get("op") == "remove_field"
+    }
+    return names | intended_changes(patch or {})[0]
+
+
 def latest_decisions(document: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Each decision that is still the latest for at least one of its names."""
     latest = {id(decision): decision for decision in decided_names(document).values()}

@@ -457,6 +457,10 @@ METRIC_STATUS_GUIDE = {
         "meaning": "The import left this measure out on purpose and gave a reason.",
         "limitation": "It counts as governed, not translated. A person decides whether leaving it out is acceptable.",
     },
+    "EXCLUDED_BY_DECISION": {
+        "meaning": "A person removed this measure from the Metric View (for example to rebuild it in the dashboard).",
+        "limitation": "It counts as governed, not translated; the decision is listed under Decided.",
+    },
 }
 
 FAILURE_CODE_GUIDE = {

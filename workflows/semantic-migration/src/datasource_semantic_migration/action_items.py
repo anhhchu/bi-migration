@@ -601,8 +601,15 @@ def build_action_groups(
     # Renamed twins (Profit Cy (Financial Insights)) matched, by the source measure they came from.
     renamed = (parity or {}).get("renamed") or {}
     twins_matched = {_name_key(source) for target, source in renamed.items() if _name_key(target) in matched_now}
+    # Measures people removed from the Metric View (an applied decision): left out on purpose, not missing.
+    removed_on_purpose = {
+        _name_key((decision.get("operation") or {}).get("name")) for decision in latest_decisions(decisions)
+        if decision.get("status") == "APPLIED" and (decision.get("operation") or {}).get("op") == "remove_field"
+    }
     for scorecard in (scorecard_evaluation or {}).get("blocking_findings", []):
         names = {_name_key(scorecard.get("target_name")), _name_key(scorecard.get("source_name"))} - {""}
+        if names & removed_on_purpose and "MISSING_TARGET_MEASURE" in scorecard.get("failure_codes", []):
+            continue
         if "DUPLICATE_MEASURE_NAME" in scorecard.get("failure_codes", []):
             # Resolved only when both definitions are in the Metric View and match: the name and its renamed twin.
             if names & matched_now and names & twins_matched:

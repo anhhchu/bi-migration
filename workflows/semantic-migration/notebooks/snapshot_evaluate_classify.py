@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 
+from datasource_semantic_migration.decisions import load_decisions, removed_by_decision
 from datasource_semantic_migration.metric_repair import (
     evaluate_candidate,
     import_exclusions,
@@ -78,6 +79,7 @@ evaluation = evaluate_candidate(
     allowed_tables=manifest["target_tables"],
     parity=number_check,
     renames=import_renames(group_internal_path / "importbi-result.json"),
+    removed_by_decision=removed_by_decision(load_decisions(group_path)),
 )
 evaluation.update(
     {

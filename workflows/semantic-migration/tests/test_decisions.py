@@ -220,3 +220,29 @@ def test_a_decision_saved_before_its_option_was_outside_work_keeps_the_item_open
     assert "outside" not in older
     result = actions({"decisions": [older]}, business_untranslated=untranslated)
     assert item(result, "patients")["decision"]["outside"] is True and result["decided"] == []
+
+
+def test_a_measure_a_person_removed_is_neither_missing_nor_sent_to_genie():
+    from datasource_semantic_migration.decisions import removed_by_decision
+    from datasource_semantic_migration.metric_repair import evaluate_candidate
+
+    applied = {"id": "a", "kind": "approximation", "names": ["Hour Label"], "status": "APPLIED",
+               "operation": {"op": "remove_field", "name": "Hour Label"}}
+    pending = {"operations": [{"op": "remove_field", "name": "Weekday Label"}]}
+    removed = removed_by_decision({"decisions": [applied]}, pending)
+    assert removed == {"Hour Label", "Weekday Label"}
+    source = {"measures": [{"measure_id": name, "display_name": name, "status": "READY", "aggregation": "SUM", "dependencies": []}
+                           for name in ["Hour Label", "Weekday Label", "Sales"]]}
+    evaluation = evaluate_candidate(
+        source_metric_irs=[source], metric_view={"measures": [{"name": "Sales", "expr": "SUM(sales)"}]},
+        target_profile={"relationships": []}, query_results={"Sales": {"status": "PASS"}}, removed_by_decision=removed,
+    )
+    cards = {card["source_name"]: card for card in evaluation["scorecards"]}
+    assert cards["Hour Label"]["status"] == "EXCLUDED_BY_DECISION" and cards["Hour Label"]["repair_route"] == "NONE"
+    assert not [card for card in evaluation["blocking_findings"] if card["source_name"] != "Sales"]
+    # The report also drops an older evaluation's missing-measure finding for a measure removed by an applied decision.
+    stale = {"scorecards": [], "relationship_blockers": [], "blocking_findings": [
+        {"source_name": "Hour Label", "target_name": None, "failure_codes": ["MISSING_TARGET_MEASURE", "NEEDS_SEMANTIC_TRANSLATION"]},
+    ]}
+    result = actions({"decisions": [applied]}, scorecard_evaluation=stale)
+    assert result["blocking_count"] == 0

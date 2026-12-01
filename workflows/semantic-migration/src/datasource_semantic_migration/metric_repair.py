@@ -68,7 +68,7 @@ TARGET_FUNCTION_FAMILIES = {
 }
 SINGLE_AGGREGATE_PATTERN = re.compile(r"^\s*([A-Za-z_]+)\s*\(\s*(DISTINCT\s+)?(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*$", re.IGNORECASE)
 # Dispositions that settle a measure without a target: they need a person, not a repair.
-EXCLUSION_STATUSES = {"EXCLUDED_UNSUPPORTED", "EXCLUDED_BY_IMPORT", "NOT_COMPARABLE"}
+EXCLUSION_STATUSES = {"EXCLUDED_UNSUPPORTED", "EXCLUDED_BY_IMPORT", "EXCLUDED_BY_DECISION", "NOT_COMPARABLE"}
 FQN_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(?:`([^`]+)`|([A-Za-z_][\w-]*))\."
                          r"(?:`([^`]+)`|([A-Za-z_][\w-]*))\."
                          r"(?:`([^`]+)`|([A-Za-z_][\w-]*))")
@@ -419,8 +419,12 @@ def evaluate_candidate(
     allowed_tables: Iterable[str] | None = None,
     parity: dict[str, Any] | None = None,
     renames: list[dict[str, Any]] | None = None,
+    removed_by_decision: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Score each source measure against the candidate.
+
+    removed_by_decision names measures a person removed from the Metric View (decisions.removed_by_decision): left
+    out on purpose, so they are neither missing nor sent to Genie.
 
     renames are the import's reported renames (importbi-result.json `renamed`); with the datasource suffix the
     import writes (Profit Cy (Financial Insights)), they pair a measure with its renamed twin, as the number check
@@ -436,6 +440,7 @@ def evaluate_candidate(
     # Match query results by normalized name, however the caller keyed them.
     query_results = {normalized_name(str(name)): result for name, result in (query_results or {}).items()}
     excluded = {normalized_name(name) for name in excluded_measures}
+    removed = {normalized_name(name) for name in removed_by_decision}
     parity_by_measure = {normalized_name(item.get("measure")): item for item in (parity or {}).get("outcomes", [])}
     source_measures, conflicting_measures = _source_measure_index(source_metric_irs)
     targets = {
@@ -459,6 +464,10 @@ def evaluate_candidate(
             status = "BLOCKED_UNRESOLVED_MAPPING"
             failure_codes = ["EXTERNAL_DATASOURCE_UNMAPPED"]
             repair_route = "MAPPING_REVISION"
+        elif target is None and normalized_name(key) in removed:
+            status = "EXCLUDED_BY_DECISION"
+            failure_codes = ["REMOVED_BY_DECISION"]
+            repair_route = "NONE"
         elif target is None and normalized_name(key) in excluded:
             status = "EXCLUDED_BY_IMPORT"
             failure_codes = ["EXCLUDED_WITH_REASON"]
