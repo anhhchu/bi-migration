@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from datasource_semantic_migration.action_items import build_action_groups
@@ -155,3 +157,56 @@ def test_the_repair_outcome_is_recorded_on_each_decision(tmp_path):
     save_decisions(tmp_path, updated)
     assert load_decisions(tmp_path)["decisions"][0]["applied_by_run"] == run
     assert load_decisions(tmp_path / "missing")["decisions"] == []
+
+
+def test_work_outside_the_workflow_keeps_the_item_open_until_a_run_no_longer_reports_it():
+    untranslated = [{"name": "patients", "reason": "column that does not exist in the approved target table daily_utilization"}]
+    before = actions(business_untranslated=untranslated)
+    outside = decide(before, "patients", 0)
+    assert item(before, "patients")["options"][0]["outside"] is True
+    outside["outside"] = True  # The App saves the option's outside flag with the decision.
+    waiting = actions({"decisions": [outside]}, business_untranslated=untranslated)
+    assert item(waiting, "patients")["decision"]["outside"] and waiting["review_count"] == before["review_count"]
+    # The next run no longer reports it (the person mapped the column): it is listed as done.
+    done = actions({"decisions": [outside]})
+    assert [(entry["title"], entry["detail"]) for entry in done["decided"]] == [("patients", "Done: the latest run no longer reports it.")]
+
+
+def test_an_applied_edit_whose_item_is_gone_stays_visible():
+    applied = {"id": "a", "item_id": "x", "kind": "not_compared", "names": ["Count of Customers"], "status": "APPLIED",
+               "label": "It is not a Tableau measure: remove it", "operation": {"op": "remove_field", "name": "Count of Customers"}}
+    result = actions({"decisions": [applied]})
+    assert [entry["detail"] for entry in result["decided"] if entry["title"] == "Count of Customers"] == [
+        "Applied by Repair and recheck; nothing is left to do."
+    ]
+
+
+def _run(root, folder, created, inputs="/Volumes/c/s/v/upload-test"):
+    run = root / folder
+    (run / "groups" / "orders").mkdir(parents=True)
+    (run / "manifest.json").write_text(json.dumps({"created_at": created, "input": {"input_volume_path": inputs}}))
+    return run / "groups" / "orders"
+
+
+def test_decisions_carry_into_the_next_run_of_the_same_inputs(tmp_path):
+    from datasource_semantic_migration.decisions import carry_forward
+
+    old = _run(tmp_path, "1--a", "2026-11-30T00:00:00Z")
+    other_inputs = _run(tmp_path, "2--b", "2026-11-30T12:00:00Z", inputs="/Volumes/c/s/v/elsewhere")
+    save_decisions(old, {"schema_version": "1.0", "decisions": [
+        {"id": "keep", "kind": "approximation", "names": ["Returned"], "status": "DECIDED", "operation": None},
+        {"id": "edit", "kind": "average", "names": ["Days"], "status": "APPLIED", "applied_at": "x",
+         "operation": {"op": "set_measure_expression", "measure": "Days", "before": "AVG(d)", "after": "SUM(d)"}},
+        {"id": "genie", "kind": "value_mismatch", "names": ["Sales"], "status": "DRAFT_READY", "operation": {"op": "genie_draft"}},
+        {"id": "broke", "kind": "value_mismatch", "names": ["Profit"], "status": "ROLLED_BACK", "operation": {"op": "remove_field"}},
+    ]})
+    save_decisions(other_inputs, {"schema_version": "1.0", "decisions": [{"id": "elsewhere", "names": ["x"], "status": "DECIDED"}]})
+    new = _run(tmp_path, "3--c", "2026-12-01T00:00:00Z")
+
+    carried = carry_forward(new)
+    assert [(entry["id"], entry["status"], entry["carried_from"]) for entry in carried["decisions"]] == [
+        ("keep", "DECIDED", "1--a"), ("edit", "DECIDED", "1--a"),
+    ]
+    assert "applied_at" not in carried["decisions"][1] and load_decisions(new) == carried
+    # A group that already has decisions keeps its own.
+    assert carry_forward(new) is None

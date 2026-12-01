@@ -705,3 +705,12 @@ def test_repair_applies_a_verified_rewrite_by_itself_only_for_a_simple_reference
     assert _apply_number_check({**outcome, "trusted_reference": True}, "PASS_SEMANTIC_ONLY", [], "NONE", [], "SUM(x)")[2] == "DETERMINISTIC_METRIC_PATCH"
     status, codes, route, differences = _apply_number_check({**outcome, "trusted_reference": False}, "PASS_SEMANTIC_ONLY", [], "NONE", [], "SUM(x)")
     assert route == "HUMAN_DECISION" and differences[-1]["suggested"] == "MAX(x)"
+
+
+
+def test_max_is_suggested_over_avg_when_both_reproduce_the_numbers():
+    from datasource_semantic_migration.number_check import preferred_rewrite
+
+    assert preferred_rewrite(["AVG(source.max_volume_by_hour)", "MAX(source.max_volume_by_hour)"]) == "MAX(source.max_volume_by_hour)"
+    assert preferred_rewrite(["AVG(source.price)"]) == "AVG(source.price)"
+    assert preferred_rewrite(["MIN(x)", "MAX(x)"]) == "MIN(x)"

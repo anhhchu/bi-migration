@@ -7,8 +7,12 @@ A decision answers one action item. It names the item's kind and measure names (
 change between runs), the option picked, the edit when the option makes one, a note, and who decided when. Items
 are matched by kind and name, so a decision still applies when items are merged or split differently later.
 
+A decision whose option is work done outside the workflow (outside: rename a calculation in Tableau, map a table,
+include a table in the extract) keeps its item open, waiting on that person, until a later run no longer reports it.
+Decisions carry into the next run of the same inputs (carry_forward), so nothing decided is decided twice.
+
 Decision status:
-* DECIDED: nothing to apply (accepted as it is), or an edit waiting for "Repair and recheck";
+* DECIDED: nothing to apply (accepted as it is), an edit waiting for "Repair and recheck", or work outside;
 * APPLIED: the repair Job deployed the edit and the numbers that matched before still match;
 * ROLLED_BACK: the edit broke a measure that matched before, so the previous Metric View was restored;
 * STALE: the edit no longer fits the Metric View as written (it changed since, or the new name is taken), with
@@ -81,10 +85,60 @@ def decision_for(item: dict[str, Any], decided: dict[tuple[str, str], dict[str, 
 
 
 def resolves_item(decision: dict[str, Any]) -> bool:
-    """Whether a decision settles its item: accepted as it is, or an edit that was applied."""
+    """Whether a decision settles its item: accepted as it is, or an edit that was applied. Work outside the workflow
+    does not: the item stays open until a later run no longer reports it."""
     if decision.get("status") == "APPLIED":
         return True
-    return decision.get("status") == "DECIDED" and not decision.get("operation")
+    return decision.get("status") == "DECIDED" and not decision.get("operation") and not decision.get("outside")
+
+
+def latest_decisions(document: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each decision that is still the latest for at least one of its names."""
+    latest = {id(decision): decision for decision in decided_names(document).values()}
+    return list(latest.values())
+
+
+def carry_forward(group_path: str | Path) -> dict[str, Any] | None:
+    """Copy the decisions of the newest earlier run of the same inputs into this group, when it has none yet.
+
+    Runs are folders of runs/, each with manifest.json (input.input_volume_path, created_at); a group is the same
+    when its folder has the same name. Accepted decisions and work outside the workflow carry over as they are;
+    edits wait for Repair and recheck again, since this run's Metric View was built anew; Genie Code drafts and
+    edits that were not kept are left behind. Returns the document written, or None.
+    """
+    group_path = Path(group_path)
+    if (group_path / DECISIONS_FILE).is_file():
+        return None
+    run_root = group_path.parents[1]
+    manifest_path = run_root / "manifest.json"
+    if not manifest_path.is_file() or not run_root.parent.is_dir():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    inputs, created = (manifest.get("input") or {}).get("input_volume_path"), str(manifest.get("created_at") or "")
+    earlier = []
+    for other in run_root.parent.iterdir():
+        found = other / "groups" / group_path.name / DECISIONS_FILE
+        other_manifest = other / "manifest.json"
+        if other == run_root or not found.is_file() or not other_manifest.is_file():
+            continue
+        details = json.loads(other_manifest.read_text(encoding="utf-8"))
+        if (details.get("input") or {}).get("input_volume_path") == inputs and str(details.get("created_at") or "") < created:
+            earlier.append((str(details.get("created_at") or ""), other))
+    if not earlier:
+        return None
+    _, source = max(earlier)
+    carried = []
+    for decision in load_decisions(source / "groups" / group_path.name)["decisions"]:
+        op = (decision.get("operation") or {}).get("op")
+        if op == GENIE_DRAFT or decision.get("status") in {"ROLLED_BACK", "STALE", "DRAFT_READY"}:
+            continue
+        entry = {key: value for key, value in decision.items() if key not in {"applied_at", "applied_by_run", "not_applied_reason", "draft"}}
+        carried.append({**entry, "status": "DECIDED", "carried_from": source.name})
+    if not carried:
+        return None
+    document = {**empty_document(), "decisions": carried}
+    save_decisions(group_path, document)
+    return document
 
 
 def pending_edits(document: dict[str, Any]) -> list[dict[str, Any]]:

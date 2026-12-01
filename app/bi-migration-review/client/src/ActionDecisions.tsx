@@ -86,7 +86,11 @@ export function ItemDecision({
             <code className="action-expression">{text(latest.operation.after)}</code>
           ) : null}
           <small>
-            {latest.decided_by} · {latest.decided_at.slice(0, 10)} · {DECISION_STATUS_TEXT[latest.status]}
+            {latest.decided_by} · {latest.decided_at.slice(0, 10)} ·{' '}
+            {latest.outside && latest.status === 'DECIDED'
+              ? 'waiting on them: work outside the workflow'
+              : DECISION_STATUS_TEXT[latest.status]}
+            {latest.carried_from ? ` · carried from run ${latest.carried_from}` : ''}
             {latest.not_applied_reason ? ` · Why: ${latest.not_applied_reason}` : ''}
             {latest.note ? ` · Note: ${latest.note}` : ''}
           </small>

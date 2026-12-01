@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 from pyspark.sql import functions as F
 
+from datasource_semantic_migration.decisions import carry_forward
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
 
@@ -111,6 +112,10 @@ group_manifest_path = Path(group["group_manifest_path"])
 group_manifest = json.loads(group_manifest_path.read_text(encoding="utf-8"))
 mapping = yaml.safe_load(Path(group_manifest["mapping_path"]).read_text(encoding="utf-8"))
 group_internal_path = Path(group_manifest["internal_path"])
+# People's decisions on this group in the previous run of the same inputs, so nothing is decided twice.
+carried = carry_forward(Path(group["group_path"]))
+if carried:
+    print(f"Carried {len(carried['decisions'])} decision(s) from run {carried['decisions'][0]['carried_from']}")
 
 target_profiles = []
 for target_table in group_manifest["target_tables"]:

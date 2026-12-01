@@ -282,7 +282,15 @@ type ActionGroups = {
   automatic: Array<{ title: string; detail: string; names?: string[] }>;
   dashboard_only?: Array<{ title: string; detail: string; names?: string[] }>;
   // Items settled by people's decisions.
-  decided?: Array<{ id: string; title: string; names?: string[]; detail: string; decision: Decision }>;
+  decided?: Array<{
+    id: string;
+    // None for a decision whose item the latest run no longer reports (an applied edit, work done outside).
+    category?: string | null;
+    title: string;
+    names?: string[];
+    detail: string;
+    decision: Decision;
+  }>;
   blocking_count: number;
   review_count: number;
 };
@@ -378,6 +386,7 @@ function ActionGroupsView({
                 <strong>{(item.names ?? [item.title]).join(', ')}</strong>: {item.decision.label} (
                 {item.decision.decided_by}, {item.decision.decided_at.slice(0, 10)})
                 {item.decision.note ? ` — ${item.decision.note}` : ''}
+                {item.category === null ? <small> {item.detail}</small> : null}
               </li>
             ))}
           </ul>

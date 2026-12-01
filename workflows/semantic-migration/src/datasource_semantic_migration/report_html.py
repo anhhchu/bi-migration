@@ -201,7 +201,8 @@ def _decision_html(decision: dict[str, Any] | None) -> str:
     return (
         f"<p class='decision'><b>Decided:</b> {escape(str(decision.get('label') or ''))}"
         + (f" ({escape(who)})" if who else "")
-        + f" — {escape(DECISION_TEXT.get(str(decision.get('status')), str(decision.get('status'))))}"
+        + f" — {escape('waiting on them: work outside the workflow' if decision.get('outside') and decision.get('status') == 'DECIDED' else DECISION_TEXT.get(str(decision.get('status')), str(decision.get('status'))))}"
+        + (f"<br><span class='why'>Carried from run {escape(str(decision['carried_from']))}</span>" if decision.get("carried_from") else "")
         + (f"<br><span class='why'>Why: {escape(str(decision['not_applied_reason']))}</span>" if decision.get("not_applied_reason") else "")
         + (f"<br><span class='why'>Note: {escape(str(decision['note']))}</span>" if decision.get("note") else "")
         + "</p>"
@@ -301,6 +302,7 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
             f"{escape(str(item['decision'].get('label') or ''))}"
             + (f" ({escape(str(item['decision'].get('decided_by')))}, {escape(str(item['decision'].get('decided_at') or '')[:10])})" if item["decision"].get("decided_by") else "")
             + (f" — {escape(str(item['decision']['note']))}" if item["decision"].get("note") else "")
+            + (f" <span class='why'>{escape(str(item['detail']))}</span>" if item.get("category") is None else "")
             + "</li>"
             for item in decided
         )

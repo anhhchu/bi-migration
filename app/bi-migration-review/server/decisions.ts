@@ -36,6 +36,8 @@ export const decisionInputSchema = z
     label: z.string().min(1).max(500),
     operation: operationSchema.nullable(),
     note: z.string().trim().max(4000).default(''),
+    // Work the person does outside the workflow: the item stays open until a later run no longer reports it.
+    outside: z.boolean().default(false),
   })
   .refine((decision) => decision.operation?.op !== 'genie_draft' || decision.note.length > 0, {
     message: 'Say what Genie Code should fix in the note.',

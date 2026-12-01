@@ -9,6 +9,8 @@ export type DecisionOption = {
   operation?: DecisionOperation;
   /** What the person types to complete the option. */
   needs?: 'expression' | 'name' | 'filter' | 'note';
+  /** Work the person does outside the workflow: the item stays open, waiting on them, until a run no longer has it. */
+  outside?: boolean;
 };
 
 export type Decision = {
@@ -32,13 +34,19 @@ export type Decision = {
   applied_by_run?: { rollback_reason?: string | null };
   /** Why an edit was not applied (STALE), for example a new name that is already used. */
   not_applied_reason?: string;
+  outside?: boolean;
+  /** The earlier run of the same inputs this decision was made in. */
+  carried_from?: string;
 };
 
 export type DecisionsDocument = { schema_version: string; decisions: Decision[] };
 
 export type DecidableItem = { id?: string; kind?: string; title: string; names?: string[]; options?: DecisionOption[] };
 
-export type DecisionInput = Pick<Decision, 'item_id' | 'kind' | 'names' | 'option_id' | 'label' | 'operation' | 'note'>;
+export type DecisionInput = Pick<
+  Decision,
+  'item_id' | 'kind' | 'names' | 'option_id' | 'label' | 'operation' | 'note' | 'outside'
+>;
 
 /** The field of an operation that the person's input fills, by what the option needs. */
 const INPUT_FIELD: Record<string, string> = { expression: 'after', name: 'after_name', filter: 'after' };
@@ -55,6 +63,7 @@ export function decisionFor(item: DecidableItem, option: DecisionOption, input: 
     label: option.label,
     operation,
     note: (option.needs === 'note' ? input : note).trim(),
+    outside: option.outside ?? false,
   };
 }
 
@@ -106,7 +115,9 @@ export const DECISION_STATUS_TEXT: Record<Decision['status'], string> = {
 
 /** Whether a decision settles its item: accepted as it is, or an edit that was applied (as the workflow decides). */
 export function settles(decision: Decision): boolean {
-  return decision.status === 'APPLIED' || (decision.status === 'DECIDED' && decision.operation === null);
+  return (
+    decision.status === 'APPLIED' || (decision.status === 'DECIDED' && decision.operation === null && !decision.outside)
+  );
 }
 
 type GroupsShape<Item> = {

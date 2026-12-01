@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .decisions import decided_names, decision_for, item_id, resolves_item
+from .decisions import decided_names, decision_for, item_id, latest_decisions, resolves_item
 from .source_systems import fill_source
 
 CATEGORIES: dict[str, dict[str, str]] = {
@@ -111,15 +111,24 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")[:48] or "option"
 
 
-def _option(label: str, operation: dict[str, Any] | None = None, needs: str | None = None) -> dict[str, Any]:
+def _option(
+    label: str, operation: dict[str, Any] | None = None, needs: str | None = None, *, outside: bool = False
+) -> dict[str, Any]:
     """One option of an item. operation is the Metric View edit it makes (none: accepted as it is); needs is what
-    the person types to complete it: an expression, a name, a filter, or a note for Genie Code."""
+    the person types to complete it: an expression, a name, a filter, or a note for Genie Code. outside is work the
+    person does outside the workflow, so the item stays open, waiting on them, until a later run no longer has it."""
     option: dict[str, Any] = {"id": _slug(label), "label": label}
     if operation:
         option["operation"] = operation
     if needs:
         option["needs"] = needs
+    if outside:
+        option["outside"] = True
     return option
+
+
+def _outside(label: str) -> dict[str, Any]:
+    return _option(label, outside=True)
 
 
 def _item(
@@ -195,7 +204,8 @@ def _scorecard_item(
         return "table_mapping", _item(
             name, f"Uses a field from another {source} datasource that table-mapping.yaml does not map.",
             "Add that datasource's tables to table-mapping.yaml, then propose again; or accept the measure as not migrated.",
-            blocking=True, stage="design", kind="unmapped_datasource", options=["Accept it as not migrated"], **extra,
+            blocking=True, stage="design", kind="unmapped_datasource",
+            options=[_outside("I will map that datasource's tables and propose again"), "Accept it as not migrated"], **extra,
         )
     if "MEASURE_QUERY_FAILED" in codes:
         error = _query_error(scorecard)
@@ -203,19 +213,20 @@ def _scorecard_item(
             return "databricks", _item(
                 name, f"The query was refused: {error}",
                 "Grant SELECT on the mapped tables to the Job's run-as identity, then rerun repair.",
-                blocking=True, stage="design", kind="query_refused", **extra,
+                blocking=True, stage="design", kind="query_refused", options=[_outside("I will grant the access, then rerun repair")], **extra,
             )
         if _PLATFORM_ERRORS.search(error):
             return "databricks", _item(
                 name, f"The SQL warehouse could not run the query: {error}",
                 "Check that the configured warehouse is running and sized, then rerun repair.",
-                blocking=True, stage="design", kind="warehouse_error", **extra,
+                blocking=True, stage="design", kind="warehouse_error", options=[_outside("I will fix the warehouse, then rerun repair")], **extra,
             )
         if _DATA_ERRORS.search(error):
             return "table_mapping", _item(
                 name, f"The query references a table or column that does not exist: {error}",
                 "Fix the target table or column in table-mapping.yaml (or create it in Databricks), then propose again.",
-                blocking=True, stage="design", kind="missing_table_or_column", **extra,
+                blocking=True, stage="design", kind="missing_table_or_column",
+                options=[_outside("I will fix the table or column, then propose again")], **extra,
             )
         return "metric_view", _item(
             name, f"The measure query fails: {error or 'no error captured'}.{tried}",
@@ -398,21 +409,24 @@ def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[
             name, detail,
             f"Empty in {source} too. Nothing to fix if that is expected; otherwise correct the formula in {source} and "
             "upload the datasource again.",
-            blocking=False, stage="parity", kind="not_compared", options=["Nothing to fix: it is expected to be empty"],
+            blocking=False, stage="parity", kind="not_compared",
+            options=["Nothing to fix: it is expected to be empty", _outside(f"I will correct the formula in {source} and upload it again")],
         )
     if code == "MISSING_COLUMN":
         return "table_mapping", _item(
             name, detail,
             f"Add the missing column to that table's columns in table-mapping.yaml ({source} field: Databricks column), "
             f"then run the Datasource number check again; or {STRUCTURE_ONLY_CLAUSE}.",
-            blocking=False, stage="parity", kind="not_compared", options=[STRUCTURE_ONLY],
+            blocking=False, stage="parity", kind="not_compared",
+            options=[_outside("I will add the column mapping, then run the number check again"), STRUCTURE_ONLY],
         )
     if code in {"TABLE_NOT_IN_EXTRACT", "JOINED_COLUMN_MISSING"} or (code == "NO_REFERENCE" and "not in the extract" in reason):
         return "source_datasource", _item(
             name, detail,
             f"Include that table or field in the {source} extract, upload the TDSX or TWBX again, and run the "
             f"Datasource number check; or {STRUCTURE_ONLY_CLAUSE}.",
-            blocking=False, stage="parity", kind="not_compared", options=[STRUCTURE_ONLY],
+            blocking=False, stage="parity", kind="not_compared",
+            options=[_outside(f"I will include it in the {source} extract and upload it again"), STRUCTURE_ONLY],
         )
     if code == "NO_SOURCE_MEASURE":
         return "decide", _item(
@@ -448,7 +462,8 @@ def _add_parity_items(
                 f"Compare numbers with {source}",
                 f"Definitions were checked, but no values were compared with {source}.",
                 "Run the Datasource number check Job for this group; it needs the TDSX or TWBX with its extract in the upload.",
-                blocking=False, stage="parity", kind="numbers_not_compared", options=[STRUCTURE_ONLY],
+                blocking=False, stage="parity", kind="numbers_not_compared",
+                options=[_outside("I will upload the TDSX or TWBX with its extract"), STRUCTURE_ONLY],
             )
         )
         return
@@ -467,7 +482,7 @@ def _add_parity_items(
         buckets["source_datasource"].append(
             _item(f"Compare numbers with {source}", f"Not compared: {reason}.",
                   "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False, stage="parity",
-                  kind="numbers_not_compared", options=[STRUCTURE_ONLY])
+                  kind="numbers_not_compared", options=[_outside("I will upload the TDSX or TWBX with its extract"), STRUCTURE_ONLY])
         )
     for item in outcomes:
         if item["status"] == "PASS_EXACT":
@@ -582,6 +597,7 @@ def build_action_groups(
                 str(blocker.get("reason") or "This join could duplicate rows (fan-out) or has an unsafe cardinality."),
                 "Confirm the join keys and cardinality in table-mapping.yaml relationships, then propose again.",
                 blocking=True, stage="design", kind="relationship",
+                options=[_outside("I will fix the relationship in table-mapping.yaml, then propose again")],
             )
         )
 
@@ -600,6 +616,7 @@ def build_action_groups(
                     str(finding.get("message") or (f"Tables: {tables}." if tables else finding.get("code"))),
                     "Fix the tables the Metric View reads so they match table-mapping.yaml, then propose again.",
                     blocking=True, stage="design", kind="lineage",
+                    options=[_outside("I will fix the tables, then propose again")],
                 )
             )
 
@@ -624,6 +641,7 @@ def build_action_groups(
                     f"Grain for {target.get('table')}",
                     "The mapping does not say what one row of this table represents.",
                     "Add grain (and business_keys) for this table in table-mapping.yaml.", blocking=False, stage="design", kind="grain",
+                    options=[_outside("I will add the grain to table-mapping.yaml")],
                 )
             )
 
@@ -659,7 +677,7 @@ def build_action_groups(
                     "the parser can be improved.",
                     blocking=False, stage="design", kind="not_migrated", names=names,
                     options=[
-                        f"If a calculation has the same name as a field (Order Date), rename it in {source} and propose again",
+                        _outside(f"If a calculation has the same name as a field (Order Date): I will rename it in {source} and propose again"),
                         "Rebuild this logic in SQL or the dashboard",
                         "Accept it as not migrated",
                     ],
@@ -686,7 +704,8 @@ def build_action_groups(
                     name, reason,
                     "Map a Databricks table or column for it in table-mapping.yaml and propose again; or accept it as "
                     "not migrated.",
-                    blocking=False, stage="translation", kind="not_migrated", options=["Accept it as not migrated"],
+                    blocking=False, stage="translation", kind="not_migrated",
+                    options=[_outside("I will map a table or column for it, then propose again"), "Accept it as not migrated"],
                 )
             )
         else:
@@ -831,6 +850,24 @@ def build_action_groups(
         if kept:
             groups.append({"category": key, **fill_source(CATEGORIES[key], source), "items": kept,
                            "blocking": any(item["blocking"] for item in kept)})
+    # Decisions whose item is gone: an applied edit (Count of Customers removed), work outside the workflow that is done,
+    # or an accepted item no longer reported. Listed, so what people decided stays visible.
+    reported = {(str(item["kind"]), _name_key(name)) for group in groups for item in group["items"] for name in item["names"]}
+    reported |= {(str(item["kind"]), _name_key(name)) for item in decided for name in item["names"]}
+    for decision in latest_decisions(decisions):
+        names = [str(name) for name in decision.get("names") or []]
+        if not names or any((str(decision.get("kind")), _name_key(name)) in reported for name in names):
+            continue
+        if decision.get("status") == "APPLIED":
+            detail = "Applied by Repair and recheck; nothing is left to do."
+        elif decision.get("outside"):
+            detail = "Done: the latest run no longer reports it."
+        elif decision.get("status") == "DECIDED" and not decision.get("operation"):
+            detail = "The latest run no longer reports it."
+        else:
+            continue
+        decided.append({"id": str(decision.get("item_id")), "category": None, "title": ", ".join(names), "names": names,
+                        "kind": decision.get("kind"), "detail": detail, "decision": decision})
     return {
         "groups": groups,
         "automatic": automatic,

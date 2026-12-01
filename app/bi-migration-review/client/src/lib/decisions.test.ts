@@ -89,4 +89,16 @@ describe('decisions', () => {
     // An edit waits for Repair and recheck, so its item stays.
     expect(result.groups[0].items.map((entry) => entry.title)).toEqual(['Region']);
   });
+
+  it('keeps an item open while its work is done outside the workflow', () => {
+    const outside = { id: 'map', label: 'I will map a table for it, then propose again', outside: true };
+    expect(decisionFor(item, outside, '', '').outside).toBe(true);
+    const waiting = { id: 'w', item_id: 'average-1', status: 'DECIDED', operation: null, outside: true } as Decision;
+    const groups = {
+      groups: [{ blocking: false, items: [{ ...item, blocking: false, detail: 'x' }] }],
+      blocking_count: 0,
+      review_count: 1,
+    };
+    expect(withSavedDecisions(groups, { schema_version: '1.0', decisions: [waiting] }).review_count).toBe(1);
+  });
 });
