@@ -362,6 +362,14 @@ def rewrite_alternatives(expression: str) -> list[str]:
     return result
 
 
+def preferred_rewrite(expressions: list[str]) -> str:
+    """The rewrite to suggest among several the numbers verify: MAX over AVG, which pass together only when every row
+    holds the same value (a value the source repeats), so the value taken once says what is meant; else the first."""
+    averages = [item for item in expressions if re.match(r"\s*AVG\s*\(", item, flags=re.IGNORECASE)]
+    maximums = [item for item in expressions if re.match(r"\s*MAX\s*\(", item, flags=re.IGNORECASE)]
+    return maximums[0] if averages and maximums else expressions[0]
+
+
 def _search_rewrites(
     spark: Any,
     *,
@@ -406,12 +414,12 @@ def _search_rewrites(
             for plan in trial_plans:
                 if plan["measure"] in results:
                     verified.setdefault(plan["measure"], []).append(results[plan["measure"]]["status"])
-        suggestions: dict[str, str] = {}
+        passing: dict[str, list[str]] = {}
         for plan in trial_plans:
             statuses = verified.get(plan["measure"], [])
             if statuses and all(status in {"EXACT", "WITHIN_TOLERANCE"} for status in statuses):
-                suggestions.setdefault(plan["_original"], plan["_expression"])
-        return suggestions
+                passing.setdefault(plan["_original"], []).append(plan["_expression"])
+        return {measure: preferred_rewrite(expressions) for measure, expressions in passing.items()}
     except Exception:
         return {}
     finally:
