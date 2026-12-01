@@ -115,6 +115,51 @@ def pair_measures(source_names: Iterable[str], target_names: Iterable[str]) -> d
     return paired
 
 
+def renamed_measures(
+    metric_view: dict[str, Any],
+    definitions: list[dict[str, Any]],
+    renames: list[dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Metric View measures whose name differs from their source measure, paired with that measure.
+
+    definitions are the source measures, each with `_datasource_name` and `_workbook` (the file name).
+    First the renames the import reported (source name, Metric View name, optionally the datasource); then,
+    for older runs, only an exact name with a bracketed suffix naming one datasource or workbook of the group,
+    as the import writes when two datasources define the same name differently. Nothing else is guessed.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for item in definitions:
+        by_name.setdefault(normalized_name(item.get("display_name")), []).append(item)
+
+    def owned_by(candidates: list[dict[str, Any]], tag: str | None) -> dict[str, Any] | None:
+        if not tag:
+            return candidates[0] if len(candidates) == 1 else None
+        key = normalized_name(tag)
+        owners = [
+            item for item in candidates
+            if key and (key in normalized_name(item.get("_datasource_name")) or key in normalized_name(item.get("_workbook")))
+        ]
+        return owners[0] if len(owners) == 1 else None
+
+    paired: dict[str, dict[str, Any]] = {}
+    names = [str(item.get("name")) for item in metric_view.get("measures", [])]
+    for rename in renames or []:
+        target, source = rename.get("metric_view_name"), rename.get("source_name")
+        if target in names and source:
+            match = owned_by(by_name.get(normalized_name(source), []), rename.get("datasource"))
+            if match:
+                paired[target] = match
+    for name in names:
+        if name in paired or normalized_name(name) in by_name:
+            continue
+        suffix = re.fullmatch(r"(?P<base>.*\S)\s*\((?P<tag>[^()]+)\)\s*", name)
+        if suffix:
+            match = owned_by(by_name.get(normalized_name(suffix.group("base")), []), suffix.group("tag"))
+            if match:
+                paired[name] = match
+    return paired
+
+
 def document_hash(document: Any) -> str:
     payload = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -252,6 +297,32 @@ def _source_measure_index(
     return result, conflicts
 
 
+def _pair_with_renamed_twins(
+    pairing: dict[str, str],
+    source_metric_irs: list[dict[str, Any]],
+    source_measures: dict[str, dict[str, Any]],
+    metric_view: dict[str, Any],
+    targets: dict[str, dict[str, Any]],
+    renames: list[dict[str, Any]] | None,
+) -> dict[str, str]:
+    """Add to a name pairing each unpaired source measure whose Metric View measure was renamed (renamed_measures)."""
+    definitions, original = [], {}
+    for metric_ir in source_metric_irs:
+        owner = {"_datasource_name": metric_ir.get("datasource_name"), "_workbook": Path(str(metric_ir.get("source_path") or "")).stem}
+        for measure in metric_ir.get("measures", []):
+            definitions.append({**measure, **owner})
+            original[id(definitions[-1])] = measure
+    key_by_name = {str(item.get("name")): key for key, item in targets.items()}
+    paired, taken = dict(pairing), set(pairing.values())
+    for target_name, definition in renamed_measures(metric_view, definitions, renames).items():
+        key, target_key = exact_name(definition.get("display_name")), key_by_name.get(target_name)
+        # Only the definition that was evaluated under this name; a same-named conflict stays a decision.
+        if key not in paired and target_key and target_key not in taken and source_measures.get(key) is original[id(definition)]:
+            paired[key] = target_key
+            taken.add(target_key)
+    return paired
+
+
 def _expected_families(source: dict[str, Any]) -> set[str]:
     """Aggregate families the source measure uses; empty when they cannot be known."""
     if (source.get("expression") or {}).get("kind") != "field_aggregate":
@@ -347,8 +418,13 @@ def evaluate_candidate(
     excluded_measures: Iterable[str] = (),
     allowed_tables: Iterable[str] | None = None,
     parity: dict[str, Any] | None = None,
+    renames: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Score each source measure against the candidate.
+
+    renames are the import's reported renames (importbi-result.json `renamed`); with the datasource suffix the
+    import writes (Profit Cy (Financial Insights)), they pair a measure with its renamed twin, as the number check
+    does, so the twin is not reported missing and sent to Genie.
 
     excluded_measures names measures the import left out on purpose, with a reason; they need a
     person's decision, so repair does not try to translate them. allowed_tables, when given, are
@@ -365,7 +441,9 @@ def evaluate_candidate(
     targets = {
         exact_name(item.get("display_name") or item.get("name")): item for item in metric_view.get("measures", []) if isinstance(item, dict)
     }
-    pairing = pair_measures(source_measures, targets)
+    pairing = _pair_with_renamed_twins(
+        pair_measures(source_measures, targets), source_metric_irs, source_measures, metric_view, targets, renames
+    )
     blocked_by = _unsupported_dependencies(source_measures, excluded)
     scorecards = []
     for key, source in sorted(source_measures.items()):
@@ -578,6 +656,14 @@ def import_exclusions(import_result_path: str | Path) -> list[str]:
         return []
     document = json.loads(path.read_text(encoding="utf-8")) or {}
     return [name for entry in document.get("items_not_translated") or [] for name in entry_names(entry)]
+
+
+def import_renames(import_result_path: str | Path) -> list[dict[str, Any]]:
+    """Measures the import gave another Metric View name (`renamed`), read from importbi-result.json."""
+    path = Path(import_result_path)
+    if not path.is_file():
+        return []
+    return list((json.loads(path.read_text(encoding="utf-8")) or {}).get("renamed") or [])
 
 
 def _number_check_summary(outcome: dict[str, Any]) -> dict[str, Any]:

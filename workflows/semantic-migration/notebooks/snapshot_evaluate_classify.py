@@ -7,6 +7,7 @@ import yaml
 from datasource_semantic_migration.metric_repair import (
     evaluate_candidate,
     import_exclusions,
+    import_renames,
     query_measures,
     query_results_record,
 )
@@ -76,6 +77,7 @@ evaluation = evaluate_candidate(
     excluded_measures=import_exclusions(group_internal_path / "importbi-result.json"),
     allowed_tables=manifest["target_tables"],
     parity=number_check,
+    renames=import_renames(group_internal_path / "importbi-result.json"),
 )
 evaluation.update(
     {

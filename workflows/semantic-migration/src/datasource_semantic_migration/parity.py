@@ -20,7 +20,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .metric_repair import exact_name, normalized_name, pair_measures
+from .metric_repair import exact_name, normalized_name, pair_measures, renamed_measures  # noqa: F401 - re-exported
 
 # Counts must match exactly; sums and averages within a relative tolerance for engine differences.
 RELATIVE_TOLERANCE = 1e-4
@@ -369,51 +369,6 @@ def with_parameter_defaults(sql: str, parameters: list[dict[str, Any]]) -> str:
         piece if index % 2 else pattern.sub(lambda match: f"({by_key[match.group(1).casefold()]})", piece)
         for index, piece in enumerate(pieces)
     )
-
-
-def renamed_measures(
-    metric_view: dict[str, Any],
-    definitions: list[dict[str, Any]],
-    renames: list[dict[str, Any]] | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Metric View measures whose name differs from their source measure, paired with that measure.
-
-    definitions are the source measures, each with `_datasource_name` and `_workbook` (the file name).
-    First the renames the import reported (source name, Metric View name, optionally the datasource); then,
-    for older runs, only an exact name with a bracketed suffix naming one datasource or workbook of the group,
-    as the import writes when two datasources define the same name differently. Nothing else is guessed.
-    """
-    by_name: dict[str, list[dict[str, Any]]] = {}
-    for item in definitions:
-        by_name.setdefault(normalized_name(item.get("display_name")), []).append(item)
-
-    def owned_by(candidates: list[dict[str, Any]], tag: str | None) -> dict[str, Any] | None:
-        if not tag:
-            return candidates[0] if len(candidates) == 1 else None
-        key = normalized_name(tag)
-        owners = [
-            item for item in candidates
-            if key and (key in normalized_name(item.get("_datasource_name")) or key in normalized_name(item.get("_workbook")))
-        ]
-        return owners[0] if len(owners) == 1 else None
-
-    paired: dict[str, dict[str, Any]] = {}
-    names = [str(item.get("name")) for item in metric_view.get("measures", [])]
-    for rename in renames or []:
-        target, source = rename.get("metric_view_name"), rename.get("source_name")
-        if target in names and source:
-            match = owned_by(by_name.get(normalized_name(source), []), rename.get("datasource"))
-            if match:
-                paired[target] = match
-    for name in names:
-        if name in paired or normalized_name(name) in by_name:
-            continue
-        suffix = re.fullmatch(r"(?P<base>.*\S)\s*\((?P<tag>[^()]+)\)\s*", name)
-        if suffix:
-            match = owned_by(by_name.get(normalized_name(suffix.group("base")), []), suffix.group("tag"))
-            if match:
-                paired[name] = match
-    return paired
 
 
 YEAR_RANGE = range(1900, 2101)

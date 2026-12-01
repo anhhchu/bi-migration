@@ -11,6 +11,7 @@ from datasource_semantic_migration.metric_repair import (
     evaluate_candidate,
     evaluate_progress,
     import_exclusions,
+    import_renames,
     next_attempt_decision,
     query_measures,
     query_results_record,
@@ -135,6 +136,7 @@ evaluation = evaluate_candidate(
     excluded_measures=initial_exclusions,
     allowed_tables=manifest["target_tables"],
     parity=number_check,
+    renames=import_renames(group_internal_path / "importbi-result.json"),
 )
 initial_evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
 regressions = [

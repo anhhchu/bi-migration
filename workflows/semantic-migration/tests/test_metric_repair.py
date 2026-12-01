@@ -635,6 +635,33 @@ def test_a_column_sum_named_like_a_count_is_not_scored_against_the_count():
     assert not [card for card in evaluation["scorecards"] if "DUPLICATE_MEASURE_NAME" in card["failure_codes"]]
 
 
+def test_a_measure_renamed_for_its_datasource_is_scored_against_its_twin_not_sent_to_genie():
+    def measure(name):
+        return {"measure_id": name, "display_name": name, "status": "READY", "aggregation": "SUM", "dependencies": []}
+    interactivity = {"datasource_name": "DATA", "source_path": "/Volumes/c/s/v/SuperStore SuperInteractivity.twbx",
+                     "measures": [measure("Discount CY")]}
+    financial = {"datasource_name": "Orders", "source_path": "/Volumes/c/s/v/SuperStore Financial Insights.twbx",
+                 "measures": [measure("Discount Cy"), measure("Profit Py "), measure("Sales PY")]}
+    view = {"measures": [
+        {"name": "Discount CY", "expr": "SUM(source.discount)"},
+        {"name": "Discount Cy (Financial Insights)", "expr": "SUM(source.discount)"},
+        {"name": "Profit Last Year", "expr": "SUM(source.profit)"},
+    ]}
+    evaluation = evaluate_candidate(
+        source_metric_irs=[interactivity, financial], metric_view=view, target_profile={"relationships": []},
+        query_results={name: {"status": "PASS"} for name in ["Discount CY", "Discount Cy (Financial Insights)", "Profit Last Year"]},
+        renames=[{"source_name": "Profit Py", "datasource": "Orders", "metric_view_name": "Profit Last Year"}],
+    )
+    cards = {card["source_name"]: card for card in evaluation["scorecards"]}
+    assert cards["Discount CY"]["target_name"] == "Discount CY"
+    # The suffix names the workbook; the import's reported rename pairs a name that has no suffix.
+    assert cards["Discount Cy"]["target_name"] == "Discount Cy (Financial Insights)"
+    assert cards["Profit Py "]["target_name"] == "Profit Last Year"
+    assert cards["Discount Cy"]["status"] == cards["Profit Py "]["status"] == "PASS_SEMANTIC_ONLY"
+    # A measure with no twin is still missing.
+    assert cards["Sales PY"]["repair_route"] == "GENIE_PATCH"
+
+
 def test_a_measure_built_on_a_table_calculation_is_not_sent_to_genie():
     def calc(name, deps=(), semantic="ROW_LEVEL", functions=(), status="NEEDS_AGGREGATION_COMPILATION"):
         return {"measure_id": name, "display_name": name, "status": status, "aggregation": "SOURCE_DEFAULT",
