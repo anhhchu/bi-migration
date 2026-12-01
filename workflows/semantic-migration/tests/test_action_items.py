@@ -72,7 +72,7 @@ def test_every_lever_explains_who_acts_and_why_a_person_is_needed():
 
     for group in result["groups"]:
         assert group["owner"] and group["why_human"], group
-    assert by_category(result)["choose"] == ["Region filter"]
+    assert by_category(result)["decide"] == ["Region filter"]
     assert len(item_named(result, "Region filter")[1]["options"]) == 2
     assert by_category(result)["table_mapping"] == ["Grain for main.gold.orders"]
 
@@ -83,7 +83,7 @@ def test_non_sum_aggregation_is_a_choice_with_the_sum_written_out():
         {"name": "Median Days", "expression": "PERCENTILE(days_to_ship, 0.5)"},
     ])
 
-    assert by_category(result)["choose"] == ["Days to Ship", "Median Days"]
+    assert by_category(result)["decide"] == ["Days to Ship", "Median Days"]
     days = item_named(result, "Days to Ship")[1]
     assert days["suggested_edit"] == {"current": "AVG(days_to_ship)", "suggested": "SUM(days_to_ship)"}
     assert "SUM(days_to_ship)" in days["options"][1]
@@ -137,7 +137,7 @@ def test_unmapped_datasource_is_reported_once():
     )
 
     assert by_category(result)["table_mapping"] == ["Sales above Target?"]
-    assert "choose" not in by_category(result)
+    assert "decide" not in by_category(result)
 
 
 def test_lineage_error_stays_blocking_after_per_measure_checks():
@@ -170,10 +170,10 @@ def test_number_check_mismatches_block_and_matches_are_automatic():
 
     lever, profit = item_named(result, "Profit")
     # Without a trusted reference either side may be wrong, so it is a choice.
-    assert lever == "choose" and profit["stage"] == "parity" and len(profit["options"]) == 2
+    assert lever == "decide" and profit["stage"] == "parity" and len(profit["options"]) == 2
     assert profit["blocking"] and "Metric View 9 vs extract 10 for Region = East (and 1 more)" in profit["detail"]
     lever, forecast = item_named(result, "Forecast")
-    assert lever == "choose" and "function X" in forecast["detail"]
+    assert lever == "decide" and "function X" in forecast["detail"]
     assert any("structure-checked only" in option for option in forecast["options"])
     assert any(entry["detail"].startswith("Numbers match") for entry in result["automatic"])
     assert "metric_view" not in by_category(result)
@@ -208,7 +208,7 @@ def test_items_left_out_for_an_unmapped_table_are_a_mapping_change():
         {"name": "Data source filter on Country/Region", "reason": "member selection missing from the parsed definition"},
     ])
     assert by_category(result)["table_mapping"] == ["patients", "Menu, TOC"]
-    assert by_category(result)["choose"] == ["State Alias", "Data source filter on Country/Region"]
+    assert by_category(result)["decide"] == ["State Alias", "Data source filter on Country/Region"]
     # A datasource filter is a filter choice even when the import did not label it kind: filter.
     assert "Metric View filter" in item_named(result, "Data source filter on Country/Region")[1]["options"][0]
 
@@ -238,7 +238,7 @@ def test_display_only_formats_need_no_review_but_value_changes_do():
             {"name": "Legacy flag", "detail": "Yes/No instead of true/false."},
         ]
     )
-    assert by_category(result).get("choose") == ["Current Value Formatted", "Legacy flag"]
+    assert by_category(result).get("decide") == ["Current Value Formatted", "Legacy flag"]
     display = next(item for item in result["automatic"] if "Display format not carried over" in item["detail"])
     assert display["names"] == ["% MOM Value", "Maximum Date"]
     assert result["review_count"] == actions()["review_count"] + 2
@@ -257,7 +257,7 @@ def test_a_value_difference_proven_by_an_exact_number_match_needs_no_review():
         ],
     )
     # Text must be equal, so only the exact match clears the item.
-    assert by_category(result).get("choose") == ["Prior Value Formatted"]
+    assert by_category(result).get("decide") == ["Prior Value Formatted"]
     assert any("match Tableau exactly" in item["detail"] for item in result["automatic"])
 
 
@@ -269,18 +269,20 @@ def test_a_measure_not_compared_says_what_would_allow_a_comparison():
         not_compared("Margin", "MISSING_COLUMN", "Column(s) margin not found"),
         not_compared("Rank", "NO_REFERENCE", "No reference value: function MAKEPOINT is not supported yet"),
         not_compared("Doctors", "NO_REFERENCE", "No reference value: field 'doctors' is not in the extract."),
-        not_compared("Visits", "TABLE_NOT_IN_EXTRACT", "Its table csv is not in the extract."),
+        {**not_compared("Visits.csv", "TABLE_NOT_IN_EXTRACT", "Its table visits.csv is not in the extract."), "table_row_count": True},
         not_compared("Count of Customers", "NO_SOURCE_MEASURE", "No matching measure in the source definition."),
     ]}
     result = actions(parity=parity)
-    levers = {title: item_named(result, title)[0] for title in ["Volume Growth(-)", "Margin", "Rank", "Doctors", "Visits", "Count of Customers"]}
+    levers = {title: item_named(result, title)[0] for title in ["Volume Growth(-)", "Margin", "Rank", "Doctors", "Visits.csv", "Count of Customers"]}
     assert levers == {
-        "Volume Growth(-)": "source_datasource", "Margin": "table_mapping", "Rank": "choose",
-        "Doctors": "source_datasource", "Visits": "source_datasource", "Count of Customers": "choose",
+        "Volume Growth(-)": "source_datasource", "Margin": "table_mapping", "Rank": "decide",
+        "Doctors": "source_datasource", "Visits.csv": "source_datasource", "Count of Customers": "decide",
     }
     assert "Empty in Tableau too" in item_named(result, "Volume Growth(-)")[1]["what_to_do"]
     assert "table-mapping.yaml" in item_named(result, "Margin")[1]["what_to_do"]
     assert "extract" in item_named(result, "Doctors")[1]["what_to_do"]
+    # Tableau's automatic per-table count is named after its table; the item says so.
+    assert 'shown in Tableau as "Visits.csv (Count)"' in item_named(result, "Visits.csv")[1]["detail"]
     rank = item_named(result, "Rank")[1]
     assert any("trusted Tableau report" in option for option in rank["options"])
     assert any("structure-checked only" in option for option in rank["options"])
@@ -320,9 +322,9 @@ def test_a_duplicate_name_is_resolved_only_when_both_definitions_match():
         {"measure": "Profit Cy", "status": "PASS_EXACT", "checks": []},
         {"measure": "Profit Cy (Financial Insights)", "status": "PASS_EXACT", "checks": []},
     ]}
-    assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("choose", [])
+    assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("decide", [])
     assert len(item_named(actions(scorecard_evaluation=duplicate, parity=one), "Profit Cy")[1]["options"]) == 3
-    assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("choose", [])
+    assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("decide", [])
 
 
 def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_review():
@@ -342,4 +344,4 @@ def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_r
     assert set(dashboard) == {"CSAT - Min/Max", "Heatmap", "page number"}
     assert dashboard["page number"] == "Built on Customer Name Index (a table calculation (INDEX), through Page Customer Name Index)."
     # A real decision stays a review item.
-    assert by_category(result)["choose"] == ["Order Diff"]
+    assert by_category(result)["decide"] == ["Order Diff"]

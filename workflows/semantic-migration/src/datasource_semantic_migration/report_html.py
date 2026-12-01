@@ -27,7 +27,7 @@ CATEGORY_TONE = {
     "databricks": "danger",
     "metric_view": "danger",
     "source_datasource": "info",
-    "choose": "warning",
+    "decide": "warning",
     "sign_off": "muted",
 }
 

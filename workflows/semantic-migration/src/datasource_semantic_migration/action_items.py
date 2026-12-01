@@ -45,8 +45,8 @@ CATEGORIES: dict[str, dict[str, str]] = {
         "owner": "{source} datasource owner",
         "why_human": "The cause is in the {source} definition or its extract, so the fix is made there and the file uploaded again.",
     },
-    "choose": {
-        "label": "Choose",
+    "decide": {
+        "label": "Decide how to handle",
         "owner": "Metric owner",
         "why_human": "Decisions about business meaning. Each item lists its options; pick one.",
     },
@@ -173,7 +173,7 @@ def _scorecard_item(
     if "VALUE_MISMATCH" in codes:
         return _value_mismatch_item(name, scorecard.get("number_check") or {}, source, repair_status, expression)
     if "DUPLICATE_MEASURE_NAME" in codes:
-        return "choose", _item(
+        return "decide", _item(
             name, f"Two {source} datasources in this group define a measure with this name differently; a Metric View holds one per name.",
             f"Pick one, then edit metric-view.yaml and {REPAIR_AFTER_EDIT.removeprefix('then ')}.",
             blocking=True, stage="translation",
@@ -191,7 +191,7 @@ def _scorecard_item(
             blocking=True, stage="design", **extra,
         )
     if "UNSUPPORTED_METRIC_SHAPE" in codes:
-        return "choose", _item(
+        return "decide", _item(
             name, f"Uses a {source} feature with no Metric View equivalent.", "Pick one.",
             blocking=False, stage="translation", options=NOT_MIGRATED_OPTIONS, **extra,
         )
@@ -290,7 +290,7 @@ def _value_mismatch_item(
         return "metric_view", _item(
             name, detail, what_to_do, blocking=True, stage="parity", **({"suggested_edit": edit} if edit else {})
         )
-    return "choose", _item(
+    return "decide", _item(
         name, detail,
         f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
         "side may be wrong. Compare the two expressions and pick one.",
@@ -310,6 +310,10 @@ def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[
         code = "EMPTY_EVERYWHERE"  # Results written before reasons had codes.
     name = outcome["measure"]
     detail = f"Not compared with the {source} extract: {reason}"
+    if outcome.get("table_row_count"):
+        detail = (
+            f"{source}'s automatic row count of the table {name} (shown in {source} as \"{name} (Count)\"). " + detail
+        )
     if code == "EMPTY_EVERYWHERE":
         return "source_datasource", _item(
             name, detail,
@@ -332,7 +336,7 @@ def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[
             blocking=False, stage="parity",
         )
     if code == "NO_SOURCE_MEASURE":
-        return "choose", _item(
+        return "decide", _item(
             name, f"Not compared: no {source} measure has this name, so there is no reference to compare with.", "Pick one.",
             blocking=False, stage="parity",
             options=[
@@ -342,7 +346,7 @@ def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[
             ],
         )
     # The check cannot rebuild this reference (an unsupported function, a computed column, several tables).
-    return "choose", _item(
+    return "decide", _item(
         name, detail + " The number check cannot compare this yet.", "Pick one.",
         blocking=False, stage="parity",
         options=[f"Compare it with a trusted {source} report yourself", STRUCTURE_ONLY],
@@ -553,7 +557,7 @@ def build_action_groups(
         elif _HELPER_REASON.search(reason):
             dashboard_only.append({"title": name, "detail": f"Visual helper for the dashboard, not a business measure: {reason}"})
         elif _CYCLE_REASON.search(reason):
-            buckets["choose"].append(
+            buckets["decide"].append(
                 _item(
                     name,
                     f"Not migrated because the formula, or one it depends on, forms a dependency loop as parsed: {reason}",
@@ -568,7 +572,7 @@ def build_action_groups(
                 )
             )
         elif kind == "filter" or _FILTER_ITEM.search(name) or _FILTER_ITEM.search(reason):
-            buckets["choose"].append(
+            buckets["decide"].append(
                 _item(
                     name,
                     f"{source} restricts this datasource to selected values, and the workflow could not read which ones."
@@ -590,7 +594,7 @@ def build_action_groups(
                 )
             )
         else:
-            buckets["choose"].append(
+            buckets["decide"].append(
                 _item(name, reason or "Not migrated.", "Pick one.", blocking=False, stage="translation",
                       options=NOT_MIGRATED_OPTIONS)
             )
@@ -611,7 +615,7 @@ def build_action_groups(
             # How the value is shown (arrows, symbols, date styles), not the value: nothing for a person to decide.
             automatic.append({"title": name, "detail": DISPLAY_ONLY_DETAIL.format(source=source)})
             continue
-        buckets["choose"].append(
+        buckets["decide"].append(
             _item(
                 name, str(entry.get("detail") or "Translated approximately."),
                 f"The values may differ from {source} (for example a number shown as text, or Yes/No for a boolean). "
@@ -639,7 +643,7 @@ def build_action_groups(
             # Only AVG(x) and MEAN(x) become SUM(x) by renaming the function; a percentile or deviation does not.
             plain_average = re.match(r"^\s*(AVG|MEAN)\s*\(", expression, re.IGNORECASE)
             summed = re.sub(r"^\s*(AVG|MEAN)\s*\(", "SUM(", expression, count=1, flags=re.IGNORECASE) if plain_average else None
-            buckets["choose"].append(
+            buckets["decide"].append(
                 _item(
                     entry["name"],
                     f"{source} would total this with SUM by default, but the Metric View averages it.",
