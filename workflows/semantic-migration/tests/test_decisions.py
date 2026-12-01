@@ -246,3 +246,17 @@ def test_a_measure_a_person_removed_is_neither_missing_nor_sent_to_genie():
     ]}
     result = actions({"decisions": [applied]}, scorecard_evaluation=stale)
     assert result["blocking_count"] == 0
+
+
+def test_a_rebuild_reopens_applied_edits_and_keeps_accepted_decisions(tmp_path):
+    from datasource_semantic_migration.decisions import mapping_target_tables, reopen_after_rebuild
+
+    save_decisions(tmp_path, {"schema_version": "1.0", "decisions": [
+        {"id": "max", "status": "APPLIED", "operation": {"op": "set_measure_expression", "measure": "M", "before": "SUM(x)", "after": "MAX(x)"}},
+        {"id": "keep", "status": "DECIDED", "operation": None},
+    ]})
+    assert reopen_after_rebuild(tmp_path) == 1
+    statuses = [(entry["id"], entry["status"]) for entry in load_decisions(tmp_path)["decisions"]]
+    assert statuses == [("max", "DECIDED"), ("keep", "DECIDED")] and reopen_after_rebuild(tmp_path) == 0
+    mapping = {"table_mappings": [{"target": {"table": "c.s.b"}}, {"target": {"table": "c.s.a"}}, {"target": {"table": "c.s.a"}}]}
+    assert mapping_target_tables(mapping) == ["c.s.a", "c.s.b"]

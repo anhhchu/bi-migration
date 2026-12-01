@@ -20,5 +20,7 @@ env:
     valueFrom: ds-semantic-repair-job
   - name: DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH
     valueFrom: ds-report-refresh-job
+  - name: DATABRICKS_JOB_SEMANTIC_GROUP
+    valueFrom: ds-semantic-group-job
   - name: DATASOURCE_SEMANTIC_OUTPUT_PATH
     valueFrom: semantic-workflows

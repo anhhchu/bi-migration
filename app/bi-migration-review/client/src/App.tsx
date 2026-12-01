@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DocsDialog, type AppDocument } from './DocsDialog';
 import { ItemDecision, RecheckBar, type DecisionContext } from './ActionDecisions';
 import {
+  MappingEditor,
+  type MappingChange,
+  type MappingContext,
+  type MappingEdit,
+  type TableMapping,
+} from './MappingEditor';
+import {
   latestByItem,
   withSavedDecisions,
   type Decision,
@@ -517,6 +524,10 @@ type SemanticGroupReview = {
   group: SemanticRunGroup;
   // People's decisions on the action items (groups/<group>/decisions.json).
   decisions?: DecisionsDocument;
+  // The group's table mapping, its recorded changes, and the BI tables of its datasources.
+  mapping?: { table_mappings?: TableMapping[] } | null;
+  mappingChanges?: MappingChange[];
+  sourceTables?: Array<{ datasource: string; table: string }>;
   sourceSummary?: {
     grouping_rationale?: string;
     datasource_count?: number;
@@ -1901,6 +1912,46 @@ function SemanticRunBrowser({
         }
       : undefined;
 
+  // The group's table mapping: changes are saved as the signed-in user; a rebuild runs the group Job.
+  const mappingContext: MappingContext | undefined =
+    groupReview && selectedRunId && selectedGroupId && root
+      ? {
+          mapping: groupReview.mapping ?? null,
+          changes: groupReview.mappingChanges ?? [],
+          sourceTables: groupReview.sourceTables ?? [],
+          save: async (edit: MappingEdit) => {
+            const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/mapping`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ root, edit }),
+            });
+            const payload = (await response.json()) as {
+              mapping?: { table_mappings?: TableMapping[] };
+              mappingChanges?: MappingChange[];
+              error?: string;
+              detail?: string;
+            };
+            if (!response.ok || !payload.mapping) {
+              throw new Error(
+                [payload.error, payload.detail].filter(Boolean).join(' ') || 'The mapping change was not saved.'
+              );
+            }
+            const { mapping, mappingChanges } = payload;
+            setGroupReview((current) => (current ? { ...current, mapping, mappingChanges } : current));
+          },
+          rebuild: async () => {
+            const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/rebuild`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ root }),
+            });
+            const payload = (await response.json()) as { runUrl?: string | null; error?: string };
+            if (!response.ok) throw new Error(payload.error ?? 'The rebuild did not start.');
+            return { runUrl: payload.runUrl };
+          },
+        }
+      : undefined;
+
   const startMigration = async () => {
     if (!selectedRunId || submitting) return;
     setSubmitting(true);
@@ -2190,6 +2241,7 @@ function SemanticRunBrowser({
                 showResults={stage === 3 && !awaitingApproval}
                 inProgress={groupDisplayStatus(groupReview.group, selectedRun?.status) === 'MIGRATION_IN_PROGRESS'}
                 decisionContext={stage === 3 && !awaitingApproval ? decisionContext : undefined}
+                mappingContext={stage === 3 && !awaitingApproval ? mappingContext : undefined}
               />
             ) : null}
             {!loadingGroup && !groupReview && selectedRun && selectedRun.groups.length === 0 ? (
@@ -2271,12 +2323,14 @@ function SemanticGroupReviewPanel({
   showResults = true,
   inProgress = false,
   decisionContext,
+  mappingContext,
 }: {
   review: SemanticGroupReview;
   awaitingApproval?: boolean;
   showResults?: boolean;
   inProgress?: boolean;
   decisionContext?: DecisionContext;
+  mappingContext?: MappingContext;
 }) {
   const migration = review.migrationReview;
   const repair = review.repairReview;
@@ -2522,6 +2576,7 @@ function SemanticGroupReviewPanel({
               )}
             </CardContent>
           </Card>
+          {mappingContext?.mapping ? <MappingEditor context={mappingContext} /> : null}
         </>
       )}
 

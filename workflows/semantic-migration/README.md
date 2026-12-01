@@ -233,6 +233,12 @@ Each action item lists its options. A person picks one in the App (**Decide**); 
 - Options that edit the Metric View (set an expression, add, remove, or rename a measure, set the filter) wait for **Repair and recheck**. It runs the repair Job with `mode=decisions`: the edits are applied exactly as written, then the Metric View is deployed and its numbers checked again. Nothing is repaired automatically and nothing is retried. If a measure whose numbers matched before stops matching, the previous Metric View is restored and the decisions are marked `ROLLED_BACK`; removing or renaming a measure on purpose is not a regression. An edit that no longer fits the Metric View (it changed since, or a new name is taken) is left out and marked `STALE` with the reason.
 - **Ask Genie Code to draft a fix** sends only the named measures and the person's note to Genie Code. Its draft is saved under `_internal/drafts/` and never deployed: the App shows each measure change with **Use this**, which becomes an ordinary edit decision. A draft's other changes (source, joins, filter, dimensions) affect every measure, so they are shown but not offered.
 
+### 5. Change the table mapping, then rebuild the group
+
+The App's **Table mapping** panel shows each BI table of the group mapped to a Databricks table, with its grain, business keys, and column mappings (BI field: Databricks column, only where names differ). **Change** edits an entry and **Map …** adds one for a BI table the mapping does not have yet. Before saving, the App checks as the signed-in user that the Databricks table exists and has the key and mapped columns. The change is written to `groups/<group-slug>/mapping.yaml` and recorded, with who, when, why, and the entry before and after, in `mapping-changes.json`.
+
+**Rebuild this group** runs the Datasource semantic group Job for that group alone: the import (one Genie Code call), evaluation, repair, and number check, so it takes several minutes and replaces the candidate Metric View. The group's allowed tables follow the changed mapping. Decisions are kept: accepted ones stay settled, and edits applied before wait for Repair and recheck again, because the rebuilt Metric View does not have them. Mapping changes apply to this run; to keep them for later proposals, also change the uploaded table mapping.
+
 ## How Metric Views Are Evaluated
 
 Evaluation compares Tableau Metric IR with the candidate Metric View YAML and target profile. It currently evaluates definitions and execution, not Tableau-displayed values.

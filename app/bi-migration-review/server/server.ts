@@ -8,6 +8,15 @@ import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
 import { appendDecision, DECISIONS_FILE, decisionInputSchema, hasWorkForRepair, parseDecisions } from './decisions';
+import {
+  applyMappingEdit,
+  MAPPING_CHANGES_FILE,
+  MAPPING_FILE_NAME,
+  mappingEditSchema,
+  missingColumns,
+  parseMappingChanges,
+  type GroupMapping,
+} from './mapping';
 
 // Databricks Apps provide DATABRICKS_HOST at runtime; derive the URL used for workspace links from it.
 if (!process.env.DATABRICKS_WORKSPACE_URL && process.env.DATABRICKS_HOST) {
@@ -470,6 +479,16 @@ await createApp({
             job_parameters: z.object({
               proposal_run_id: z.string().min(1),
               approved_by: z.string().min(1),
+            }),
+          }),
+        },
+        // "Rebuild this group": build one group's Metric View again from its (changed) mapping.
+        semantic_group: {
+          params: z.object({
+            job_parameters: z.object({
+              workflow_run_id: z.string().min(1),
+              semantic_groups_index_path: z.string().startsWith('/Volumes/'),
+              group_selector: z.string().min(1),
             }),
           }),
         },
@@ -945,6 +964,7 @@ await createApp({
               .catch(() => null);
           const readText = async (artifactPath: string): Promise<string | null> =>
             volume.read(artifactPath).catch(() => null);
+          const groupFolder = `${runPath}/groups/${parsed.data.groupId}`;
           const [
             groupsIndex,
             migrationReview,
@@ -953,6 +973,9 @@ await createApp({
             migrationReviewHtml,
             repairReviewHtml,
             decisions,
+            mappingText,
+            mappingChanges,
+            groupManifest,
           ] = await Promise.all([
             readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
             readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
@@ -961,7 +984,32 @@ await createApp({
             readText(`${groupReportPath}/migration-review.html`),
             readText(`${groupReportPath}/repair-review.html`),
             readText(`${runPath}/groups/${parsed.data.groupId}/${DECISIONS_FILE}`),
+            readText(`${groupFolder}/${MAPPING_FILE_NAME}`),
+            readText(`${groupFolder}/${MAPPING_CHANGES_FILE}`),
+            readJson<{ datasources?: Array<{ datasource_name?: string; datasource_ir_path?: string }> }>(
+              `${groupFolder}/_internal/group-manifest.json`
+            ),
           ]);
+          // The BI tables of the group's datasources, for adding a table the mapping does not have yet.
+          type Relation = { relation_type?: string; name?: string; children?: Relation[] };
+          const tableNames = (relations: Relation[] = []): string[] =>
+            relations.flatMap((relation) => [
+              ...(relation.relation_type === 'table' && relation.name ? [relation.name] : []),
+              ...tableNames(relation.children),
+            ]);
+          const sourceTables = (
+            await Promise.all(
+              (groupManifest?.datasources ?? []).map(async (datasource) => {
+                const ir = datasource.datasource_ir_path
+                  ? await readJson<{ datasource_name?: string; relations?: Relation[] }>(datasource.datasource_ir_path)
+                  : null;
+                return tableNames(ir?.relations).map((table) => ({
+                  datasource: ir?.datasource_name ?? datasource.datasource_name ?? '',
+                  table,
+                }));
+              })
+            )
+          ).flat();
           const group = groupsIndex?.groups?.find((item) => item.group_id === parsed.data.groupId);
           if (!group) {
             response.status(404).json({ error: 'Semantic group was not found in this run.' });
@@ -973,6 +1021,9 @@ await createApp({
             migrationReview,
             repairReview,
             decisions: parseDecisions(decisions),
+            mapping: mappingText ? (parseYaml(mappingText) as GroupMapping) : null,
+            mappingChanges: parseMappingChanges(mappingChanges).changes,
+            sourceTables,
             reports: {
               migrationReviewHtml,
               repairReviewHtml,
@@ -1047,6 +1098,122 @@ await createApp({
             detail: error instanceof Error ? error.message : String(error),
           });
         }
+      });
+
+      // Change one table of the group's mapping, as the signed-in user; the table and columns must exist.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/mapping', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string; edit?: unknown };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        const edit = mappingEditSchema.safeParse(body.edit);
+        if (!params.success || !edit.success) {
+          response.status(400).json({
+            error: edit.success
+              ? 'A valid run folder and semantic group are required.'
+              : 'The mapping change is incomplete.',
+            detail: edit.success ? undefined : edit.error.issues.map((issue) => issue.message).join(' '),
+          });
+          return;
+        }
+        let tableColumns: string[];
+        try {
+          tableColumns = await appkit.asUser(request).run(async () => {
+            const client = getExecutionContext().client.toLegacyWorkspaceClient();
+            const table = await client.tables.get({ full_name: edit.data.target_table });
+            return (table.columns ?? []).flatMap((column) => (column.name ? [column.name] : []));
+          });
+        } catch (error) {
+          response.status(400).json({
+            error: `The Databricks table ${edit.data.target_table} was not found, or you cannot read it.`,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+        const lacking = missingColumns(edit.data, tableColumns);
+        if (lacking.length) {
+          response.status(400).json({
+            error: `${edit.data.target_table} has no column ${lacking.join(', ')}.`,
+            detail: `Its columns: ${tableColumns.join(', ')}.`,
+          });
+          return;
+        }
+        try {
+          const volume = volumeHandle(request);
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const groupFolder = `${runPath}/groups/${params.data.groupId}`;
+          const current = parseYaml(await volume.read(`${groupFolder}/${MAPPING_FILE_NAME}`)) as GroupMapping;
+          const { mapping, before, after } = applyMappingEdit(current, edit.data);
+          const changes = parseMappingChanges(
+            await volume.read(`${groupFolder}/${MAPPING_CHANGES_FILE}`).catch(() => null)
+          );
+          changes.changes.push({
+            id: randomUUID(),
+            datasource: edit.data.datasource,
+            table: edit.data.table,
+            before,
+            after,
+            note: edit.data.note,
+            changed_by: signedInUser(request) || 'unknown user',
+            changed_at: new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00'),
+          });
+          await volume.upload(`${groupFolder}/${MAPPING_FILE_NAME}`, stringifyYaml(mapping), { overwrite: true });
+          await volume.upload(`${groupFolder}/${MAPPING_CHANGES_FILE}`, `${JSON.stringify(changes, null, 2)}\n`, {
+            overwrite: true,
+          });
+          response.json({ mapping, mappingChanges: changes.changes });
+        } catch (error) {
+          response.status(403).json({
+            error:
+              'The mapping change was not saved. Saving needs write access to the semantic workflow output Volume.',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+
+      // Build one group's Metric View again from its mapping: import, evaluation, repair, and number check.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/rebuild', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        if (!params.success) {
+          response.status(400).json({ error: 'A valid run folder and semantic group are required.' });
+          return;
+        }
+        let jobParameters: { workflow_run_id: string; semantic_groups_index_path: string; group_selector: string };
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const indexPath = `${runPath}/_internal/semantic-groups-index.json`;
+          const index = JSON.parse(await volumeHandle(request).read(indexPath)) as {
+            workflow_run_id?: string;
+            groups?: SemanticRunGroup[];
+          };
+          const position = (index.groups ?? []).findIndex((group) => group.group_id === params.data.groupId);
+          if (position < 0) throw new Error('Semantic group was not found in this run.');
+          // The selector the migration Job gives each group: its position and name.
+          jobParameters = {
+            workflow_run_id: String(index.workflow_run_id ?? params.data.runId),
+            semantic_groups_index_path: indexPath,
+            group_selector: `${position}|${index.groups?.[position]?.display_name ?? params.data.groupId}`,
+          };
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
+          return;
+        }
+        const jobResult = await appkit.jobs('semantic_group').runNow({ job_parameters: jobParameters });
+        if (!jobResult.ok || !jobResult.data.run_id) {
+          response.status(502).json({ error: 'The semantic group Job could not be started.' });
+          return;
+        }
+        response.status(202).json({
+          runId: jobResult.data.run_id,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, jobResult.data.run_id),
+        });
       });
 
       // Apply the group's decisions: the repair Job edits the Metric View as decided, deploys it, and checks numbers.

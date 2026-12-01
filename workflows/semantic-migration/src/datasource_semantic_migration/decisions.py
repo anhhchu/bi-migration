@@ -102,6 +102,28 @@ def removed_by_decision(document: dict[str, Any] | None, patch: dict[str, Any] |
     return names | intended_changes(patch or {})[0]
 
 
+def reopen_after_rebuild(group_path: str | Path) -> int:
+    """After a group is built again (a changed mapping), its applied edits wait for Repair and recheck again: the new
+    Metric View does not have them. Accepted decisions stay settled. Returns the number of edits reopened."""
+    document = load_decisions(group_path)
+    reopened = 0
+    for decision in document["decisions"]:
+        if decision.get("status") == "APPLIED" and (decision.get("operation") or {}).get("op") in EDIT_OPS:
+            decision.update(status="DECIDED", reopened_by_rebuild=True)
+            reopened += 1
+    if reopened:
+        save_decisions(group_path, document)
+    return reopened
+
+
+def mapping_target_tables(mapping: dict[str, Any]) -> list[str]:
+    """The Databricks tables a group mapping maps, sorted; the tables its Metric View may read."""
+    return sorted({
+        str((entry.get("target") or {}).get("table")) for entry in (mapping or {}).get("table_mappings") or []
+        if (entry.get("target") or {}).get("table")
+    })
+
+
 def latest_decisions(document: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Each decision that is still the latest for at least one of its names."""
     latest = {id(decision): decision for decision in decided_names(document).values()}

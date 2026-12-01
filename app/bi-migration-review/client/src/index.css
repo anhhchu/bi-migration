@@ -2674,6 +2674,38 @@ button,
   flex: 1 1 20rem;
   margin: 0;
 }
+.mapping-editor__hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--db-neutral-700);
+}
+.mapping-editor__entries {
+  display: grid;
+  gap: var(--db-space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+}
+.mapping-editor__entries li {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  padding-block-start: var(--db-space-sm);
+  border-block-start: 0.0625rem solid var(--db-border);
+}
+.mapping-editor__add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-xs);
+  align-items: center;
+  font-size: 0.8125rem;
+}
+.mapping-editor__column {
+  display: flex;
+  gap: var(--db-space-xs);
+  align-items: center;
+}
 .action-edit {
   display: grid;
   gap: 0.25rem;

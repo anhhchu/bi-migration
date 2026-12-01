@@ -16,6 +16,8 @@ variables:
     description: Datasource semantic repair Job ID (the App runs it for "Repair and recheck")
   datasource_report_refresh_job_id:
     description: Datasource report refresh Job ID (the App runs it after a decision is saved)
+  datasource_semantic_group_job_id:
+    description: Datasource semantic group Job ID (the App runs it for "Rebuild this group" after a mapping change)
   datasource_semantic_migration_job_id:
     description: Workspace-managed datasource semantic migration Job ID
   datasource_semantic_volume_full_name:
@@ -68,6 +70,10 @@ resources:
         - name: ds-report-refresh-job
           job:
             id: ${var.datasource_report_refresh_job_id}
+            permission: CAN_MANAGE_RUN
+        - name: ds-semantic-group-job
+          job:
+            id: ${var.datasource_semantic_group_job_id}
             permission: CAN_MANAGE_RUN
         - name: semantic-workflows
           uc_securable:

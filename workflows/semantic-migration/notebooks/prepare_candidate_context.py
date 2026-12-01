@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from pyspark.sql import functions as F
 
-from datasource_semantic_migration.decisions import carry_forward
+from datasource_semantic_migration.decisions import carry_forward, mapping_target_tables, reopen_after_rebuild
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
 
@@ -116,6 +116,16 @@ group_internal_path = Path(group_manifest["internal_path"])
 carried = carry_forward(Path(group["group_path"]))
 if carried:
     print(f"Carried {len(carried['decisions'])} decision(s) from run {carried['decisions'][0]['carried_from']}")
+# A mapping changed in the App ("Rebuild this group"): the Metric View may read exactly the tables it maps now.
+mapped_tables = mapping_target_tables(mapping)
+if mapped_tables and mapped_tables != sorted(group_manifest["target_tables"]):
+    print(f"Mapping changed: target tables {sorted(group_manifest['target_tables'])} -> {mapped_tables}")
+    group_manifest["target_tables"] = mapped_tables
+    write_json_artifact(group_manifest, group_manifest_path)
+# Built again: edits applied to the previous Metric View wait for Repair and recheck again.
+reopened = reopen_after_rebuild(Path(group["group_path"])) if (Path(group["group_path"]) / "metric-view.yaml").is_file() else 0
+if reopened:
+    print(f"{reopened} applied edit(s) wait for Repair and recheck again on the rebuilt Metric View")
 
 target_profiles = []
 for target_table in group_manifest["target_tables"]:
