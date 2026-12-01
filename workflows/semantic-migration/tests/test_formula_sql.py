@@ -196,3 +196,14 @@ def test_fixed_and_table_lods_become_window_columns_computed_in_layers(translato
     windows = sorted(translator.usage["lods"].values(), key=lambda item: item[1])
     assert windows[0] == ("SIZE(COLLECT_SET(`Customer Name`) OVER (PARTITION BY `Metric Type`))", 1)
     assert windows[1][0].startswith("MAX(`__lod_") and windows[1][0].endswith("OVER ()") and windows[1][1] == 2
+
+
+def test_a_total_of_a_table_lod_is_its_value_and_constants_are_values(translator):
+    lod = translator.measure_reference(_measure("{SUM([Amount])} / {SUM([Amount]) / SUM([Amount])}", "LOD_TABLE"))[0]
+    assert lod.startswith("MAX(") and "SUM(" not in lod.replace("MAX(", "")
+    explicit = translator.measure_reference(_measure("SUM(1) <> SUM({FIXED: SUM([Amount])})", "ROW_LEVEL"))[0]
+    assert explicit.startswith("SUM(1) <> MAX(")
+    assert translator.measure_reference(_measure("10", "ROW_LEVEL"))[0] == "MAX(10)"
+    assert translator.measure_reference(_measure("1", "ROW_LEVEL"))[0] == "SUM(1)"
+    with pytest.raises(Untranslatable, match="FIXED LOD over its dimension"):
+        translator.measure_reference(_measure("{FIXED [Customer]: SUM([Amount])}", "LOD_FIXED"))

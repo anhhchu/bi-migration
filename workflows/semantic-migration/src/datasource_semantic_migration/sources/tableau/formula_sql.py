@@ -238,7 +238,7 @@ class FormulaTranslator:
         # name -> (window SQL, layer); the reference rows need them computed first (see number_check).
         return {
             "nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0, "relations": set(), "lods": {},
-            "parameter_names": set(),
+            "parameter_names": set(), "lod_column_reads": 0,
         }
 
     def field_column(self, field: dict[str, Any]) -> str:
@@ -453,6 +453,7 @@ class FormulaTranslator:
         that reads another LOD's column is computed in a later layer.
         """
         kind = None
+        columns_before = self.usage["columns"]
         if position < len(tokens) and tokens[position][0] == "WORD" and tokens[position][1].upper() in {"FIXED", "INCLUDE", "EXCLUDE"}:
             kind = tokens[position][1].upper()
             position += 1
@@ -471,6 +472,8 @@ class FormulaTranslator:
             position += 1
         known_before = dict(self.usage["lods"])
         expression, position, _ = self._sequence(tokens, position, depth=depth, seen=seen, stop={"}"})
+        # Columns read only inside an LOD do not make the measure row-level (see measure_reference).
+        self.usage["lod_column_reads"] = self.usage.get("lod_column_reads", 0) + self.usage["columns"] - columns_before
         if position >= len(tokens) or tokens[position] != ("SYMBOL", "}"):
             raise Untranslatable("unbalanced braces")
         window = windowed(expression, partition)
@@ -497,6 +500,26 @@ class FormulaTranslator:
             if tokens[position][1] == ")":
                 return arguments, position + 1
             position += 1
+
+    def _totals_of_table_lods(self, sql: str) -> str:
+        """SUM/AVG/MIN/MAX of only table-scoped LOD columns is that LOD's single value (Tableau totals an LOD over
+        its own values, so SUM({SUM([Sales])}) is total sales, not total sales times the row count)."""
+        # Table-scoped: no PARTITION BY (an LOD read inside it is its own column).
+        table_lods = {name for name, (window, _) in self.usage["lods"].items() if "PARTITION BY" not in window}
+        if not table_lods:
+            return sql
+        output, position = [], 0
+        for match in re.finditer(r"\b(SUM|AVG|MIN|MAX)\s*\(", sql, flags=re.IGNORECASE):
+            if match.start() < position:
+                continue
+            closing = _closing_parenthesis(sql, match.end() - 1)
+            argument = sql[match.end(): closing]
+            columns = set(re.findall(r"`([^`]+)`", argument))
+            if columns and columns <= table_lods:
+                output.append(sql[position: match.start()] + "MAX(" + argument + ")")
+                position = closing + 1
+        output.append(sql[position:])
+        return "".join(output)
 
     def measure_reference(self, source_measure: dict[str, Any]) -> tuple[str, str, bool]:
         """(reference SQL, aggregate family, trusted) for one parsed source measure, or Untranslatable.
@@ -528,7 +551,8 @@ class FormulaTranslator:
         semantic_type = str((expression.get("classification") or {}).get("semantic_type") or "")
         if semantic_type == "TABLE_CALCULATION":
             raise Untranslatable("table calculations depend on the worksheet layout")
-        translated = self.translate(str(expression.get("formula") or ""))
+        formula = str(expression.get("formula") or "")
+        translated = self._totals_of_table_lods(self.translate(formula))
         usage = self.usage
         # LOD references are evidence for people, never for automatic fixes.
         trusted = not (usage["nested_calculations"] or usage["parameters"] or usage["date_logic"] or usage.get("lod"))
@@ -536,9 +560,15 @@ class FormulaTranslator:
         # through the calculations it references.
         if SQL_AGGREGATE_PATTERN.search(translated):
             return translated, "CALCULATION", trusted
-        # Built from parameters and no column (Selected Year = [Year]): one chosen value, which a total would
-        # multiply by the row count. A plain literal such as Number of Records = 1 still counts rows.
-        if not usage["columns"] and usage["parameters"]:
+        outside_lods = usage["columns"] - usage.get("lod_column_reads", 0)
+        if not outside_lods and usage["lods"]:
+            # Only LOD values: Tableau totals an LOD over its own values, not over every row.
+            if all("PARTITION BY" not in window for name, (window, _) in usage["lods"].items() if f"`{name}`" in translated):
+                return f"MAX({translated})", "CALCULATION", trusted
+            raise Untranslatable("a total of a FIXED LOD over its dimension values is not supported yet")
+        # Built from parameters or constants and no column (Selected Year = [Year], a target of 10): one value,
+        # which a total would multiply by the row count. Number of Records = 1 is the exception: it counts rows.
+        if not usage["columns"] and formula.strip() != "1":
             return f"MAX({translated})", "CALCULATION", trusted
         # Row-level calculations are totalled with SUM, Tableau's default for numeric measures.
         return f"SUM({translated})", "CALCULATION", trusted
