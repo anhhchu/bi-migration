@@ -213,6 +213,18 @@ def derived_columns(source_sql: str, bound: dict[str, str]) -> dict[str, str]:
     lineage = source_lineage(source_sql)
     raw_to_extract = {raw: bound[output] for output, raw in lineage.items() if output in bound}
     raw_to_extract.update({column_key(output): extract for output, extract in bound.items()})
+    # Expressions of other bound output columns (s.net_amount_cents / 100.0 AS sales): where an item repeats
+    # one, it reads that column (SUM(s.net_amount_cents / 100.0) OVER (...) is SUM(sales) OVER (...)).
+    known: list[tuple[int, str, str]] = []
+    for item in _select_list(source_sql):
+        alias = re.search(r"\s+AS\s+(`[^`]+`|[A-Za-z_]\w*)\s*$", item, flags=re.IGNORECASE)
+        if not alias:
+            continue
+        output, expression = _unquote(alias.group(1)), item[: alias.start()].strip()
+        if output in bound and not re.fullmatch(r"(?:\w+\.)?`?\w+`?", expression):
+            pattern = r"(?<![\w.`])" + r"\s*".join(re.escape(token) for token in expression.split()) + r"(?![\w`])"
+            known.append((len(expression), pattern, bound[output]))
+    known.sort(reverse=True)
     derived = {}
     for item in _select_list(source_sql):
         alias_match = re.search(r"\s+AS\s+(`[^`]+`|[A-Za-z_]\w*)\s*$", item, flags=re.IGNORECASE)
@@ -223,6 +235,14 @@ def derived_columns(source_sql: str, bound: dict[str, str]) -> dict[str, str]:
         if output in bound or re.fullmatch(r"(?:\w+\.)?`?\w+`?", expression):
             continue
         unresolved = False
+        # Stand-ins are string literals, so the column rewrite below leaves them alone.
+        stand_ins: list[str] = []
+        for _, pattern, column in known:
+            def stand_in(match: re.Match, column: str = column, stand_ins: list[str] = stand_ins) -> str:
+                stand_ins.append(quote(column))
+                return f"'\x00{len(stand_ins) - 1}\x00'"
+
+            expression = re.sub(pattern, stand_in, expression, flags=re.IGNORECASE)
 
         def replace(match: re.Match) -> str:
             nonlocal unresolved
@@ -241,6 +261,7 @@ def derived_columns(source_sql: str, bound: dict[str, str]) -> dict[str, str]:
             piece if index % 2 else re.sub(r"(?<![\w`.])(`?[A-Za-z_]\w*`?\.)?(`[^`]+`|[A-Za-z_]\w*)(?![\w`])", replace, piece)
             for index, piece in enumerate(pieces)
         )
+        rewritten = re.sub(r"'\x00(\d+)\x00'", lambda match, stand_ins=stand_ins: stand_ins[int(match.group(1))], rewritten)
         if not unresolved:
             derived[output] = rewritten
     return derived
@@ -392,6 +413,63 @@ def renamed_measures(
     return paired
 
 
+YEAR_RANGE = range(1900, 2101)
+
+
+def _shift_date_text(text: str, years: int) -> str | None:
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(.*)", text)
+    if not match:
+        return None
+    year, month, day = int(match.group(1)) + years, int(match.group(2)), int(match.group(3))
+    if (month, day) == (2, 29) and not (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)):
+        day = 28
+    return f"{year:04d}-{month:02d}-{day:02d}{match.group(4)}"
+
+
+def shift_parameter_value(value: Any, years: int) -> str | None:
+    """A date or year parameter value moved by whole years, in its own notation, or None for other values.
+
+    Tableau writes #2021-10-01# or 2024; Metric Views write DATE'2021-10-01', '2021-10-01', or 2024.
+    """
+    text = str(value if value is not None else "").strip()
+    for pattern, template in (
+        (r"#(.+)#", "#{}#"), (r"DATE\s*'(.+)'", "DATE'{}'"), (r"TIMESTAMP\s*'(.+)'", "TIMESTAMP'{}'"), (r"'(.+)'", "'{}'"),
+    ):
+        match = re.fullmatch(pattern, text, flags=re.IGNORECASE)
+        if match:
+            shifted = _shift_date_text(match.group(1), years)
+            return template.format(shifted) if shifted else None
+    if re.fullmatch(r"\d{4}", text) and int(text) in YEAR_RANGE:
+        return str(int(text) + years)
+    return None
+
+
+def pair_parameters(tableau_parameters: list[dict[str, Any]], metric_view_parameters: list[dict[str, Any]]) -> dict[str, str]:
+    """Tableau parameter name -> Metric View parameter name, for date and year parameters only.
+
+    By the same snake_case name, else by the one Metric View parameter with the same default value; a
+    parameter with no single counterpart is left out, so its measures are not shifted on one side only.
+    """
+    def key(value: Any) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", str(value or "").casefold()).strip("_")
+
+    def plain(value: Any) -> str:
+        text = str(value if value is not None else "").strip()
+        match = re.fullmatch(r"(?:DATE|TIMESTAMP)?\s*['#](.+)['#]", text, flags=re.IGNORECASE)
+        return match.group(1) if match else text
+
+    pairs = {}
+    for parameter in tableau_parameters or []:
+        if shift_parameter_value(parameter.get("default_value"), 0) is None:
+            continue
+        by_name = [item for item in metric_view_parameters or [] if key(item.get("name")) == key(parameter.get("name"))]
+        by_value = [item for item in metric_view_parameters or [] if plain(item.get("default")) == plain(parameter.get("default_value"))]
+        match = by_name if len(by_name) == 1 else by_value if len(by_value) == 1 else []
+        if match:
+            pairs[str(parameter.get("name"))] = str(match[0]["name"])
+    return pairs
+
+
 MEMBER_COLUMN = "_member"
 
 
@@ -476,7 +554,7 @@ def combines_members(source_sql: str, members: list[dict[str, Any]], group_mappi
     """
     if len(members) < 2:
         return False
-    return set(index for index in branch_members(source_sql, members, group_mapping) if index is not None) == set(range(len(members)))
+    return {index for index in branch_members(source_sql, members, group_mapping) if index is not None} == set(range(len(members)))
 
 
 def member_labels(

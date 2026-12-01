@@ -30,8 +30,10 @@ from .parity import (
     parity_summary,
     plan_measures,
     quote,
+    pair_parameters,
     renamed_measures,
     rewrite_join_references,
+    shift_parameter_value,
     same_relation,
     relation_name,
     safe_column_names,
@@ -174,6 +176,140 @@ def prepare_extract(spark: Any, *, group_path: Path, catalog: str, staging_schem
         record = {"status": "LOADED", **members[0], "members": members, "recorded_at": _now()}
     write_extract_record(internal_path, record)
     return record
+
+
+def with_lod_columns(relation: str, plans: list[dict[str, Any]]) -> str:
+    """The reference rows with the LOD columns the plans read, one layer at a time (an LOD of an LOD later)."""
+    columns: dict[str, tuple[str, int]] = {}
+    for plan in plans:
+        columns.update({name: (value[0], int(value[1])) for name, value in (plan.get("lod_columns") or {}).items()})
+    for layer in sorted({layer for _, layer in columns.values()}):
+        items = ", ".join(f"{window} AS {quote(name)}" for name, (window, level) in sorted(columns.items()) if level == layer)
+        relation = f"(SELECT *, {items} FROM {relation}) AS lod_layer_{layer}"
+    return relation
+
+
+MAXIMUM_PARAMETER_SHIFTS = 12
+
+
+def _compare_with_data_parameter_values(
+    spark: Any,
+    *,
+    result: dict[str, Any],
+    plans: list[dict[str, Any]],
+    source_measures: list[dict[str, Any]],
+    datasource_irs: list[dict[str, Any]],
+    extract_columns: list[str],
+    parameters_used: dict[tuple[int, str], set[str]],
+    metric_view: dict[str, Any],
+    source_sql: str,
+    shadow_view: str,
+    extract_table: str,
+    output_columns: list[tuple[str, str]],
+    binding: dict[str, Any],
+    dimensions: list[dict[str, str]],
+    run: Any,
+) -> None:
+    """Measures empty on both sides with the saved parameter values, compared again with values that select data.
+
+    Only date and year parameters move, all by the same number of years so their ranges keep their shape, on
+    both sides (Tableau's and the Metric View's parameters, paired by pair_parameters). The first shift that gives
+    the Tableau reference a value is used, from the latest data back; the outcome records the values.
+    """
+    plan_by_measure = {plan["measure"]: plan for plan in plans}
+    definitions = {(item["_definition"], normalized_name(item.get("display_name"))): item for item in source_measures}
+    mv_parameters = list(metric_view.get("parameters") or [])
+    pending = []
+    for outcome in result["outcomes"]:
+        plan = plan_by_measure.get(outcome["measure"])
+        if outcome.get("reason_code") != "EMPTY_EVERYWHERE" or not plan or plan.get("source_definition") is None:
+            continue
+        key = (plan["source_definition"], normalized_name(plan.get("source_measure")))
+        tableau_parameters = {item.get("name"): item for item in datasource_irs[plan["source_definition"]].get("parameters", [])}
+        pairs = pair_parameters(list(tableau_parameters.values()), mv_parameters)
+        shiftable = {name for name in parameters_used.get(key, set())
+                     if shift_parameter_value((tableau_parameters.get(name) or {}).get("default_value"), 0) is not None}
+        if shiftable and shiftable <= set(pairs) and key in definitions:
+            pending.append((plan, key, pairs))
+    if not pending:
+        return
+    # Years the data covers, from the date columns of the extract.
+    date_columns = [binding["bound"][name] for name, data_type in output_columns
+                    if name in binding["bound"] and data_type.lower().startswith(("date", "timestamp"))]
+    if not date_columns:
+        return
+    row = spark.sql(
+        "SELECT " + ", ".join(f"MIN(YEAR({quote(column)})) AS a{index}, MAX(YEAR({quote(column)})) AS b{index}"
+                              for index, column in enumerate(sorted(set(date_columns))))
+        + f" FROM {extract_table}"
+    ).collect()[0].asDict()
+    years = [value for value in row.values() if value is not None]
+    if not years:
+        return
+    parameter_years = []
+    for _, key, _ in pending:
+        for item in datasource_irs[key[0]].get("parameters", []):
+            match = re.search(r"(\d{4})", str(item.get("default_value") or ""))
+            if match and shift_parameter_value(item.get("default_value"), 0) is not None:
+                parameter_years.append(int(match.group(1)))
+    if not parameter_years:
+        return
+    shifts = [target - max(parameter_years) for target in range(max(years) + 5, min(years) - 1, -1)]
+    shifts = [shift for shift in dict.fromkeys(shifts) if shift][:MAXIMUM_PARAMETER_SHIFTS]
+    trial_view = shadow_view.replace("`", "") + "_parameters"
+    for shift in shifts:
+        if not pending:
+            break
+        shifted_irs = []
+        for ir in datasource_irs:
+            copy_ir = {**ir, "parameters": [
+                {**item, "default_value": shift_parameter_value(item.get("default_value"), shift) or item.get("default_value")}
+                for item in ir.get("parameters", [])
+            ]}
+            shifted_irs.append(FormulaTranslator(copy_ir, extract_columns))
+        trials = []
+        for plan, key, pairs in pending:
+            translator = shifted_irs[key[0]]
+            try:
+                reference_sql, family, _ = translator.measure_reference(definitions[key])
+            except ValueError:
+                continue
+            trials.append(({**plan, "reference_sql": reference_sql, "family": family, "trusted": False,
+                            "lod_columns": dict(translator.usage.get("lods") or {})}, key, pairs))
+        if not trials:
+            continue
+        # The Tableau side first: only trials whose reference now has a value are compared.
+        probe = comparison_queries(shadow_view=trial_view, extract_table=with_lod_columns(extract_table, [t[0] for t in trials]),
+                                   plans=[t[0] for t in trials], dimension=None)
+        values = spark.sql(probe["reference"]).collect()[0].asDict()
+        live = [trial for index, trial in enumerate(trials) if values.get(f"m{index}") is not None]
+        if not live:
+            continue
+        moved = {item["name"]: item for item in mv_parameters}
+        names = {mv_name for _, _, pairs in live for mv_name in pairs.values()}
+        shifted_view = {**metric_view, "parameters": [
+            {**item, "default": shift_parameter_value(item.get("default"), shift) or item.get("default")} if item["name"] in names else item
+            for item in moved.values()
+        ]}
+        spark.sql(create_metric_view_sql(trial_view, shadow_metric_view(shifted_view, source_sql)))
+        try:
+            live_plans = [trial[0] for trial in live]
+            comparisons = [run(live_plans, dimension, view=".".join(quote(part) for part in trial_view.split("."))) for dimension in [None, *dimensions]]
+        finally:
+            spark.sql(f"DROP VIEW IF EXISTS {'.'.join(quote(part) for part in trial_view.split('.'))}")
+        replaced = {outcome["measure"]: outcome for outcome in measure_outcomes(live_plans, comparisons)}
+        for index, outcome in enumerate(result["outcomes"]):
+            if outcome["measure"] in replaced:
+                trial = next(item for item in live if item[0]["measure"] == outcome["measure"])
+                values_used = {
+                    tableau: shift_parameter_value(next((p.get("default_value") for p in datasource_irs[trial[1][0]].get("parameters", [])
+                                                         if p.get("name") == tableau), None), shift)
+                    for tableau in trial[2]
+                }
+                result["outcomes"][index] = {**replaced[outcome["measure"]], "parameter_shift_years": shift,
+                                             "parameter_values": {k: v for k, v in values_used.items() if v}}
+        done = {trial[0]["measure"] for trial in live}
+        pending = [item for item in pending if item[0]["measure"] not in done]
 
 
 def rewrite_alternatives(expression: str) -> list[str]:
@@ -366,10 +502,11 @@ def run_number_check(
         primary = members[0].get("datasource_id")
         ordered = sorted(manifest["datasources"], key=lambda item: item["datasource_id"] != primary)
         member_by_datasource = {member.get("datasource_id"): index for index, member in enumerate(members)}
-        source_measures, translators = [], []
+        source_measures, translators, datasource_irs = [], [], []
         defined_by: dict[str, set[int]] = {}
         for position, item in enumerate(ordered):
-            translators.append(FormulaTranslator(_read(item["datasource_ir_path"]), extract_columns))
+            datasource_irs.append(_read(item["datasource_ir_path"]))
+            translators.append(FormulaTranslator(datasource_irs[-1], extract_columns))
             for measure in _read(item["metric_ir_path"])["measures"]:
                 source_measures.append(
                     {
@@ -386,13 +523,16 @@ def run_number_check(
         renamed = renamed_measures(metric_view, source_measures, import_result.get("renamed"))
         result["renamed"] = {name: item.get("display_name") for name, item in renamed.items()}
         relations_used: dict[tuple[int, str], set[str]] = {}
+        lods_used: dict[tuple[int, str], dict[str, tuple[str, int]]] = {}
+        parameters_used: dict[tuple[int, str], set[str]] = {}
 
         def reference_for(measure: dict[str, Any]) -> tuple[Any, ...]:
             translator = translators[measure["_definition"]]
             reference = translator.measure_reference(measure)
-            relations_used[(measure["_definition"], normalized_name(measure.get("display_name")))] = set(
-                translator.usage.get("relations") or ()
-            )
+            key = (measure["_definition"], normalized_name(measure.get("display_name")))
+            relations_used[key] = set(translator.usage.get("relations") or ())
+            lods_used[key] = dict(translator.usage.get("lods") or {})
+            parameters_used[key] = set(translator.usage.get("parameter_names") or ())
             return reference
 
         plans = plan_measures(
@@ -419,6 +559,11 @@ def run_number_check(
             plan["reference_members"] = sorted(
                 defined_by.get(normalized_name(plan.get("source_measure") or plan["measure"])) or everyone
             )
+
+        # LOD columns each reference reads, computed on the reference rows before comparing.
+        for plan in plans:
+            if plan["comparable"] and plan.get("source_definition") is not None:
+                plan["lod_columns"] = lods_used.get((plan["source_definition"], normalized_name(plan.get("source_measure"))), {})
 
         # Members that are tables of one Tableau datasource: each reference covers the table its fields come from.
         for plan in plans:
@@ -464,15 +609,15 @@ def run_number_check(
         chosen = choose_dimensions(dimensions, distinct_counts)
         result["dimensions"] = chosen
 
-        def run(subset: list[dict[str, Any]], dimension: dict[str, str] | None) -> dict[str, Any]:
+        def run(subset: list[dict[str, Any]], dimension: dict[str, str] | None, view: str = shadow_view) -> dict[str, Any]:
             merged: dict[str, Any] = {}
             by_members: dict[tuple[int, ...], list[dict[str, Any]]] = {}
             for plan in subset:
                 by_members.setdefault(tuple(plan.get("reference_members") or everyone), []).append(plan)
             for member_indexes, group_plans in by_members.items():
                 queries = comparison_queries(
-                    shadow_view=shadow_view, extract_table=reference_relation(member_indexes), plans=group_plans,
-                    dimension=dimension,
+                    shadow_view=view, extract_table=with_lod_columns(reference_relation(member_indexes), group_plans),
+                    plans=group_plans, dimension=dimension,
                 )
                 candidate_rows = [item.asDict() for item in spark.sql(queries["candidate"]).collect()]
                 reference_rows = [item.asDict() for item in spark.sql(queries["reference"]).collect()]
@@ -503,6 +648,15 @@ def run_number_check(
                 )
         result["plans"] = plans
         result["outcomes"] = measure_outcomes(plans, comparisons)
+        try:
+            _compare_with_data_parameter_values(
+                spark, result=result, plans=plans, source_measures=source_measures, datasource_irs=datasource_irs,
+                extract_columns=extract_columns, parameters_used=parameters_used, metric_view=shadow_definition,
+                source_sql=source_sql, shadow_view=shadow_view, extract_table=extract_table, output_columns=output_columns,
+                binding=binding, dimensions=chosen, run=run,
+            )
+        except Exception as error:  # noqa: BLE001 - the saved-value results stand
+            result["parameter_search_error"] = str(error)[:500]
         if search_rewrites:
             # Alternatives are checked against the combined rows, so only for measures that cover every member.
             whole = [plan for plan in plans if tuple(plan.get("reference_members") or everyone) == everyone]

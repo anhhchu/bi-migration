@@ -2,16 +2,18 @@ from datetime import date
 
 from datasource_semantic_migration.parity import (
     bind_columns,
-    branch_members,
     branch_literals,
+    branch_members,
     branch_table,
     choose_dimensions,
     combines_members,
     compare_results,
     comparison_queries,
+    derived_columns,
     measure_outcomes,
     member_labels,
     member_relation_sql,
+    pair_parameters,
     parity_summary,
     plan_measures,
     relation_name,
@@ -20,6 +22,7 @@ from datasource_semantic_migration.parity import (
     same_relation,
     shadow_metric_view,
     shadow_source_sql,
+    shift_parameter_value,
     source_lineage,
     union_branches,
     with_parameter_defaults,
@@ -131,8 +134,6 @@ def test_extract_columns_get_unique_delta_safe_names():
 
 
 def test_candidate_computed_columns_are_recomputed_from_the_extract():
-    from datasource_semantic_migration.parity import derived_columns
-
     source = (
         "SELECT s.business_valid_from AS order_date, s.fulfilled_date AS ship_date, s.mode AS ship_mode, "
         "DATE_ADD(s.business_valid_from, 1460) AS order_date_shifted, DATEDIFF(s.fulfilled_date, s.business_valid_from) AS days, "
@@ -353,3 +354,41 @@ def test_tables_of_one_datasource_are_matched_by_object_id_or_name():
     assert member_labels(source, members, mapping, ["record_type"]) == {
         "record_type": "CASE `_member` WHEN 0 THEN 'store' WHEN 1 THEN 'employee' END"
     }
+
+
+def test_a_computed_column_built_from_other_source_columns_is_rebuilt_from_them():
+    source = (
+        "SELECT s.business_valid_from AS order_date, s.net_amount_cents / 100.0 AS sales, "
+        "(s.net_amount_cents - s.cost_amount_cents) / 100.0 AS profit, "
+        "SUM(s.net_amount_cents / 100.0) OVER (PARTITION BY YEAR(s.business_valid_from)) AS sales_year_total, "
+        "SUM((s.net_amount_cents - s.cost_amount_cents) / 100.0) OVER (PARTITION BY YEAR(s.business_valid_from)) AS profit_year_total, "
+        "SUM(s.discount_cents) OVER () AS discount_total FROM main.sales.lines s"
+    )
+    derived = derived_columns(source, {"order_date": "Order Date", "sales": "Sales", "profit": "Profit"})
+    assert derived["sales_year_total"] == "SUM(`Sales`) OVER (PARTITION BY YEAR(`Order Date`))"
+    assert derived["profit_year_total"] == "SUM(`Profit`) OVER (PARTITION BY YEAR(`Order Date`))"
+    # A column no bound column explains stays unbound.
+    assert "discount_total" not in derived
+
+
+def test_date_and_year_parameters_shift_together_and_pair_one_to_one():
+    assert shift_parameter_value("#2021-10-01#", 3) == "#2024-10-01#"
+    assert shift_parameter_value("DATE'2020-02-29'", 1) == "DATE'2021-02-28'"
+    assert shift_parameter_value("2024", -1) == "2023"
+    assert shift_parameter_value("'Prior Period'", 1) is None and shift_parameter_value("10", 1) is None
+
+    tableau = [
+        {"name": "Minimum Date", "default_value": "#2021-10-01#"},
+        {"name": "Year P", "default_value": "2024"},
+        {"name": "Region", "default_value": '"East"'},
+        {"name": "Start", "default_value": "#2020-01-01#"},
+    ]
+    metric_view = [
+        {"name": "min_date", "default": "'2021-10-01'"},
+        {"name": "year_p", "default": "2024"},
+        {"name": "region", "default": "'East'"},
+        {"name": "start_a", "default": "DATE'2020-01-01'"},
+        {"name": "start_b", "default": "DATE'2020-01-01'"},
+    ]
+    # Same name, or one equal default; strings never shift; two equal defaults are ambiguous.
+    assert pair_parameters(tableau, metric_view) == {"Minimum Date": "min_date", "Year P": "year_p"}

@@ -59,7 +59,7 @@ def test_common_formulas_translate(translator, formula, expected):
 @pytest.mark.parametrize(
     ("formula", "reason"),
     [
-        ("{ FIXED [Customer] : SUM([Amount]) }", "LOD"),
+        ("{ INCLUDE [Customer] : SUM([Amount]) }", "INCLUDE"),
         ("RUNNING_SUM(SUM([Amount]))", "table calculation"),
         ("[Other Source].[Amount]", "another datasource"),
         ("REGEXP_MATCH([Customer], 'a')", "not supported"),
@@ -87,8 +87,8 @@ def test_measure_references_total_row_level_calculations_once(translator):
     assert translator.measure_reference(_measure("[Calculation_3]", "ROW_LEVEL"))[0].startswith("(SUM(")
     field = {"expression": {"kind": "field_aggregate", "field_id": "[Amount]"}, "aggregation": "AVG"}
     assert translator.measure_reference(field) == ("AVG(`Amount`)", "AVG", True)
-    with pytest.raises(Untranslatable, match="LOD"):
-        translator.measure_reference(_measure("x", "LOD_FIXED"))
+    with pytest.raises(Untranslatable, match="EXCLUDE"):
+        translator.measure_reference(_measure("{EXCLUDE [Customer]: SUM([Amount])}", "LOD_EXCLUDE"))
 
 
 def test_formulas_name_fields_by_id_even_when_a_calculation_has_the_same_caption():
@@ -180,3 +180,19 @@ def test_the_tables_a_measure_reads_are_recorded():
         {"aggregation": "ROW_COUNT", "expression": {"kind": "field_aggregate", "field_id": "[__tableau_internal_object_id__].[stores_0715]"}}
     )
     assert translator.usage["relations"] == {"stores_0715"}
+
+
+def test_fixed_and_table_lods_become_window_columns_computed_in_layers(translator):
+    reference, _family, trusted = translator.measure_reference(
+        _measure("COUNT(IF [Order Date] = {MAX([Order Date])} THEN [Customer] END)", "ROW_LEVEL")
+    )
+    lods = translator.usage["lods"]
+    assert len(lods) == 1 and not trusted
+    (name, (window, layer)), = lods.items()
+    assert window == "MAX((DATEADD(YEAR, 4, `Order Date`))) OVER ()" and layer == 1
+    assert reference == f"COUNT(CASE WHEN (DATEADD(YEAR, 4, `Order Date`)) = `{name}` THEN `Customer Name` END)"
+
+    translator.measure_reference(_measure("{MAX({FIXED [Metric Type]: COUNTD([Customer])})}", "LOD_FIXED"))
+    windows = sorted(translator.usage["lods"].values(), key=lambda item: item[1])
+    assert windows[0] == ("SIZE(COLLECT_SET(`Customer Name`) OVER (PARTITION BY `Metric Type`))", 1)
+    assert windows[1][0].startswith("MAX(`__lod_") and windows[1][0].endswith("OVER ()") and windows[1][1] == 2

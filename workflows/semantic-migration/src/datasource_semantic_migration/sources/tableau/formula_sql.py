@@ -8,6 +8,7 @@ translation never guesses. It is independent of the Genie import, so agreement o
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Callable
 
@@ -30,6 +31,48 @@ OPERATORS = {"+", "-", "*", "/", "%", "=", "<", ">", "<=", ">=", "!=", "<>", ","
 SQL_AGGREGATE_PATTERN = re.compile(
     r"\b(SUM|AVG|COUNT|MIN|MAX|MEDIAN|STDDEV_SAMP|STDDEV_POP|VAR_SAMP|VAR_POP)\s*\(", re.IGNORECASE
 )
+
+
+def _closing_parenthesis(text: str, opening: int) -> int:
+    """The index of the parenthesis that closes the one at `opening`, outside quoted text."""
+    depth, quote_character = 0, None
+    for index in range(opening, len(text)):
+        character = text[index]
+        if quote_character:
+            if character == quote_character and text[index - 1] != "\\":
+                quote_character = None
+        elif character in "'`":
+            quote_character = character
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    raise ValueError("unbalanced parentheses")
+
+
+def windowed(expression: str, partition: list[str]) -> str:
+    """Every aggregate in an aggregate expression computed over a window: Tableau's FIXED LOD as a row value.
+
+    SUM(a) / SUM(b) at [Region] becomes SUM(a) OVER (PARTITION BY region) / SUM(b) OVER (PARTITION BY region).
+    COUNT(DISTINCT x) is not a window function in Databricks, so it is the size of the window's set of values.
+    """
+    window = f"OVER (PARTITION BY {', '.join(partition)})" if partition else "OVER ()"
+    output, position = [], 0
+    for match in SQL_AGGREGATE_PATTERN.finditer(expression):
+        if match.start() < position:
+            continue  # Inside an aggregate already windowed (aggregates do not nest in Tableau).
+        closing = _closing_parenthesis(expression, match.end() - 1)
+        call = expression[match.start(): closing + 1]
+        distinct = re.fullmatch(r"COUNT\s*\(\s*DISTINCT\s+(.+)\)", call, flags=re.IGNORECASE | re.DOTALL)
+        output.append(expression[position: match.start()])
+        output.append(f"SIZE(COLLECT_SET({distinct.group(1)}) {window})" if distinct else f"{call} {window}")
+        position = closing + 1
+    if not output:
+        raise Untranslatable("an LOD expression without an aggregate is not supported")
+    output.append(expression[position:])
+    return "".join(output)
 
 
 class Untranslatable(ValueError):
@@ -191,8 +234,12 @@ class FormulaTranslator:
 
     @staticmethod
     def _new_usage() -> dict[str, Any]:
-        # relations: the Tableau tables (object IDs) whose fields the formula reads.
-        return {"nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0, "relations": set()}
+        # relations: the Tableau tables (object IDs) whose fields the formula reads. lods: the LOD columns it reads,
+        # name -> (window SQL, layer); the reference rows need them computed first (see number_check).
+        return {
+            "nested_calculations": 0, "parameters": 0, "date_logic": False, "columns": 0, "relations": set(), "lods": {},
+            "parameter_names": set(),
+        }
 
     def field_column(self, field: dict[str, Any]) -> str:
         for name in (field.get("name"), field.get("remote_name")):
@@ -257,6 +304,8 @@ class FormulaTranslator:
     def _parameter(self, name: str) -> str:
         self.usage["parameters"] += 1
         parameter = self.parameters.get(name.casefold())
+        if parameter is not None:
+            self.usage["parameter_names"].add(str(parameter.get("name")))
         if parameter is None or parameter.get("default_value") in (None, ""):
             raise Untranslatable(f"parameter {name} has no default value")
         value = str(parameter["default_value"]).strip()
@@ -282,8 +331,12 @@ class FormulaTranslator:
             kind, value = tokens[position]
             if kind == "SYMBOL" and value in stop:
                 break
-            if kind == "SYMBOL" and value in "{}":
-                raise Untranslatable("LOD expressions are not supported yet")
+            if kind == "SYMBOL" and value == "{":
+                parts.append(self._lod(tokens, position + 1, depth=depth, seen=seen))
+                position = self._lod_end
+                continue
+            if kind == "SYMBOL" and value == "}":
+                raise Untranslatable("unbalanced braces")
             if kind == "FIELD_REF":
                 is_qualified = (
                     position + 2 < len(tokens)
@@ -392,6 +445,43 @@ class FormulaTranslator:
             index += 1
         return " ".join(output)
 
+    def _lod(self, tokens: list[tuple[str, str]], position: int, *, depth: int, seen: frozenset[str]) -> str:
+        """A FIXED or table-scoped LOD ({FIXED [Hour]: COUNT([id])}, {MAX([d])}) as a precomputed column.
+
+        Returns the quoted column name and leaves the position after '}' in self._lod_end. The column is the
+        aggregate computed over a window partitioned by the FIXED dimensions (none for table scope); an LOD
+        that reads another LOD's column is computed in a later layer.
+        """
+        kind = None
+        if position < len(tokens) and tokens[position][0] == "WORD" and tokens[position][1].upper() in {"FIXED", "INCLUDE", "EXCLUDE"}:
+            kind = tokens[position][1].upper()
+            position += 1
+        if kind in {"INCLUDE", "EXCLUDE"}:
+            raise Untranslatable(f"{kind} LOD expressions depend on the view's grouping and are not supported yet")
+        partition: list[str] = []
+        if kind == "FIXED":
+            while position < len(tokens) and tokens[position] != ("SYMBOL", ":"):
+                dimension, position, _ = self._sequence(tokens, position, depth=depth, seen=seen, stop={",", ":"})
+                if dimension:
+                    partition.append(dimension)
+                if position < len(tokens) and tokens[position] == ("SYMBOL", ","):
+                    position += 1
+            if position >= len(tokens):
+                raise Untranslatable("FIXED LOD without ':'")
+            position += 1
+        known_before = dict(self.usage["lods"])
+        expression, position, _ = self._sequence(tokens, position, depth=depth, seen=seen, stop={"}"})
+        if position >= len(tokens) or tokens[position] != ("SYMBOL", "}"):
+            raise Untranslatable("unbalanced braces")
+        window = windowed(expression, partition)
+        used_layers = [layer for name, (_, layer) in self.usage["lods"].items() if name not in known_before and f"`{name}`" in expression]
+        layer = 1 + max(used_layers, default=0)
+        name = "__lod_" + hashlib.sha256(window.encode("utf-8")).hexdigest()[:12]
+        self.usage["lods"][name] = (window, layer)
+        self.usage["lod"] = True
+        self._lod_end = position + 1
+        return _quote(name)
+
     def _arguments(
         self, tokens: list[tuple[str, str]], position: int, *, depth: int, seen: frozenset[str]
     ) -> tuple[list[str], int]:
@@ -438,11 +528,10 @@ class FormulaTranslator:
         semantic_type = str((expression.get("classification") or {}).get("semantic_type") or "")
         if semantic_type == "TABLE_CALCULATION":
             raise Untranslatable("table calculations depend on the worksheet layout")
-        if semantic_type.startswith("LOD_"):
-            raise Untranslatable("LOD expressions are not supported yet")
         translated = self.translate(str(expression.get("formula") or ""))
         usage = self.usage
-        trusted = not (usage["nested_calculations"] or usage["parameters"] or usage["date_logic"])
+        # LOD references are evidence for people, never for automatic fixes.
+        trusted = not (usage["nested_calculations"] or usage["parameters"] or usage["date_logic"] or usage.get("lod"))
         # Decide on the translation, not the formula alone: [CP Profit] / [CP Sales] is aggregated
         # through the calculations it references.
         if SQL_AGGREGATE_PATTERN.search(translated):
