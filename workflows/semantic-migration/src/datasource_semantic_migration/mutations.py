@@ -114,6 +114,22 @@ def _candidate_values(outcome: dict[str, Any]) -> dict[tuple[Any, str], Any]:
     }
 
 
+def _values_differ(before: dict[tuple[Any, str], Any], after: dict[tuple[Any, str], Any]) -> bool:
+    """Whether a measure's values changed; a missing group and an empty value count as 0, as the check does."""
+    for key in set(before) | set(after):
+        left, right = before.get(key), after.get(key)
+        if isinstance(left, (int, float)) or isinstance(right, (int, float)) or left is None or right is None:
+            try:
+                if abs(float(left or 0) - float(right or 0)) > 1e-9 * max(1.0, abs(float(left or 0))):
+                    return True
+            except (TypeError, ValueError):
+                if left != right:
+                    return True
+        elif left != right:
+            return True
+    return False
+
+
 def score(baseline: dict[str, Any], mutated: dict[str, Any], changed: dict[str, str]) -> list[dict[str, Any]]:
     """Per measure that matched the source before: CAUGHT, MISSED, NO_EFFECT, or NOT_COMPARED after the change.
 
@@ -126,7 +142,7 @@ def score(baseline: dict[str, Any], mutated: dict[str, Any], changed: dict[str, 
         original = before.get(name)
         if not original or original.get("status") not in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}:
             continue
-        values_changed = _candidate_values(original) != _candidate_values(outcome) if outcome.get("checks") else None
+        values_changed = _values_differ(_candidate_values(original), _candidate_values(outcome)) if outcome.get("checks") else None
         if name not in changed and not values_changed:
             continue
         if outcome["status"] == "FAILED_VALUE":

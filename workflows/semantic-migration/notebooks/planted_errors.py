@@ -38,7 +38,9 @@ for group_path in [Path(item.strip().rstrip("/")) for item in dbutils.widgets.ge
         mutated_view, changed = mutate_view(metric_view, kind, numeric_columns)
         if not changed:
             continue
-        mutated = run_number_check(spark, metric_view=mutated_view, label=f"pe_{kind}", **common)
+        # Compared at the baseline's parameter values, so a change of window cannot hide or fake a difference.
+        shifts = {item["measure"]: item["parameter_shift_years"] for item in baseline["outcomes"] if item.get("parameter_shift_years")}
+        mutated = run_number_check(spark, metric_view=mutated_view, label=f"pe_{kind}", fixed_parameter_shifts=shifts, **common)
         for item in score(baseline, mutated, changed):
             results.append({"kind": kind, **item})
     counts = Counter(item["verdict"] for item in results)

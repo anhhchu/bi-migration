@@ -37,3 +37,11 @@ def test_a_change_counts_only_when_values_change_and_must_be_caught():
     assert verdicts == {"Sales": "CAUGHT", "Peak": "NO_EFFECT", "Ratio": "MISSED"}
     view, changed = mutate_view({"measures": [{"name": "A", "expr": "SUM(a)"}, {"name": "B", "expr": "MEASURE(`A`)"}]}, "aggregate", [])
     assert changed == {"A": "AVG(a)"} and view["measures"][0]["expr"] == "AVG(a)"
+
+
+def test_a_missing_group_and_zero_are_the_same_values():
+    baseline = {"outcomes": [{"measure": "Raises", "status": "PASS_EXACT",
+                              "checks": [{"grouped_by": "Dept", "values": [{"group": "∅", "candidate": 3209}]}]}]}
+    mutated = {"outcomes": [{"measure": "Raises", "status": "PASS_EXACT", "checks": [{"grouped_by": "Dept", "values": [
+        {"group": "∅", "candidate": 3209}, {"group": "Sales", "candidate": 0}]}]}]}
+    assert score(baseline, mutated, {"Raises": "SUM(x)"})[0]["verdict"] == "NO_EFFECT"

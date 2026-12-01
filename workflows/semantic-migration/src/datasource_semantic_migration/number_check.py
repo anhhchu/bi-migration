@@ -209,6 +209,7 @@ def _compare_with_data_parameter_values(
     binding: dict[str, Any],
     dimensions: list[dict[str, str]],
     run: Any,
+    fixed_shifts: dict[str, int] | None = None,
 ) -> None:
     """Measures empty on both sides with the saved parameter values, compared again with values that select data.
 
@@ -246,70 +247,86 @@ def _compare_with_data_parameter_values(
     years = [value for value in row.values() if value is not None]
     if not years:
         return
-    parameter_years = []
-    for _, key, _ in pending:
-        for item in datasource_irs[key[0]].get("parameters", []):
-            match = re.search(r"(\d{4})", str(item.get("default_value") or ""))
-            if match and shift_parameter_value(item.get("default_value"), 0) is not None:
-                parameter_years.append(int(match.group(1)))
+    # The shifts tried depend on the group's parameters and data only, so every run tries the same ones.
+    parameter_years = [
+        int(match.group(1))
+        for ir in datasource_irs
+        for item in ir.get("parameters", [])
+        if shift_parameter_value(item.get("default_value"), 0) is not None
+        and (match := re.search(r"(\d{4})", str(item.get("default_value") or "")))
+    ]
     if not parameter_years:
         return
     shifts = [target - max(parameter_years) for target in range(max(years) + 5, min(years) - 1, -1)]
     shifts = [shift for shift in dict.fromkeys(shifts) if shift][:MAXIMUM_PARAMETER_SHIFTS]
+    shifts += [shift for shift in dict.fromkeys((fixed_shifts or {}).values()) if shift not in shifts]
     trial_view = shadow_view.replace("`", "") + "_parameters"
-    for shift in shifts:
-        if not pending:
-            break
-        shifted_irs = []
-        for ir in datasource_irs:
-            copy_ir = {**ir, "parameters": [
+    quoted_trial_view = ".".join(quote(part) for part in trial_view.split("."))
+
+    def trials_for(shift: int, items: list[tuple]) -> list[tuple]:
+        translators = [
+            FormulaTranslator({**ir, "parameters": [
                 {**item, "default_value": shift_parameter_value(item.get("default_value"), shift) or item.get("default_value")}
                 for item in ir.get("parameters", [])
-            ]}
-            shifted_irs.append(FormulaTranslator(copy_ir, extract_columns))
+            ]}, extract_columns)
+            for ir in datasource_irs
+        ]
         trials = []
-        for plan, key, pairs in pending:
-            translator = shifted_irs[key[0]]
+        for plan, key, pairs in items:
+            translator = translators[key[0]]
             try:
                 reference_sql, family, _ = translator.measure_reference(definitions[key])
             except ValueError:
                 continue
             trials.append(({**plan, "reference_sql": reference_sql, "family": family, "trusted": False,
                             "lod_columns": dict(translator.usage.get("lods") or {})}, key, pairs))
+        return trials
+
+    # 1. For each measure, the shift whose values cover the most groups (the densest window, latest on ties), so a
+    #    window with one or two rows does not stand in for the measure. A fixed shift (planted-error tests) is kept.
+    fixed = fixed_shifts or {}
+    density: dict[str, dict[int, int]] = {}
+    for shift in shifts:
+        items = [item for item in pending if fixed.get(item[0]["measure"], shift) == shift]
+        trials = trials_for(shift, items)
         if not trials:
             continue
-        # The Tableau side first: only trials whose reference now has a value are compared.
-        probe = comparison_queries(shadow_view=trial_view, extract_table=with_lod_columns(extract_table, [t[0] for t in trials]),
-                                   plans=[t[0] for t in trials], dimension=None)
-        values = spark.sql(probe["reference"]).collect()[0].asDict()
-        live = [trial for index, trial in enumerate(trials) if values.get(f"m{index}") is not None]
+        probe = comparison_queries(shadow_view=quoted_trial_view, extract_table=with_lod_columns(extract_table, [t[0] for t in trials]),
+                                   plans=[t[0] for t in trials], dimension=dimensions[0] if dimensions else None)
+        rows = [row.asDict() for row in spark.sql(probe["reference"]).collect()]
+        for index, trial in enumerate(trials):
+            groups = sum(row.get(f"m{index}") is not None for row in rows)
+            if groups:
+                density.setdefault(trial[0]["measure"], {})[shift] = groups
+    chosen_shift = {measure: max(found, key=lambda shift: (found[shift], -shifts.index(shift))) for measure, found in density.items()}
+    # 2. Compare each measure at its shift, both sides moved by the same years.
+    for shift in dict.fromkeys(chosen_shift.values()):
+        live = trials_for(shift, [item for item in pending if chosen_shift.get(item[0]["measure"]) == shift])
         if not live:
             continue
-        moved = {item["name"]: item for item in mv_parameters}
         names = {mv_name for _, _, pairs in live for mv_name in pairs.values()}
         shifted_view = {**metric_view, "parameters": [
             {**item, "default": shift_parameter_value(item.get("default"), shift) or item.get("default")} if item["name"] in names else item
-            for item in moved.values()
+            for item in mv_parameters
         ]}
         spark.sql(create_metric_view_sql(trial_view, shadow_metric_view(shifted_view, source_sql)))
         try:
             live_plans = [trial[0] for trial in live]
-            comparisons = [run(live_plans, dimension, view=".".join(quote(part) for part in trial_view.split("."))) for dimension in [None, *dimensions]]
+            comparisons = [run(live_plans, dimension, view=quoted_trial_view) for dimension in [None, *dimensions]]
         finally:
-            spark.sql(f"DROP VIEW IF EXISTS {'.'.join(quote(part) for part in trial_view.split('.'))}")
+            spark.sql(f"DROP VIEW IF EXISTS {quoted_trial_view}")
         replaced = {outcome["measure"]: outcome for outcome in measure_outcomes(live_plans, comparisons)}
         for index, outcome in enumerate(result["outcomes"]):
-            if outcome["measure"] in replaced:
-                trial = next(item for item in live if item[0]["measure"] == outcome["measure"])
-                values_used = {
-                    tableau: shift_parameter_value(next((p.get("default_value") for p in datasource_irs[trial[1][0]].get("parameters", [])
-                                                         if p.get("name") == tableau), None), shift)
-                    for tableau in trial[2]
-                }
-                result["outcomes"][index] = {**replaced[outcome["measure"]], "parameter_shift_years": shift,
-                                             "parameter_values": {k: v for k, v in values_used.items() if v}}
-        done = {trial[0]["measure"] for trial in live}
-        pending = [item for item in pending if item[0]["measure"] not in done]
+            if outcome["measure"] not in replaced:
+                continue
+            trial = next(item for item in live if item[0]["measure"] == outcome["measure"])
+            values_used = {
+                tableau: shift_parameter_value(next((item.get("default_value") for item in datasource_irs[trial[1][0]].get("parameters", [])
+                                                     if item.get("name") == tableau), None), shift)
+                for tableau in trial[2]
+            }
+            result["outcomes"][index] = {**replaced[outcome["measure"]], "parameter_shift_years": shift,
+                                         "parameter_values": {k: v for k, v in values_used.items() if v}}
 
 
 def rewrite_alternatives(expression: str) -> list[str]:
@@ -408,6 +425,7 @@ def run_number_check(
     staging_schema: str,
     label: str = "",
     search_rewrites: bool = False,
+    fixed_parameter_shifts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Compare one candidate definition with the extract. Never raises: problems become reasons.
 
@@ -653,7 +671,7 @@ def run_number_check(
                 spark, result=result, plans=plans, source_measures=source_measures, datasource_irs=datasource_irs,
                 extract_columns=extract_columns, parameters_used=parameters_used, metric_view=shadow_definition,
                 source_sql=source_sql, shadow_view=shadow_view, extract_table=extract_table, output_columns=output_columns,
-                binding=binding, dimensions=chosen, run=run,
+                binding=binding, dimensions=chosen, run=run, fixed_shifts=fixed_parameter_shifts,
             )
         except Exception as error:  # noqa: BLE001 - the saved-value results stand
             result["parameter_search_error"] = str(error)[:500]
