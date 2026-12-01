@@ -561,14 +561,19 @@ def test_trusted_mismatch_goes_to_genie_and_untrusted_to_a_person():
     assert untrusted["readiness"] != "READY"
 
 
-def test_rewrite_alternatives_cover_single_aggregates_only():
+def test_rewrite_alternatives_swap_a_single_aggregate_and_take_sums_of_repeated_values_once():
     from datasource_semantic_migration.number_check import rewrite_alternatives
 
     assert rewrite_alternatives("SUM(source.price)") == [
         "AVG(source.price)", "MIN(source.price)", "MAX(source.price)", "COUNT(source.price)", "COUNT(DISTINCT source.price)",
     ]
     assert "SUM(CASE WHEN a THEN b END)" in rewrite_alternatives("AVG(CASE WHEN a THEN b END)")
-    assert rewrite_alternatives("SUM(a) / SUM(b)") == [] and rewrite_alternatives("try_divide(SUM(a), 2)") == []
+    # Any expression that sums also tries every SUM as MAX: a value the source repeats on every row (Bar Length).
+    assert rewrite_alternatives("try_divide(MEASURE(`Volume`), SUM(CASE WHEN x IS NULL THEN NULL ELSE GREATEST(x, y) END)) * 10") == [
+        "try_divide(MEASURE(`Volume`), MAX(CASE WHEN x IS NULL THEN NULL ELSE GREATEST(x, y) END)) * 10",
+    ]
+    assert rewrite_alternatives("SUM(a) / SUM(b)") == ["MAX(a) / MAX(b)"]
+    assert rewrite_alternatives("try_sum(a) / 2") == [] and rewrite_alternatives("AVG(a) / COUNT(b)") == []
 
 
 def _recording_sql(failing=()):
@@ -690,3 +695,13 @@ def test_a_measure_built_on_a_table_calculation_is_not_sent_to_genie():
     # A measure that is simply missing still goes to Genie.
     assert cards["Sales"]["repair_route"] == "GENIE_PATCH"
     assert all(card["repair_route"] != "GENIE_PATCH" for name, card in cards.items() if name != "Sales")
+
+
+
+def test_repair_applies_a_verified_rewrite_by_itself_only_for_a_simple_reference():
+    from datasource_semantic_migration.metric_repair import _apply_number_check
+
+    outcome = {"status": "FAILED_VALUE", "suggested_expression": "MAX(x)", "checks": []}
+    assert _apply_number_check({**outcome, "trusted_reference": True}, "PASS_SEMANTIC_ONLY", [], "NONE", [], "SUM(x)")[2] == "DETERMINISTIC_METRIC_PATCH"
+    status, codes, route, differences = _apply_number_check({**outcome, "trusted_reference": False}, "PASS_SEMANTIC_ONLY", [], "NONE", [], "SUM(x)")
+    assert route == "HUMAN_DECISION" and differences[-1]["suggested"] == "MAX(x)"

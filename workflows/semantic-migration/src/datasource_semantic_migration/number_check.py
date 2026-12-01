@@ -342,13 +342,24 @@ def _compare_with_data_parameter_values(
 
 
 def rewrite_alternatives(expression: str) -> list[str]:
-    """Other single aggregates of the same argument, for a mismatch to try against the numbers."""
-    match = SINGLE_AGGREGATE.match(expression or "")
-    if not match:
-        return []
+    """Expressions for a mismatch to try against the numbers: other single aggregates of the same argument, and,
+    for any expression that sums, every SUM taken as MAX (a value the source repeats on every row, such as a
+    table-wide maximum, is summed once per row: SUM(max_volume_by_hour) is the row count times the maximum)."""
+    expression = expression or ""
+    alternatives = []
+    match = SINGLE_AGGREGATE.match(expression)
+    if match:
+        alternatives = [template.format(a=match.group(3).strip()) for template in ALTERNATIVES]
+    if re.search(r"\bSUM\s*\(", expression, flags=re.IGNORECASE):
+        alternatives.append(re.sub(r"\bSUM\s*\(", "MAX(", expression, flags=re.IGNORECASE))
     current = re.sub(r"\s+", "", expression).casefold()
-    alternatives = [template.format(a=match.group(3).strip()) for template in ALTERNATIVES]
-    return [item for item in alternatives if re.sub(r"\s+", "", item).casefold() != current]
+    seen, result = {current}, []
+    for item in alternatives:
+        key = re.sub(r"\s+", "", item).casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
 
 
 def _search_rewrites(
@@ -359,17 +370,20 @@ def _search_rewrites(
     plans: list[dict[str, Any]],
     outcomes: list[dict[str, Any]],
     dimensions: list[dict[str, str]],
-    extract_table: str,
     shadow_view: str,
+    run: Any,
     join_views: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """For trusted mismatches with a single aggregate: an alternative aggregate that reproduces the
-    reference at the total and every grouping. All alternatives go in one shadow view and one query per
-    grouping, so the search costs a few queries."""
+    """For mismatches: an alternative expression that reproduces the reference at the total and every grouping.
+
+    All alternatives go in one shadow view, compared as the check compares measures (run: LOD columns, each
+    reference's extract table), so the search costs a few queries. Whether a suggestion may be applied without a
+    person depends on the reference (see metric_repair._apply_number_check).
+    """
     by_name = {plan["measure"]: plan for plan in plans}
     candidates = [
         outcome for outcome in outcomes
-        if outcome["status"] == "FAILED_VALUE" and outcome.get("trusted_reference")
+        if outcome["status"] == "FAILED_VALUE" and outcome["measure"] in by_name
         and rewrite_alternatives(outcome.get("candidate_expression") or "")
     ][:MAXIMUM_REWRITE_MEASURES]
     if not candidates:
@@ -388,16 +402,10 @@ def _search_rewrites(
         quoted_view = ".".join(quote(part) for part in view.split("."))
         verified: dict[str, list[str]] = {}
         for dimension in [None, *dimensions]:
-            queries = comparison_queries(shadow_view=quoted_view, extract_table=extract_table, plans=trial_plans, dimension=dimension)
-            results = compare_results(
-                trial_plans,
-                [row.asDict() for row in spark.sql(queries["candidate"]).collect()],
-                [row.asDict() for row in spark.sql(queries["reference"]).collect()],
-                grouped_by=dimension["dimension"] if dimension else None,
-            )
+            results = run(trial_plans, dimension, view=quoted_view)
             for plan in trial_plans:
-                status = results[plan["measure"]]["status"]
-                verified.setdefault(plan["measure"], []).append(status)
+                if plan["measure"] in results:
+                    verified.setdefault(plan["measure"], []).append(results[plan["measure"]]["status"])
         suggestions: dict[str, str] = {}
         for plan in trial_plans:
             statuses = verified.get(plan["measure"], [])
@@ -759,13 +767,10 @@ def run_number_check(
         except Exception as error:  # noqa: BLE001 - the saved-value results stand
             result["parameter_search_error"] = str(error)[:500]
         if search_rewrites:
-            # Alternatives are checked against the combined rows, so only for measures that cover every member.
-            whole = [plan for plan in plans if tuple(plan.get("reference_members") or everyone) == everyone]
-            whole_names = {plan["measure"] for plan in whole}
             suggestions = _search_rewrites(
-                spark, metric_view=shadow_definition, source_sql=source_sql, plans=whole,
-                outcomes=[outcome for outcome in result["outcomes"] if outcome["measure"] in whole_names],
-                dimensions=chosen, extract_table=extract_table, shadow_view=shadow_view, join_views=shadow_join_views,
+                spark, metric_view=shadow_definition, source_sql=source_sql,
+                plans=[plan for plan in plans if plan["comparable"]], outcomes=result["outcomes"],
+                dimensions=chosen, shadow_view=shadow_view, run=run, join_views=shadow_join_views,
             )
             for outcome in result["outcomes"]:
                 if outcome["measure"] in suggestions:

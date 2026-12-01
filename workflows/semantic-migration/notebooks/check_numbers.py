@@ -49,6 +49,8 @@ result = run_number_check(
     extract_record=extract_record,
     catalog=catalog,
     staging_schema=staging_schema,
+    # A measure whose numbers differ gets an alternative expression the numbers verify, when one exists.
+    search_rewrites=True,
 )
 if result.get("shadow_metric_view"):
     print(f"Shadow view:  {result['shadow_metric_view']} (temporary; dropped at the end)")

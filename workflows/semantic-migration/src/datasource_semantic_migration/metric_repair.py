@@ -709,7 +709,10 @@ def _apply_number_check(
     if outcome.get("suggested_expression"):
         differences = [*differences, {"field": "value", "source": "numbers", "target": expression,
                                       "suggested": outcome["suggested_expression"]}]
-        return "FAILED_VALUE", codes, "DETERMINISTIC_METRIC_PATCH", differences
+        # Matching a reference that may itself be wrong (nested calculations, LODs, parameters) proves nothing on
+        # its own: a person takes the suggestion or not.
+        route = "DETERMINISTIC_METRIC_PATCH" if outcome.get("trusted_reference") else "HUMAN_DECISION"
+        return "FAILED_VALUE", codes, route, differences
     if outcome.get("trusted_reference"):
         return "FAILED_VALUE", codes, "GENIE_PATCH", differences
     return "FAILED_VALUE", codes, "HUMAN_DECISION", differences

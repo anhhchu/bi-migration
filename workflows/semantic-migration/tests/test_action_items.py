@@ -355,3 +355,19 @@ def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_r
     assert dashboard["page number"] == "Built on Customer Name Index (a table calculation (INDEX), through Page Customer Name Index)."
     # A real decision stays a review item.
     assert by_category(result)["decide"] == ["Order Diff"]
+
+
+
+def test_a_verified_rewrite_for_a_complex_reference_is_offered_to_a_person():
+    parity = {"outcomes": [
+        {"measure": "Max Volume by Hour", "status": "FAILED_VALUE", "trusted_reference": False,
+         "candidate_expression": "SUM(source.max_volume_by_hour)", "suggested_expression": "MAX(source.max_volume_by_hour)",
+         "reference_sql": "MAX(`__lod_1`)",
+         "checks": [{"status": "MISMATCH", "grouped_by": None, "differences": [{"group": "total", "candidate": 4018176, "reference": 436}]}]},
+    ]}
+    lever, item = item_named(actions(parity=parity), "Max Volume by Hour")
+    assert lever == "decide" and item["suggested_edit"]["suggested"] == "MAX(source.max_volume_by_hour)"
+    use = item["options"][0]
+    assert use["label"].startswith("The Metric View is wrong: use the suggested expression")
+    assert use["operation"] == {"op": "set_measure_expression", "measure": "Max Volume by Hour",
+                                "before": "SUM(source.max_volume_by_hour)", "after": "MAX(source.max_volume_by_hour)"}

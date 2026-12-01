@@ -362,19 +362,22 @@ def _value_mismatch_item(
             options=_edit_options(measure, current, suggested, keep=f"Keep the Metric View: its numbers are right and {source}'s are not"),
             **({"suggested_edit": edit} if edit else {}),
         )
+    suggested = number_check.get("suggested_expression")
     return "decide", _item(
         name, detail,
         f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
-        "side may be wrong. Compare the two expressions and pick one.",
+        "side may be wrong. Compare the two expressions and pick one."
+        + (" The suggested expression reproduces the reference's numbers at every check." if suggested else ""),
         blocking=True, stage="parity", kind="value_mismatch",
         options=[
             *[
                 {**option, "label": f"The Metric View is wrong: {option['label'][0].lower()}{option['label'][1:]}"}
-                for option in _edit_options(measure, current)
+                for option in _edit_options(measure, current, suggested)
                 if option["operation"]["op"] in {"set_measure_expression", "genie_draft"}
             ],
             "The reference is wrong: keep the Metric View and report the measure so the translation can be fixed",
         ],
+        **({"suggested_edit": {"current": str(current or ""), "suggested": str(suggested)}} if suggested else {}),
     )
 
 
