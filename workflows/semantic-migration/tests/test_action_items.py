@@ -244,3 +244,16 @@ def test_a_measure_matching_in_the_latest_number_check_drops_older_repair_findin
     titles = [title for group in by_category(actions(scorecard_evaluation=stale, parity=parity)).values() for title in group]
     assert "Selected Year" not in titles
     assert "Margin" in titles
+
+
+def test_a_duplicate_name_is_resolved_only_when_both_definitions_match():
+    duplicate = {"scorecards": [], "relationship_blockers": [], "blocking_findings": [
+        {"source_name": "Profit Cy", "target_name": "Profit Cy", "failure_codes": ["DUPLICATE_MEASURE_NAME"]},
+    ]}
+    one = {"outcomes": [{"measure": "Profit Cy", "status": "PASS_EXACT", "checks": []}]}
+    both = {"renamed": {"Profit Cy (Financial Insights)": "Profit Cy"}, "outcomes": [
+        {"measure": "Profit Cy", "status": "PASS_EXACT", "checks": []},
+        {"measure": "Profit Cy (Financial Insights)", "status": "PASS_EXACT", "checks": []},
+    ]}
+    assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("business_definition", [])
+    assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("business_definition", [])

@@ -373,9 +373,16 @@ def build_action_groups(
         _name_key(item.get("measure")) for item in (parity or {}).get("outcomes", [])
         if item.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}
     }
+    # Renamed twins (Profit Cy (Financial Insights)) matched, by the source measure they came from.
+    renamed = (parity or {}).get("renamed") or {}
+    twins_matched = {_name_key(source) for target, source in renamed.items() if _name_key(target) in matched_now}
     for scorecard in (scorecard_evaluation or {}).get("blocking_findings", []):
         names = {_name_key(scorecard.get("target_name")), _name_key(scorecard.get("source_name"))} - {""}
-        if names & matched_now:
+        if "DUPLICATE_MEASURE_NAME" in scorecard.get("failure_codes", []):
+            # Resolved only when both definitions are in the Metric View and match: the name and its renamed twin.
+            if names & matched_now and names & twins_matched:
+                continue
+        elif names & matched_now:
             continue
         category, item = _scorecard_item(scorecard, repair_status, source)
         buckets[category].append(item)
