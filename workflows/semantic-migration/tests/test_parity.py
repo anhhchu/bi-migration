@@ -429,3 +429,65 @@ def test_engine_rounding_is_exact_and_larger_rounding_is_named():
     assert results["Profit"]["status"] == "MISMATCH"
     outcome = next(item for item in measure_outcomes(plans, [results]) if item["measure"] == "Margin diff")
     assert outcome["status"] == "PASS_WITH_TOLERANCE" and "rounding difference of up to 7.9e-05" in outcome["reason"]
+
+
+HOSPITAL_MAPPING = {"table_mappings": [
+    {"source": {"datasource": "Hospital ER", "table": "Hospital ER.csv"}, "target": {"table": "main.er.er_visits"}},
+    {"source": {"datasource": "Hospital ER", "table": "mock_daily_utilization.csv"}, "target": {"table": "main.er.daily_utilization"}},
+    {"source": {"datasource": "Hospital ER", "table": "Sheet1"}, "target": {"table": "main.er.point_scaffold"}},
+]}
+HOSPITAL_MEMBERS = [
+    {"datasource_id": "h", "datasource_name": "Hospital ER", "table": "c.s.extract_k_0",
+     "relation": "Hospital ER.csv_F885EF537B5D4EB3B3344811E832E5F8", "columns": ["date", "patient_id"]},
+    {"datasource_id": "h", "datasource_name": "Hospital ER", "table": "c.s.extract_k_1",
+     "relation": "mock_daily_utilization.csv_0AB936AA4F5944138917E00DF07ACBA4", "columns": ["date", "doctors_on_shift"]},
+    {"datasource_id": "h", "datasource_name": "Hospital ER", "table": "c.s.extract_k_2",
+     "relation": "Sheet1_ACB86A65939E4DB29F265966F96D98E0", "columns": ["Point ID"]},
+]
+HOSPITAL_VIEW = {
+    "source": "SELECT e.* FROM main.er.er_visits e",
+    "joins": [{"name": "daily_utilization", "source": "main.er.daily_utilization",
+               "on": "CAST(source.date AS DATE) = daily_utilization.date"}],
+    "dimensions": [{"name": "Patient", "expr": "patient_id"}],
+    "measures": [
+        {"name": "Doctors", "expr": "SUM(daily_utilization.doctors_on_shift)"},
+        {"name": "Per doctor", "expr": "SUM(daily_utilization.patients_per_doctor)"},
+        {"name": "Ratio", "expr": "MEASURE(`Per doctor`) / MEASURE(`Doctors`)"},
+        {"name": "Visits", "expr": "COUNT(1)"},
+    ],
+}
+
+
+def test_a_relationships_extract_is_joined_as_the_metric_view_joins_its_tables():
+    from datasource_semantic_migration.parity import joined_members
+
+    found = joined_members(HOSPITAL_VIEW, HOSPITAL_MEMBERS, HOSPITAL_MAPPING)
+    assert found == {"main": 0, "joins": {"daily_utilization": {"member": 1, "table": "main.er.daily_utilization"}}}
+    # A pre-joined extract (one table), or a join to a table no extract table holds, keeps the old way.
+    assert joined_members(HOSPITAL_VIEW, HOSPITAL_MEMBERS[:1], HOSPITAL_MAPPING) is None
+    unmapped = {**HOSPITAL_VIEW, "joins": [{**HOSPITAL_VIEW["joins"][0], "source": "main.er.staffing"}]}
+    assert joined_members(unmapped, HOSPITAL_MEMBERS, HOSPITAL_MAPPING) is None
+
+
+def test_a_join_view_gives_the_extract_table_the_databricks_columns_and_lists_what_it_lacks():
+    from datasource_semantic_migration.parity import join_view_sql
+
+    sql, missing = join_view_sql(
+        "c.s.extract_k_1", ["date", "doctors_on_shift"],
+        [("date", "date"), ("doctors_on_shift", "bigint"), ("patients_per_doctor", "double")],
+    )
+    assert sql == (
+        "SELECT CAST(`date` AS date) AS `date`, CAST(`doctors_on_shift` AS bigint) AS `doctors_on_shift`, "
+        "CAST(NULL AS double) AS `patients_per_doctor` FROM `c`.`s`.`extract_k_1`"
+    )
+    assert missing == ["patients_per_doctor"]
+
+
+def test_the_shadow_keeps_the_joins_and_leaves_out_what_reads_a_missing_column():
+    from datasource_semantic_migration.parity import shadow_with_joins
+
+    view, missing = shadow_with_joins(HOSPITAL_VIEW, {"daily_utilization": "`c`.`s`.`shadow_j`"}, {"daily_utilization": ["patients_per_doctor"]})
+    assert view["joins"][0]["source"] == "`c`.`s`.`shadow_j`" and view["joins"][0]["on"] == HOSPITAL_VIEW["joins"][0]["on"]
+    assert [measure["name"] for measure in view["measures"]] == ["Doctors", "Visits"]
+    assert missing == {"Per doctor": ["daily_utilization.patients_per_doctor"], "Ratio": ["a measure that uses a missing joined column"]}
+    assert HOSPITAL_VIEW["joins"][0]["source"] == "main.er.daily_utilization"  # The candidate itself is unchanged.

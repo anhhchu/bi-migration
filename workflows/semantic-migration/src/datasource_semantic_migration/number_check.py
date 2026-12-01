@@ -31,6 +31,8 @@ from .parity import (
     plan_measures,
     quote,
     pair_parameters,
+    join_view_sql,
+    joined_members,
     renamed_measures,
     rewrite_join_references,
     shift_parameter_value,
@@ -38,6 +40,7 @@ from .parity import (
     relation_name,
     safe_column_names,
     shadow_metric_view,
+    shadow_with_joins,
     shadow_source_sql,
     with_parameter_defaults,
 )
@@ -45,6 +48,11 @@ from .sources.tableau.extracts import copy_extract, datasource_extracts, export_
 from .sources.tableau.formula_sql import FormulaTranslator
 
 EXTRACT_RECORD = "extract.json"
+
+
+def _quoted(name: str) -> str:
+    """A catalog.schema.name as a quoted SQL name."""
+    return ".".join(quote(part) for part in name.split("."))
 # One aggregate around one argument without parentheses: SUM(source.amount), COUNT(DISTINCT id),
 # SUM(CASE WHEN ... END). Only these get alternative aggregates tried against the numbers.
 SINGLE_AGGREGATE = re.compile(r"^\s*([A-Za-z_]+)\s*\(\s*(DISTINCT\s+)?([^()]+?)\s*\)\s*$", re.IGNORECASE)
@@ -454,7 +462,23 @@ def run_number_check(
     # Extracts are checked together only when the candidate stacks the datasources' rows (UNION ALL); for a
     # join, the first extract already holds Tableau's joined rows, so stacking would mix unrelated rows.
     source_text = str(metric_view.get("source") or "")
-    if len(members) > 1 and not combines_members(source_text, members, group_mapping):
+    # Tableau relationships keep each table apart in the extract: join those tables as the candidate joins its own.
+    joined = (
+        joined_members(metric_view, members, group_mapping)
+        if len(members) > 1 and not combines_members(source_text, members, group_mapping)
+        else None
+    )
+    if joined:
+        order = [joined["main"], *dict.fromkeys(item["member"] for item in joined["joins"].values())]
+        join_aliases = {alias: order.index(item["member"]) for alias, item in joined["joins"].items()}
+        join_tables = {alias: item["table"] for alias, item in joined["joins"].items()}
+        members = [members[index] for index in order]
+        result["combined_note"] = (
+            f"Checked on {members[0].get('datasource_name')}'s extract tables "
+            + ", ".join(str(member.get("relation")) for member in members)
+            + ", joined as the Metric View joins them: Tableau relationships keep each table apart in the extract."
+        )
+    elif len(members) > 1 and not combines_members(source_text, members, group_mapping):
         # The first datasource's extract; of a multi-table extract, its largest table (as Tableau's main table).
         first = [member for member in members if member.get("datasource_id") == members[0].get("datasource_id")]
         chosen = max(first, key=lambda member: member.get("rows") or 0)
@@ -478,8 +502,9 @@ def run_number_check(
             if column_key(column) not in seen_columns:
                 seen_columns.add(column_key(column))
                 extract_columns.append(column)
-    # A group that combines datasources (a UNION ALL candidate) is checked on all their extracts together.
-    extract_table = primary_table if len(members) == 1 else member_relation_sql(members, extract_columns)
+    # A group that combines datasources (a UNION ALL candidate) is checked on all their extracts together; joined
+    # tables are read by the shadow view's joins, so its source is the main table alone.
+    extract_table = primary_table if len(members) == 1 or joined else member_relation_sql(members, extract_columns)
     suffix = f"_{label}" if label else ""
     shadow_view = (
         f"{quote(catalog)}.{quote(staging_schema)}."
@@ -496,10 +521,12 @@ def run_number_check(
         shadow_metric_view=shadow_view.replace("`", ""),
     )
     plans: list[dict[str, Any]] = []
+    join_views: dict[str, str] = {}
     try:
         output_columns = _output_columns(spark, str(metric_view.get("source") or ""), metric_view.get("parameters"))
         binding = bind_columns(
-            output_columns, extract_columns, metric_view=metric_view, column_mappings=column_mappings(group_mapping)
+            output_columns, members[0]["columns"] if joined else extract_columns, metric_view=metric_view,
+            column_mappings=column_mappings(group_mapping),
         )
         # Constants each UNION ALL branch sets (such as source_table) come from which member a row belongs to.
         labels = member_labels(str(metric_view.get("source") or ""), members, group_mapping, binding["unbound"])
@@ -508,8 +535,24 @@ def run_number_check(
             binding["how"][name] = "label per datasource"
         binding["unbound"] = [name for name in binding["unbound"] if name not in labels]
         binding["computed"] = [name for name in binding.get("computed", []) if name not in labels]
-        # Joined tables' columns come from the extract too, which already holds the rows Tableau joined.
-        shadow_definition, joined_columns, join_missing = rewrite_join_references(metric_view, extract_columns)
+        if joined:
+            # Each join reads a view of its extract table that has the joined Databricks table's columns.
+            unbound: dict[str, list[str]] = {}
+            for alias, position in join_aliases.items():
+                view_sql, unbound[alias] = join_view_sql(
+                    members[position]["table"], members[position]["columns"],
+                    _output_columns(spark, join_tables[alias]), column_mappings(group_mapping),
+                )
+                join_views[alias] = f"{shadow_view.replace('`', '')}_{re.sub(r'[^A-Za-z0-9_]', '_', alias)[:24]}"
+                spark.sql(f"CREATE OR REPLACE VIEW {_quoted(join_views[alias])} AS {view_sql}")
+            shadow_definition, join_missing = shadow_with_joins(
+                metric_view, {alias: _quoted(name) for alias, name in join_views.items()}, unbound
+            )
+            joined_columns: dict[str, str] = {}
+            result["join_views"] = {alias: {"view": name, "missing_columns": unbound[alias]} for alias, name in join_views.items()}
+        else:
+            # Joined tables' columns come from the extract too, which already holds the rows Tableau joined.
+            shadow_definition, joined_columns, join_missing = rewrite_join_references(metric_view, extract_columns)
         binding["joined"] = joined_columns
         result["binding"] = binding
         if "filter" in join_missing:
@@ -631,6 +674,10 @@ def run_number_check(
         def run(subset: list[dict[str, Any]], dimension: dict[str, str] | None, view: str = shadow_view) -> dict[str, Any]:
             merged: dict[str, Any] = {}
             by_members: dict[tuple[int, ...], list[dict[str, Any]]] = {}
+            if joined and dimension:
+                # A joined table's measure is compared in total only: grouping it by the main table's columns follows
+                # Tableau's relationship rules, which the reference on that table alone does not reproduce.
+                subset = [plan for plan in subset if set(plan.get("reference_members") or everyone) in ({0}, set(everyone))]
             for plan in subset:
                 by_members.setdefault(tuple(plan.get("reference_members") or everyone), []).append(plan)
             for member_indexes, group_plans in by_members.items():
@@ -695,3 +742,5 @@ def run_number_check(
         return finish(f"the shadow Metric View could not be created or queried: {str(error)[:300]}")
     finally:
         spark.sql(f"DROP VIEW IF EXISTS {shadow_view}")
+        for name in join_views.values():
+            spark.sql(f"DROP VIEW IF EXISTS {_quoted(name)}")

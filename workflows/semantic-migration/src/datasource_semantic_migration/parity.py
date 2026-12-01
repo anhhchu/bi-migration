@@ -20,7 +20,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .metric_repair import exact_name, normalized_name, pair_measures, renamed_measures  # noqa: F401 - re-exported
+from .metric_repair import exact_name, normalized_name, pair_measures, renamed_measures, target_lineage  # noqa: F401 - re-exported
 
 # Counts must match exactly; sums and averages within a relative tolerance for engine differences.
 RELATIVE_TOLERANCE = 1e-4
@@ -487,30 +487,123 @@ def branch_members(source_sql: str, members: list[dict[str, Any]], group_mapping
     The table mapping maps the branch's table to a source datasource and table; the member is that datasource,
     or that datasource's extract table when its extract holds several tables (members with a `relation`).
     """
+    return [member_for_table(branch_table(branch), members, group_mapping) for branch in union_branches(source_sql)]
+
+
+def member_for_table(table: str | None, members: list[dict[str, Any]], group_mapping: dict[str, Any]) -> int | None:
+    """The member whose extract holds a Databricks table's rows, through the table mapping, or None.
+
+    The mapping maps the table to a source datasource and table; the member is that datasource, or that datasource's
+    extract table when its extract holds several tables (members with a `relation`, matched by Tableau's table id).
+    """
     source_by_table: dict[str, tuple[str, str]] = {}
     for entry in (group_mapping or {}).get("table_mappings", []):
-        table = str((entry.get("target") or {}).get("table") or "").casefold()
+        mapped = str((entry.get("target") or {}).get("table") or "").replace("`", "").casefold()
         source = entry.get("source") or {}
-        if table and source.get("datasource"):
-            source_by_table[table] = (normalized_name(source.get("datasource")), str(source.get("table") or ""))
-    result: list[int | None] = []
-    for branch in union_branches(source_sql):
-        table = (branch_table(branch) or "").casefold()
-        source = source_by_table.get(table) or next(
-            (value for mapped, value in source_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
-            None,
+        if mapped and source.get("datasource"):
+            source_by_table[mapped] = (normalized_name(source.get("datasource")), str(source.get("table") or ""))
+    table = str(table or "").replace("`", "").casefold()
+    source = source_by_table.get(table) or next(
+        (value for mapped, value in source_by_table.items() if table and mapped.split(".")[-1] == table.split(".")[-1]),
+        None,
+    )
+    if not source:
+        return None
+    for index, member in enumerate(members):
+        if normalized_name(member.get("datasource_name")) != source[0]:
+            continue
+        if member.get("relation") and not same_relation(member["relation"], source[1]):
+            continue
+        return index
+    return None
+
+
+def joined_members(
+    metric_view: dict[str, Any], members: list[dict[str, Any]], group_mapping: dict[str, Any]
+) -> dict[str, Any] | None:
+    """For a candidate that joins tables of one datasource whose extract keeps each table apart: the member with the
+    source's rows and the member of each join, or None.
+
+    Tableau relationships store each table separately in the extract (Hospital ER.csv_F885..., another table's id,
+    ...), so the extract has no joined rows; the check joins the extract tables as the candidate joins its tables.
+    Only a source that reads one table and joins without nested joins qualify.
+    """
+    joins = [item for item in metric_view.get("joins") or [] if isinstance(item, dict)]
+    if not joins or len(members) < 2 or not all(member.get("relation") for member in members):
+        return None
+    if any(item.get("joins") for item in joins):
+        return None
+    source_tables = target_lineage({"source": metric_view.get("source")})
+    main = member_for_table(source_tables[0], members, group_mapping) if len(source_tables) == 1 else None
+    if main is None:
+        return None
+    by_alias: dict[str, dict[str, Any]] = {}
+    for join in joins:
+        tables = target_lineage({"source": join.get("source")})
+        index = member_for_table(tables[0], members, group_mapping) if len(tables) == 1 else None
+        if index is None or index == main or not join.get("name"):
+            return None
+        by_alias[str(join["name"])] = {"member": index, "table": tables[0]}
+    used = [main, *(item["member"] for item in by_alias.values())]
+    if len({members[index].get("datasource_id") for index in used}) != 1:
+        return None
+    return {"main": main, "joins": by_alias}
+
+
+def join_view_sql(
+    member_table: str,
+    member_columns: list[str],
+    table_columns: list[tuple[str, str]],
+    column_mappings: dict[str, str] | None = None,
+) -> tuple[str, list[str]]:
+    """A view of one extract table with a joined Databricks table's columns and types, and the columns it lacks.
+
+    Each column reads the extract column of the same name, or the Tableau field the table mapping maps to it; a
+    column the extract does not have is a typed NULL, and measures that read it are left out of the check.
+    """
+    binding = bind_columns(table_columns, member_columns, metric_view={}, column_mappings=column_mappings)
+    items = [
+        f"CAST({quote(binding['bound'][name])} AS {data_type}) AS {quote(name)}"
+        if name in binding["bound"]
+        else f"CAST(NULL AS {data_type}) AS {quote(name)}"
+        for name, data_type in table_columns
+    ]
+    relation = ".".join(quote(part) for part in member_table.split("."))
+    return "SELECT " + ", ".join(items) + f" FROM {relation}", [name for name, _ in table_columns if name not in binding["bound"]]
+
+
+def shadow_with_joins(
+    metric_view: dict[str, Any], views: dict[str, str], unbound: dict[str, list[str]]
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """The candidate with each join reading its extract view (alias -> view name) and every other part unchanged.
+
+    Items that read a joined column the extract lacks (unbound: alias -> columns) are left out, with measures built
+    on them; returns the view and what each left-out item misses.
+    """
+    view = copy.deepcopy(metric_view)
+    for join in view.get("joins") or []:
+        if str(join.get("name")) in views:
+            join["source"] = views[str(join["name"])]
+    missing: dict[str, list[str]] = {}
+    lacking = {(alias.casefold(), column_key(column)) for alias, columns in unbound.items() for column in columns}
+    if lacking:
+        pattern = re.compile(
+            r"(?<![\w`.])(" + "|".join(re.escape(alias) for alias in unbound) + r")\.(`[^`]+`|[A-Za-z_]\w*)", re.IGNORECASE
         )
-        match = None
-        if source:
-            for index, member in enumerate(members):
-                if normalized_name(member.get("datasource_name")) != source[0]:
-                    continue
-                if member.get("relation") and not same_relation(member["relation"], source[1]):
-                    continue
-                match = index
-                break
-        result.append(match)
-    return result
+
+        def scan(expression: str, owner: str) -> None:
+            pieces = re.split(r"('(?:[^'\\]|\\.)*')", expression or "")
+            for piece in pieces[::2]:
+                for match in pattern.finditer(piece):
+                    if (match.group(1).casefold(), column_key(_unquote(match.group(2)))) in lacking:
+                        missing.setdefault(owner, []).append(f"{match.group(1)}.{_unquote(match.group(2))}")
+
+        for section in ("dimensions", "measures"):
+            for item in view.get(section, []):
+                scan(str(item.get("expr", "")), str(item.get("name")))
+        if view.get("filter"):
+            scan(str(view["filter"]), "filter")
+    return _leave_out(view, missing), missing
 
 
 def combines_members(source_sql: str, members: list[dict[str, Any]], group_mapping: dict[str, Any]) -> bool:
@@ -599,7 +692,11 @@ def rewrite_join_references(
             item["expr"] = rewrite(str(item.get("expr", "")), str(item.get("name")))
     if view.get("filter"):
         view["filter"] = rewrite(str(view["filter"]), "filter")
-    # Leave out what cannot compile, and measures built on what was left out.
+    return _leave_out(view, missing), joined, missing
+
+
+def _leave_out(view: dict[str, Any], missing: dict[str, list[str]]) -> dict[str, Any]:
+    """The view without the items that miss a joined column, nor measures built on them (missing gains those)."""
     removed = {name for name in missing if name != "filter"}
     changed = True
     while changed:
@@ -615,7 +712,7 @@ def rewrite_join_references(
                 changed = True
     for section in ("dimensions", "measures"):
         view[section] = [item for item in view.get(section, []) if str(item.get("name")) not in removed]
-    return view, joined, missing
+    return view
 
 
 def shadow_metric_view(candidate: dict[str, Any], source_sql: str) -> dict[str, Any]:
