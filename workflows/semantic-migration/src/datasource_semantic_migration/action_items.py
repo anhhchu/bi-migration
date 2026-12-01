@@ -840,6 +840,11 @@ def build_action_groups(
         for item in _merge_items(items):
             item["id"] = item_id(item["kind"], item["names"])
             decision = decision_for(item, by_name)
+            # A decision saved before its option was known as work outside the workflow is that work too.
+            if decision and not decision.get("outside") and any(
+                option.get("outside") and option.get("id") == decision.get("option_id") for option in item.get("options") or []
+            ):
+                decision = {**decision, "outside": True}
             if decision and resolves_item(decision):
                 decided.append({"id": item["id"], "category": key, "title": item["title"], "names": item["names"],
                                 "kind": item["kind"], "detail": item["detail"], "decision": decision})

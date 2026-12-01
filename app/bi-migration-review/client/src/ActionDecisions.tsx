@@ -48,6 +48,10 @@ export function ItemDecision({
   const [error, setError] = useState<string | null>(null);
   const options = item.options ?? [];
   if (!options.length) return null;
+  // Work outside the workflow, also for a decision saved before its option was known as such.
+  const outside = Boolean(
+    latest?.outside || options.some((option) => option.outside && option.id === latest?.option_id)
+  );
   const option = options.find((candidate) => candidate.id === optionId);
 
   const choose = (id: string) => {
@@ -87,7 +91,7 @@ export function ItemDecision({
           ) : null}
           <small>
             {latest.decided_by} · {latest.decided_at.slice(0, 10)} ·{' '}
-            {latest.outside && latest.status === 'DECIDED'
+            {outside && latest.status === 'DECIDED'
               ? 'waiting on them: work outside the workflow'
               : DECISION_STATUS_TEXT[latest.status]}
             {latest.carried_from ? ` · carried from run ${latest.carried_from}` : ''}

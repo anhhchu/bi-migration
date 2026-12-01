@@ -143,7 +143,10 @@ export function withSavedDecisions<
   const groups = actionGroups.groups
     .map((group) => {
       const items = group.items.filter((item) => {
-        const decision = item.id ? latest.get(item.id) : undefined;
+        const saved = item.id ? latest.get(item.id) : undefined;
+        // A decision saved before its option was known as work outside the workflow is that work too.
+        const outside = item.options?.some((option) => option.outside && option.id === saved?.option_id);
+        const decision = saved && outside ? { ...saved, outside: true } : saved;
         if (!decision || !settles(decision)) return true;
         decided.push({
           id: item.id ?? item.title,

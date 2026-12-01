@@ -210,3 +210,13 @@ def test_decisions_carry_into_the_next_run_of_the_same_inputs(tmp_path):
     assert "applied_at" not in carried["decisions"][1] and load_decisions(new) == carried
     # A group that already has decisions keeps its own.
     assert carry_forward(new) is None
+
+
+
+def test_a_decision_saved_before_its_option_was_outside_work_keeps_the_item_open():
+    untranslated = [{"name": "patients", "reason": "column that does not exist in the approved target table daily_utilization"}]
+    before = actions(business_untranslated=untranslated)
+    older = decide(before, "patients", 0)  # Saved without the outside flag, as earlier App versions did.
+    assert "outside" not in older
+    result = actions({"decisions": [older]}, business_untranslated=untranslated)
+    assert item(result, "patients")["decision"]["outside"] is True and result["decided"] == []
