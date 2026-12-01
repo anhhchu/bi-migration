@@ -95,5 +95,5 @@ def main_table(tables: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
     if len(tables) == 1:
         return tables[0]
-    named = [item for item in tables if item["table"].split(".")[-1].casefold() == "extract"]
+    named = [item for item in tables if item["table"].split(".", 1)[-1].casefold() == "extract"]
     return named[0] if named else max(tables, key=lambda item: item["rows"])

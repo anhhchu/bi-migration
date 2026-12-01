@@ -171,6 +171,21 @@ def test_the_first_definition_of_a_measure_is_used():
     assert plans[0]["reference_sql"] == "SUM(x0)"
 
 
+def test_tableau_automatic_table_count_is_marked_as_a_row_count():
+    binding = bind_columns(OUTPUTS, EXTRACT, metric_view=METRIC_VIEW)
+    sources = [
+        {"display_name": "Orders.csv", "expression": {"kind": "field_aggregate",
+                                                      "field_id": "[__tableau_internal_object_id__].[Orders.csv_0AB936AA4F5944138917E00DF07ACBA4]"}},
+        {"display_name": "Sales", "expression": {"kind": "field_aggregate", "field_id": "[Sales]"}},
+    ]
+    plans = {plan["measure"]: plan for plan in plan_measures(
+        metric_view={"measures": [{"name": "Orders.csv", "expr": "COUNT(1)"}, {"name": "Sales", "expr": "SUM(sales)"}]},
+        source_measures=sources, output_columns=OUTPUTS, binding=binding, reference_for=lambda source: ("COUNT(*)", "ROW_COUNT"),
+    )}
+    assert plans["Orders.csv"].get("table_row_count") is True
+    assert "table_row_count" not in plans["Sales"]
+
+
 def test_spark_decimals_and_dates_are_stored_as_json(tmp_path):
     import datetime
     import json
@@ -338,6 +353,11 @@ def test_tables_of_one_datasource_are_matched_by_object_id_or_name():
     assert same_relation("Extract.monthly_performance_E83B09850BF14656A82B111EC71D63F1", "monthly!performance_E83B09850BF14656A82B111EC71D63F1")
     assert not same_relation("stores_0715F296AACF472E961028CC40E49324", "monthly!performance_E83B09850BF14656A82B111EC71D63F1")
     assert same_relation("stores_0715F296AACF472E961028CC40E49324", "stores")
+    # A table name may contain dots: only the extract schema is dropped.
+    assert relation_name("mock_daily_utilization.csv_0AB936AA4F5944138917E00DF07ACBA4") == "mock_daily_utilization.csv"
+    assert relation_name("Extract.Hospital ER.csv_F885EF537B5D4EB3B3344811E832E5F8") == "hospital er.csv"
+    assert same_relation("Extract.Hospital ER.csv_F885EF537B5D4EB3B3344811E832E5F8", "Hospital ER.csv_F885EF537B5D4EB3B3344811E832E5F8")
+    assert not same_relation("Hospital ER.csv_F885EF537B5D4EB3B3344811E832E5F8", "mock_daily_utilization.csv_0AB936AA4F5944138917E00DF07ACBA4")
 
     source = """SELECT 'employee' AS record_type, id FROM main.hr.employees
     UNION ALL SELECT 'store' AS record_type, id FROM main.hr.stores"""

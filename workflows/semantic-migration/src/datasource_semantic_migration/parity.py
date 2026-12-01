@@ -457,16 +457,25 @@ def member_relation_sql(members: list[dict[str, Any]], columns: list[str], inclu
 RELATION_ID = re.compile(r"^(?P<name>.*?)_(?P<guid>[0-9A-Fa-f]{32})$")
 
 
+# The schemas a Tableau extract keeps its tables in; a table's own name may contain dots (Hospital ER.csv).
+EXTRACT_SCHEMA = re.compile(r'^"?(Extract|public)"?\.', re.IGNORECASE)
+
+
+def _relation_text(relation: str | None) -> str:
+    """A table reference without its extract schema: Extract.Hospital ER.csv_F885... -> Hospital ER.csv_F885..."""
+    return EXTRACT_SCHEMA.sub("", str(relation or "").strip()).strip('"')
+
+
 def relation_name(relation: str | None) -> str:
     """A Tableau table's name from its object ID or extract table name: monthly!performance_E83B... -> monthly_performance."""
-    text = str(relation or "").split(".")[-1].strip('"')
+    text = _relation_text(relation)
     match = RELATION_ID.match(text)
     return normalized_name((match.group("name") if match else text).replace("!", "_"))
 
 
 def same_relation(left: str | None, right: str | None) -> bool:
     """Whether two Tableau table references (object ID, extract table, or name) are the same table."""
-    guids = [RELATION_ID.match(str(item or "").split(".")[-1].strip('"')) for item in (left, right)]
+    guids = [RELATION_ID.match(_relation_text(item)) for item in (left, right)]
     if all(guids):
         return guids[0].group("guid").casefold() == guids[1].group("guid").casefold()
     return bool(left and right) and relation_name(left) == relation_name(right)
@@ -665,6 +674,9 @@ def plan_measures(
         source = sources.get(normalized_name(name))
         plan["source_measure"] = source.get("display_name") if source else None
         plan["source_definition"] = source.get("_definition") if source else None
+        # Tableau's automatic count of a table's rows, named after the table (Orders.csv, shown as Orders.csv (Count)).
+        if source and str((source.get("expression") or {}).get("field_id") or "").startswith("[__tableau_internal_object_id__]"):
+            plan["table_row_count"] = True
         missing = sorted(expression_columns(str(measure.get("expr", "")), output_names) & unbound)
         computed = [name for name in missing if name in set(binding.get("computed", []))]
         if missing and len(computed) == len(missing):
@@ -861,6 +873,7 @@ def measure_outcomes(plans: list[dict[str, Any]], comparisons: list[dict[str, di
             "candidate_expression": plan.get("candidate_expression"),
             "reference_sql": plan.get("reference_sql"),
             "trusted_reference": plan.get("trusted", False),
+            **({"table_row_count": True} if plan.get("table_row_count") else {}),
         }
         if not plan["comparable"]:
             outcomes.append(

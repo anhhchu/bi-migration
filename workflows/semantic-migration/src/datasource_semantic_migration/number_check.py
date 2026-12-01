@@ -118,7 +118,8 @@ def ensure_extract_tables(
         finally:
             shutil.rmtree(work, ignore_errors=True)
         write_json_artifact({"tables": tables}, listing)
-    single = len(tables) == 1 or any(item["table"].split(".")[-1].casefold() == "extract" for item in tables)
+    # Extract tables are named schema.table, and a table name may contain dots (Hospital ER.csv_F885...).
+    single = len(tables) == 1 or any(item["table"].split(".", 1)[-1].casefold() == "extract" for item in tables)
     chosen = [main_table(tables)] if single else tables
     loaded = []
     for position, item in enumerate(chosen):
@@ -126,7 +127,7 @@ def ensure_extract_tables(
         table = f"{quote(catalog)}.{quote(staging_schema)}.{quote(name)}"
         record: dict[str, Any] = {"table": table.replace("`", ""), "loaded_now": False, "rows": item.get("rows")}
         if not single:
-            record["relation"] = item["table"].split(".")[-1]
+            record["relation"] = item["table"].split(".", 1)[-1]
         if not spark.catalog.tableExists(f"{catalog}.{staging_schema}.{name}"):
             record.update(loaded_now=True, column_names=_load_table(spark, table, item, extract))
         record["columns"] = spark.table(table).columns
