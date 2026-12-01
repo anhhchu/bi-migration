@@ -294,10 +294,14 @@ def build_group_review(
         group_mapping=group_mapping,
         untranslated=human_untranslated,
         review_actions=[
-            {"priority": "BLOCKING" if action_group["blocking"] else "REVIEW", "title": action_group["label"]}
+            {
+                "priority": "BLOCKING" if any(item["blocking"] for item in design) else "REVIEW",
+                "title": action_group["label"],
+            }
             for action_group in action_groups["groups"]
-            # Business decisions are reported under Translation; Design covers expressions, data, and access.
-            if action_group["category"] in {"calculation", "access_platform", "data_mapping"}
+            # Business decisions are reported under Translation and numbers under Parity; Design covers
+            # expressions, data, and access.
+            if (design := [item for item in action_group["items"] if item.get("stage") == "design"])
         ],
         source=source,
         parity=parity,

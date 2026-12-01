@@ -1,8 +1,12 @@
-"""Group migration findings into action categories with a reason a person is needed.
+"""Group migration findings by the lever that fixes them, with a reason a person is needed.
 
 Every finding lands in exactly one place:
-* an action category (who acts, why a person is needed, what to do), or
+* a lever: what to change (the table mapping, Databricks, the Metric View, the BI datasource), or a choice
+  with its options; each item says what to do, and Metric View items show the edit when one is known;
+* "dashboard only" (what a Metric View cannot hold), or
 * "handled automatically" (shown for transparency, no action requested).
+
+Each item also records the release-gate stage it belongs to (design, translation, or parity).
 
 The rules are deterministic so the same run always produces the same list.
 """
@@ -15,39 +19,36 @@ from typing import Any
 from .source_systems import fill_source
 
 CATEGORIES: dict[str, dict[str, str]] = {
-    "data_mapping": {
-        "label": "Data and mapping",
-        "owner": "Data or pipeline owner",
+    "table_mapping": {
+        "label": "Change the table mapping",
+        "owner": "Data owner",
         "why_human": (
-            "Only someone who knows the data can say which governed table, join, or grain is correct. "
+            "Only someone who knows the data can say which Databricks table, column, join, or grain is right. "
             "The workflow never guesses a table."
         ),
     },
-    "business_definition": {
-        "label": "Business definition",
-        "owner": "Metric owner",
-        "why_human": (
-            "These are decisions about business meaning: whether a loss is acceptable, which definition is "
-            "authoritative, or whether a data restriction applies."
-        ),
+    "databricks": {
+        "label": "Fix data or access in Databricks",
+        "owner": "Workspace admin or data owner",
+        "why_human": "The fix is a permission, a SQL warehouse setting, or a table's data, which the workflow cannot change.",
     },
-    "calculation": {
-        "label": "Calculation",
+    "metric_view": {
+        "label": "Edit the Metric View",
         "owner": "Metric View author",
-        "why_human": "Automatic repair tried and could not fix these expressions.",
-    },
-    "access_platform": {
-        "label": "Access and platform",
-        "owner": "Workspace admin",
-        "why_human": "The fix is a permission grant or a platform setting, which the workflow cannot change.",
-    },
-    "number_checks": {
-        "label": "Number checks",
-        "owner": "Metric owner",
         "why_human": (
-            "{source}'s report numbers are not stored in its semantic model files, so someone must supply trusted values "
-            "or decide which number is right."
+            "Automatic repair could not fix these. Each shows the expression and, when one is known, the edit to make "
+            "in metric-view.yaml."
         ),
+    },
+    "source_datasource": {
+        "label": "Fix the {source} datasource",
+        "owner": "{source} datasource owner",
+        "why_human": "The cause is in the {source} definition or its extract, so the fix is made there and the file uploaded again.",
+    },
+    "choose": {
+        "label": "Choose",
+        "owner": "Metric owner",
+        "why_human": "Decisions about business meaning. Each item lists its options; pick one.",
     },
     "sign_off": {
         "label": "Sign-off",
@@ -55,6 +56,12 @@ CATEGORIES: dict[str, dict[str, str]] = {
         "why_human": "Production use needs a named person to approve it.",
     },
 }
+
+# What to do after each kind of edit.
+REPAIR_AFTER_EDIT = "then run the Datasource semantic repair Job"
+NOT_MIGRATED_OPTIONS = ["Accept it as not migrated", "Rebuild it in the dashboard", "Build it as a SQL view"]
+STRUCTURE_ONLY = "Accept it as structure-checked only (its numbers are not verified)"
+STRUCTURE_ONLY_CLAUSE = "accept it as structure-checked only (its numbers are not verified)"
 
 _ACCESS_ERRORS = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have .*privilege|USE CATALOG|USE SCHEMA", re.IGNORECASE)
 _PLATFORM_ERRORS = re.compile(r"WAREHOUSE|TIMEOUT|TIMED OUT|RESOURCE_EXHAUSTED|SERVICE_UNAVAILABLE", re.IGNORECASE)
@@ -64,6 +71,13 @@ _DASHBOARD_LAYER = re.compile(r"^action groups?\b|^action \(|dashboard action", 
 _HELPER_REASON = re.compile(
     r"\b(helpers?|axis|labels?|layout|navigation|pagination|paging|tooltips?|map points?|visual|UI)\b", re.IGNORECASE
 )
+# Items left out because their Databricks table or column is not in the approved mapping.
+_MAPPING_REASON = re.compile(
+    r"approved (target )?(table|mapping)|no target tables?|not in the (approved )?(mapping|target)|unmapped|not mapped",
+    re.IGNORECASE,
+)
+# Datasource filters the import could not read, also when it did not label them kind: filter.
+_FILTER_ITEM = re.compile(r"^data ?source filter\b|\bmember selection\b", re.IGNORECASE)
 # Items left out because their formula (or one they depend on) forms a dependency cycle.
 _CYCLE_REASON = re.compile(r"BLOCKED_CYCLE|\bcycle\b|circular|\bblocked\b", re.IGNORECASE)
 # A person is needed only when the Metric View averages a field the BI tool would sum.
@@ -92,8 +106,23 @@ def plain_language(text: str, source: str = "Tableau") -> str:
     return text
 
 
-def _item(title: str, detail: str, what_to_do: str, *, blocking: bool, **extra: Any) -> dict[str, Any]:
-    return {"title": title, "detail": detail, "what_to_do": what_to_do, "blocking": blocking, **extra}
+def _item(
+    title: str, detail: str, what_to_do: str, *, blocking: bool, stage: str, options: list[str] | None = None, **extra: Any
+) -> dict[str, Any]:
+    """One action item. stage is the release-gate stage it belongs to; options, for a choice, are the choices."""
+    item = {"title": title, "detail": detail, "what_to_do": what_to_do, "blocking": blocking, "stage": stage, **extra}
+    if options:
+        item["options"] = options
+    return item
+
+
+def _suggested_edit(scorecard: dict[str, Any]) -> dict[str, str] | None:
+    """The rewrite evaluation found for a measure (a safe aggregate change), as current and suggested expression."""
+    for difference in (scorecard.get("translation") or {}).get("differences", []):
+        if difference.get("suggested"):
+            return {"current": str(difference.get("target") or (scorecard.get("target") or {}).get("expr") or ""),
+                    "suggested": str(difference["suggested"])}
+    return None
 
 
 def _query_error(scorecard: dict[str, Any]) -> str:
@@ -111,57 +140,67 @@ def _scorecard_item(
     tried = f" Automatic repair stopped with {repair_status}." if repair_status and repair_status != "READY" else ""
     extra = {"expression": expression, "source_formula": formula}
     if "EXTERNAL_DATASOURCE_UNMAPPED" in codes:
-        return "data_mapping", _item(
+        return "table_mapping", _item(
             name, f"Uses a field from another {source} datasource that table-mapping.yaml does not map.",
-            "Add that datasource's tables to table-mapping.yaml, then propose again.", blocking=True, **extra,
+            "Add that datasource's tables to table-mapping.yaml, then propose again; or accept the measure as not migrated.",
+            blocking=True, stage="design", **extra,
         )
     if "MEASURE_QUERY_FAILED" in codes:
         error = _query_error(scorecard)
         if _ACCESS_ERRORS.search(error):
-            return "access_platform", _item(
+            return "databricks", _item(
                 name, f"The query was refused: {error}",
                 "Grant SELECT on the mapped tables to the Job's run-as identity, then rerun repair.",
-                blocking=True, **extra,
+                blocking=True, stage="design", **extra,
             )
         if _PLATFORM_ERRORS.search(error):
-            return "access_platform", _item(
+            return "databricks", _item(
                 name, f"The SQL warehouse could not run the query: {error}",
-                "Check that the configured warehouse is running and sized, then rerun repair.", blocking=True, **extra,
+                "Check that the configured warehouse is running and sized, then rerun repair.",
+                blocking=True, stage="design", **extra,
             )
         if _DATA_ERRORS.search(error):
-            return "data_mapping", _item(
+            return "table_mapping", _item(
                 name, f"The query references a table or column that does not exist: {error}",
-                "Fix the target table or column in table-mapping.yaml (or the table itself), then propose again.",
-                blocking=True, **extra,
+                "Fix the target table or column in table-mapping.yaml (or create it in Databricks), then propose again.",
+                blocking=True, stage="design", **extra,
             )
-        return "calculation", _item(
-            name, f"The measure query failed: {error or 'no error captured'}.{tried}",
-            "Correct the expression in groups/<group>/metric-view.yaml, then run the Datasource semantic repair Job.",
-            blocking=True, **extra,
+        return "metric_view", _item(
+            name, f"The measure query fails: {error or 'no error captured'}.{tried}",
+            f"Correct the expression in groups/<group>/metric-view.yaml so the query runs, {REPAIR_AFTER_EDIT}.",
+            blocking=True, stage="design", **extra,
         )
     if "VALUE_MISMATCH" in codes:
-        return "number_checks", _value_mismatch_item(name, scorecard.get("number_check") or {}, source, repair_status)
+        return _value_mismatch_item(name, scorecard.get("number_check") or {}, source, repair_status, expression)
     if "DUPLICATE_MEASURE_NAME" in codes:
-        return "business_definition", _item(
-            name, f"Two {source} datasources in this group define a measure with this name differently; a Metric View can hold only one.",
-            "Decide which definition is authoritative, or rename one in metric-view.yaml, then run the Datasource semantic repair Job.",
-            blocking=True, **extra,
+        return "choose", _item(
+            name, f"Two {source} datasources in this group define a measure with this name differently; a Metric View holds one per name.",
+            f"Pick one, then edit metric-view.yaml and {REPAIR_AFTER_EDIT.removeprefix('then ')}.",
+            blocking=True, stage="translation",
+            options=[
+                "Keep the definition now in the Metric View",
+                "Replace it with the other datasource's definition",
+                "Keep both: add the other as a second measure with a datasource suffix, e.g. Profit (Financial Insights)",
+            ],
+            **extra,
         )
     if "QUERY_NOT_RUN" in codes:
-        return "access_platform", _item(
+        return "databricks", _item(
             name, "The measure exists, but its test query has no recorded result, so it is unverified.",
             "Run the Datasource semantic repair Job again; if it stays unverified, report it as a workflow issue.",
-            blocking=True, **extra,
+            blocking=True, stage="design", **extra,
         )
     if "UNSUPPORTED_METRIC_SHAPE" in codes:
-        return "business_definition", _item(
-            name, f"Uses a {source} feature with no Metric View equivalent.",
-            "Decide: drop it, rebuild it in the dashboard, or build it as a SQL view.", blocking=False, **extra,
+        return "choose", _item(
+            name, f"Uses a {source} feature with no Metric View equivalent.", "Pick one.",
+            blocking=False, stage="translation", options=NOT_MIGRATED_OPTIONS, **extra,
         )
-    return "calculation", _item(
+    edit = _suggested_edit(scorecard)
+    return "metric_view", _item(
         name, f"The generated definition does not match the {source} formula.{tried}",
-        "Correct the expression in groups/<group>/metric-view.yaml, then run the Datasource semantic repair Job.",
-        blocking=True, **extra,
+        (f"Replace the expression with the suggested one in metric-view.yaml, {REPAIR_AFTER_EDIT}." if edit else
+         f"Rewrite the expression in groups/<group>/metric-view.yaml to follow the {source} formula, {REPAIR_AFTER_EDIT}."),
+        blocking=True, stage="design", **({"suggested_edit": edit} if edit else {}), **extra,
     )
 
 
@@ -203,7 +242,7 @@ def _merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item.get("expression"):
             merged[(id(item),)] = {**item, "names": [item["title"]]}
             continue
-        key = (item["detail"], item["what_to_do"], item["blocking"])
+        key = (item["detail"], item["what_to_do"], item["blocking"], tuple(item.get("options") or ()))
         if key in merged:
             merged[key]["names"].append(item["title"])
         else:
@@ -223,28 +262,91 @@ def _difference_text(check: dict[str, Any]) -> str:
     return f"Metric View {first.get('candidate')} vs extract {first.get('reference')} {where}" + (f" (and {more} more)" if more > 0 else "")
 
 
-def _value_mismatch_item(name: str, number_check: dict[str, Any], source: str, repair_status: str | None) -> dict[str, Any]:
-    """A measure whose numbers differ from the extract: the numbers, both SQL expressions, who acts."""
+def _value_mismatch_item(
+    name: str, number_check: dict[str, Any], source: str, repair_status: str | None, expression: str | None = None
+) -> tuple[str, dict[str, Any]]:
+    """A measure whose numbers differ from the extract: the numbers, both SQL expressions, and the lever.
+
+    A reference from a simple formula is trusted, so the Metric View is the side to edit (with the expression the
+    number check found to match, when it found one); otherwise either side may be wrong, which is a choice.
+    """
     check = next((item for item in number_check.get("checks", []) if item.get("status") == "MISMATCH"), {})
     numbers = _difference_text(check) if check else "numbers differ"
-    trusted = number_check.get("trusted_reference")
+    current = number_check.get("candidate_expression") or expression
     detail = (
-        f"Numbers differ from the {source} extract: {numbers}. Metric View: {number_check.get('candidate_expression') or '—'}. "
+        f"Numbers differ from the {source} extract: {numbers}. Metric View: {current or '—'}. "
         f"Reference from the {source} formula: {number_check.get('reference_sql') or '—'}."
     )
-    if trusted:
+    tried = f" Automatic repair stopped with {repair_status}." if repair_status and repair_status != "READY" else ""
+    if number_check.get("trusted_reference"):
+        suggested = number_check.get("suggested_expression")
+        edit = {"current": str(current or ""), "suggested": str(suggested)} if suggested else None
         what_to_do = (
-            "The reference comes from a simple formula, so the Metric View is most likely wrong: correct its expression in "
-            "metric-view.yaml, then run the Datasource semantic repair Job."
-            + (f" Automatic repair stopped with {repair_status}." if repair_status and repair_status != "READY" else "")
+            f"Replace the expression with the suggested one (its numbers match the extract), {REPAIR_AFTER_EDIT}."
+            if edit else
+            f"The reference comes from a simple formula, so the Metric View is most likely wrong: correct its expression "
+            f"in metric-view.yaml to compute the reference, {REPAIR_AFTER_EDIT}."
+        ) + tried
+        return "metric_view", _item(
+            name, detail, what_to_do, blocking=True, stage="parity", **({"suggested_edit": edit} if edit else {})
         )
-    else:
-        what_to_do = (
-            f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
-            "side may be wrong. Compare the two expressions: if the Metric View is wrong, correct it in metric-view.yaml "
-            "and run repair; if the reference is wrong, report it so the translation can be fixed."
+    return "choose", _item(
+        name, detail,
+        f"The reference comes from a complex {source} formula (nested calculations, parameters, or dates), so either "
+        "side may be wrong. Compare the two expressions and pick one.",
+        blocking=True, stage="parity",
+        options=[
+            f"The Metric View is wrong: correct it in metric-view.yaml, {REPAIR_AFTER_EDIT}",
+            "The reference is wrong: keep the Metric View and report the measure so the translation can be fixed",
+        ],
+    )
+
+
+def _not_compared_item(outcome: dict[str, Any], source: str) -> tuple[str, dict[str, Any]]:
+    """A measure the number check could not compare: what would allow a comparison, or accepting it unverified."""
+    code = outcome.get("reason_code")
+    reason = str(outcome.get("reason") or "no reason recorded")
+    if code is None and "empty for every group" in reason:
+        code = "EMPTY_EVERYWHERE"  # Results written before reasons had codes.
+    name = outcome["measure"]
+    detail = f"Not compared with the {source} extract: {reason}"
+    if code == "EMPTY_EVERYWHERE":
+        return "source_datasource", _item(
+            name, detail,
+            f"Empty in {source} too. Nothing to fix if that is expected; otherwise correct the formula in {source} and "
+            "upload the datasource again.",
+            blocking=False, stage="parity",
         )
-    return _item(name, detail, what_to_do, blocking=True)
+    if code == "MISSING_COLUMN":
+        return "table_mapping", _item(
+            name, detail,
+            f"Add the missing column to that table's columns in table-mapping.yaml ({source} field: Databricks column), "
+            f"then run the Datasource number check again; or {STRUCTURE_ONLY_CLAUSE}.",
+            blocking=False, stage="parity",
+        )
+    if code in {"TABLE_NOT_IN_EXTRACT", "JOINED_COLUMN_MISSING"} or (code == "NO_REFERENCE" and "not in the extract" in reason):
+        return "source_datasource", _item(
+            name, detail,
+            f"Include that table or field in the {source} extract, upload the TDSX or TWBX again, and run the "
+            f"Datasource number check; or {STRUCTURE_ONLY_CLAUSE}.",
+            blocking=False, stage="parity",
+        )
+    if code == "NO_SOURCE_MEASURE":
+        return "choose", _item(
+            name, f"Not compared: no {source} measure has this name, so there is no reference to compare with.", "Pick one.",
+            blocking=False, stage="parity",
+            options=[
+                f"If it is a renamed {source} measure, give it the {source} name in metric-view.yaml and run the number check again",
+                f"If it is not a {source} measure, remove it from metric-view.yaml",
+                STRUCTURE_ONLY,
+            ],
+        )
+    # The check cannot rebuild this reference (an unsupported function, a computed column, several tables).
+    return "choose", _item(
+        name, detail + " The number check cannot compare this yet.", "Pick one.",
+        blocking=False, stage="parity",
+        options=[f"Compare it with a trusted {source} report yourself", STRUCTURE_ONLY],
+    )
 
 
 def _add_parity_items(
@@ -256,38 +358,30 @@ def _add_parity_items(
 ) -> None:
     """Number-check results: mismatches need a fix, unverified measures need evidence, matches are done."""
     if not parity:
-        buckets["number_checks"].append(
+        buckets["source_datasource"].append(
             _item(
                 f"Compare numbers with {source}",
                 f"Definitions were checked, but no values were compared with {source}.",
-                "Run the Datasource number check Job for this group; it compares every measure with the extract.",
-                blocking=False,
+                "Run the Datasource number check Job for this group; it needs the TDSX or TWBX with its extract in the upload.",
+                blocking=False, stage="parity",
             )
         )
         return
     outcomes = parity.get("outcomes") or []
     for outcome in outcomes:
-        # Reported under Number checks (the Parity stage), not Calculation, so Design does not block twice.
+        # Reported once, from the number check (the Parity stage), not again from evaluation.
         if outcome["status"] == "FAILED_VALUE" and outcome["measure"].casefold() not in already_reported:
-            buckets["number_checks"].append(_value_mismatch_item(outcome["measure"], outcome, source, None))
-    unverified = [item for item in outcomes if item["status"] == "NOT_COMPARABLE"]
-    for outcome in unverified:
-        code = outcome.get("reason_code")
-        if code is None and "empty for every group" in str(outcome.get("reason") or ""):
-            code = "EMPTY_EVERYWHERE"  # Results written before reasons had codes.
-        buckets["number_checks"].append(
-            _item(
-                outcome["measure"],
-                f"Not compared with the {source} extract: {outcome.get('reason') or 'no reason recorded'}",
-                NOT_COMPARED_ADVICE.get(code, NOT_COMPARED_ADVICE[None]).format(source=source),
-                blocking=False,
-            )
-        )
+            category, item = _value_mismatch_item(outcome["measure"], outcome, source, None)
+            buckets[category].append(item)
+    for outcome in outcomes:
+        if outcome["status"] == "NOT_COMPARABLE":
+            category, item = _not_compared_item(outcome, source)
+            buckets[category].append(item)
     if not outcomes:
         reason = (parity.get("summary") or {}).get("reason") or "no measure could be compared"
-        buckets["number_checks"].append(
+        buckets["source_datasource"].append(
             _item(f"Compare numbers with {source}", f"Not compared: {reason}.",
-                  "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False)
+                  "Upload the TDSX or TWBX with its extract, then run the number check again.", blocking=False, stage="parity")
         )
     for item in outcomes:
         if item["status"] == "PASS_EXACT":
@@ -305,18 +399,6 @@ def _name_key(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
 
 
-# What to do about a measure the number check could not compare, by reason.
-NOT_COMPARED_ADVICE = {
-    "EMPTY_EVERYWHERE": (
-        "Nothing to fix if the measure is expected to be empty in this data. Check its formula only if you expected "
-        "values here."
-    ),
-    "MISSING_COLUMN": (
-        "Add the missing column to that table's columns in table-mapping.yaml ({source} field: Databricks column), "
-        "then run the Datasource number check again."
-    ),
-    None: "Check this measure against a trusted {source} report, or accept it as not verified by numbers.",
-}
 EXACT_MATCH_DETAIL = (
     "Shown differently from {source}, but its values match {source} exactly on the extract. Recreate the display in "
     "the dashboard if you need it."
@@ -368,10 +450,10 @@ def build_action_groups(
     repair_status = repair.get("status")
 
     if not has_candidate:
-        buckets["calculation"].append(
+        buckets["metric_view"].append(
             _item(
                 "No candidate Metric View", "The import step did not create a Metric View.",
-                "Open the full report for the import error, fix the inputs, and propose again.", blocking=True,
+                "Open the full report for the import error, fix the inputs, and propose again.", blocking=True, stage="design",
             )
         )
 
@@ -396,12 +478,12 @@ def build_action_groups(
         buckets[category].append(item)
 
     for blocker in (scorecard_evaluation or {}).get("relationship_blockers", []):
-        buckets["data_mapping"].append(
+        buckets["table_mapping"].append(
             _item(
                 str(blocker.get("name") or "Join"),
                 str(blocker.get("reason") or "This join could duplicate rows (fan-out) or has an unsafe cardinality."),
                 "Confirm the join keys and cardinality in table-mapping.yaml relationships, then propose again.",
-                blocking=True,
+                blocking=True, stage="design",
             )
         )
 
@@ -414,12 +496,12 @@ def build_action_groups(
             and finding.get("code") in lasting_codes
         ):
             tables = ", ".join(str(table) for table in finding.get("tables") or finding.get("allowed_tables") or [])
-            buckets["data_mapping"].append(
+            buckets["table_mapping"].append(
                 _item(
                     str(finding.get("code")).replace("_", " ").capitalize(),
                     str(finding.get("message") or (f"Tables: {tables}." if tables else finding.get("code"))),
                     "Fix the tables the Metric View reads so they match table-mapping.yaml, then propose again.",
-                    blocking=True,
+                    blocking=True, stage="design",
                 )
             )
 
@@ -427,23 +509,23 @@ def build_action_groups(
         for finding in evaluation_findings:
             if finding.get("severity") == "ERROR":
                 code = str(finding.get("code", ""))
-                category = "data_mapping" if "DATASOURCE" in code or "MAPPING" in code else "calculation"
+                category = "table_mapping" if "DATASOURCE" in code or "MAPPING" in code else "metric_view"
                 buckets[category].append(
                     _item(
                         str(finding.get("calculation_name") or code or "Finding"),
                         str(finding.get("message") or code),
-                        "Follow the full report's guidance for this finding.", blocking=True,
+                        "Follow the full report's guidance for this finding.", blocking=True, stage="design",
                     )
                 )
 
     for entry in (group_mapping or {}).get("table_mappings", []):
         target = entry.get("target", {})
         if not (target.get("grain") or entry.get("source", {}).get("grain")):
-            buckets["data_mapping"].append(
+            buckets["table_mapping"].append(
                 _item(
                     f"Grain for {target.get('table')}",
                     "The mapping does not say what one row of this table represents.",
-                    "Add grain (and business_keys) for this table in table-mapping.yaml.", blocking=False,
+                    "Add grain (and business_keys) for this table in table-mapping.yaml.", blocking=False, stage="design",
                 )
             )
 
@@ -471,32 +553,46 @@ def build_action_groups(
         elif _HELPER_REASON.search(reason):
             dashboard_only.append({"title": name, "detail": f"Visual helper for the dashboard, not a business measure: {reason}"})
         elif _CYCLE_REASON.search(reason):
-            buckets["calculation"].append(
+            buckets["choose"].append(
                 _item(
                     name,
                     f"Not migrated because the formula, or one it depends on, forms a dependency loop as parsed: {reason}",
-                    "Rebuild this logic in SQL or the dashboard. Loops in date-shift calculations are often a parser "
-                    "limitation; report the datasource so the parser can be improved.",
-                    blocking=False,
-                    names=names,
+                    "Pick one. Loops in date-shift calculations are often a parser limitation; report the datasource so "
+                    "the parser can be improved.",
+                    blocking=False, stage="design", names=names,
+                    options=[
+                        f"If a calculation has the same name as a field (Order Date), rename it in {source} and propose again",
+                        "Rebuild this logic in SQL or the dashboard",
+                        "Accept it as not migrated",
+                    ],
                 )
             )
-        elif kind == "filter":
-            buckets["business_definition"].append(
+        elif kind == "filter" or _FILTER_ITEM.search(name) or _FILTER_ITEM.search(reason):
+            buckets["choose"].append(
                 _item(
                     name,
-                    f"{source} restricts this datasource to selected values, and the workflow could not read which ones.",
-                    "Confirm whether the Metric View needs the same restriction; if so, add it as the Metric View filter.",
-                    blocking=False,
+                    f"{source} restricts this datasource to selected values, and the workflow could not read which ones."
+                    + (f" Import note: {reason}." if reason else ""),
+                    "Pick one.", blocking=False, stage="translation",
+                    options=[
+                        "The Metric View needs the same restriction: add it as the Metric View filter",
+                        "No restriction is needed: the mapped tables hold only the rows reports should see",
+                    ],
+                )
+            )
+        elif _MAPPING_REASON.search(reason):
+            buckets["table_mapping"].append(
+                _item(
+                    name, reason,
+                    "Map a Databricks table or column for it in table-mapping.yaml and propose again; or accept it as "
+                    "not migrated.",
+                    blocking=False, stage="translation",
                 )
             )
         else:
-            buckets["business_definition"].append(
-                _item(
-                    name, reason or "Not migrated.",
-                    "Decide: accept it as not migrated, rebuild it in the dashboard, or build it as a SQL view.",
-                    blocking=False,
-                )
+            buckets["choose"].append(
+                _item(name, reason or "Not migrated.", "Pick one.", blocking=False, stage="translation",
+                      options=NOT_MIGRATED_OPTIONS)
             )
 
         if len(automatic) == automatic_before and len(dashboard_only) == dashboard_before:
@@ -515,13 +611,16 @@ def build_action_groups(
             # How the value is shown (arrows, symbols, date styles), not the value: nothing for a person to decide.
             automatic.append({"title": name, "detail": DISPLAY_ONLY_DETAIL.format(source=source)})
             continue
-        buckets["business_definition"].append(
+        buckets["choose"].append(
             _item(
                 name, str(entry.get("detail") or "Translated approximately."),
-                f"The values look different from {source} (for example a number shown as text, or Yes/No for a boolean). "
-                "Keep it if reports can use the values this way, or remove it from metric-view.yaml and let the "
-                "dashboard format the value.",
-                blocking=False,
+                f"The values may differ from {source} (for example a number shown as text, or Yes/No for a boolean). "
+                "Pick one.",
+                blocking=False, stage="translation",
+                options=[
+                    "Keep it: reports can use the values this way",
+                    "Remove it from metric-view.yaml and let the dashboard compute or format the value",
+                ],
             )
         )
 
@@ -537,12 +636,21 @@ def build_action_groups(
                 }
             )
         else:
-            buckets["business_definition"].append(
+            # Only AVG(x) and MEAN(x) become SUM(x) by renaming the function; a percentile or deviation does not.
+            plain_average = re.match(r"^\s*(AVG|MEAN)\s*\(", expression, re.IGNORECASE)
+            summed = re.sub(r"^\s*(AVG|MEAN)\s*\(", "SUM(", expression, count=1, flags=re.IGNORECASE) if plain_average else None
+            buckets["choose"].append(
                 _item(
                     entry["name"],
                     f"{source} would total this with SUM by default, but the Metric View averages it.",
-                    "Confirm the aggregation matches how reports total this field, or change it in metric-view.yaml.",
-                    blocking=False, expression=expression,
+                    "Pick the aggregation reports use for this field.",
+                    blocking=False, stage="translation", expression=expression,
+                    options=[
+                        "Keep the average",
+                        f"Total it with SUM: change the expression to {summed} in metric-view.yaml" if summed
+                        else "Total it with SUM: rewrite the expression in metric-view.yaml",
+                    ],
+                    **({"suggested_edit": {"current": expression, "suggested": summed}} if summed else {}),
                 )
             )
 
@@ -561,7 +669,7 @@ def build_action_groups(
             "Certify for production",
             "This is a candidate Metric View.",
             "After the number checks pass, an accountable owner certifies it.",
-            blocking=False,
+            blocking=False, stage="certify",
         )
     )
 

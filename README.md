@@ -10,7 +10,7 @@ Migrate Tableau semantic models to governed Unity Catalog **Metric Views**. Poin
 | ---------- | ------------------------------------------------------------------------------------------------------------------ |
 | 1. Propose | Inventory the datasources, parse fields and calculations, and propose readable semantic groups (Genie Code)        |
 | 2. Approve | Review each group's datasources and Databricks target tables in the App, then approve                              |
-| 3. Review  | Each group gets a candidate Metric View, a release gate (Translation → Certify), and action items grouped by owner |
+| 3. Review  | Each group gets a candidate Metric View, a release gate (Translation → Certify), and action items grouped by what to change (table mapping, Databricks, Metric View, Tableau datasource, or a choice) |
 
 Evaluation checks translation, contract (grain and additivity), design (structure and query execution), and numbers: when a `.tdsx` or `.twbx` includes its extract, each candidate measure and its Tableau formula are both computed on that extract and compared. Performance and certification are reported as "not run" until those steps exist. Details: [workflow README](workflows/semantic-migration/README.md).
 

@@ -19,6 +19,11 @@ def by_category(result):
     return {group["category"]: [item["title"] for item in group["items"]] for group in result["groups"]}
 
 
+def item_named(result, title):
+    """The lever and the item with this title."""
+    return next((group["category"], item) for group in result["groups"] for item in group["items"] if item["title"] == title)
+
+
 def failed_query(name, error):
     return {"source_name": name, "failure_codes": ["MEASURE_QUERY_FAILED"], "query": {"status": "FAIL", "error": error}}
 
@@ -36,7 +41,7 @@ def test_card_payment_items_are_handled_automatically_not_sent_for_review():
     dashboard_names = {name for item in result["dashboard_only"] for name in item["names"]}
     assert automatic_names == {"Current Value"}
     assert dashboard_names == {"No.", "Action groups (Action (Card Brand))"}
-    assert set(by_category(result)) == {"number_checks", "sign_off"}
+    assert set(by_category(result)) == {"source_datasource", "sign_off"}
     assert result["blocking_count"] == 0
 
 
@@ -53,13 +58,13 @@ def test_query_errors_are_routed_by_cause():
     )
 
     categories = by_category(result)
-    assert categories["access_platform"] == ["Sales"]
-    assert categories["data_mapping"] == ["Profit"]
-    assert categories["calculation"] == ["Margin"]
+    assert categories["databricks"] == ["Sales"]
+    assert categories["table_mapping"] == ["Profit"]
+    assert categories["metric_view"] == ["Margin"]
     assert result["blocking_count"] == 3
 
 
-def test_every_category_explains_who_acts_and_why_a_person_is_needed():
+def test_every_lever_explains_who_acts_and_why_a_person_is_needed():
     result = actions(
         business_untranslated=[{"kind": "filter", "name": "Region filter", "reason": "No member selection"}],
         group_mapping={"table_mappings": [{"target": {"table": "main.gold.orders"}}]},
@@ -67,14 +72,23 @@ def test_every_category_explains_who_acts_and_why_a_person_is_needed():
 
     for group in result["groups"]:
         assert group["owner"] and group["why_human"], group
-    assert by_category(result)["business_definition"] == ["Region filter"]
-    assert by_category(result)["data_mapping"] == ["Grain for main.gold.orders"]
+    assert by_category(result)["choose"] == ["Region filter"]
+    assert len(item_named(result, "Region filter")[1]["options"]) == 2
+    assert by_category(result)["table_mapping"] == ["Grain for main.gold.orders"]
 
 
-def test_non_sum_aggregation_needs_a_business_decision():
-    result = actions(aggregation_items=[{"name": "Days to Ship", "expression": "AVG(days_to_ship)"}])
+def test_non_sum_aggregation_is_a_choice_with_the_sum_written_out():
+    result = actions(aggregation_items=[
+        {"name": "Days to Ship", "expression": "AVG(days_to_ship)"},
+        {"name": "Median Days", "expression": "PERCENTILE(days_to_ship, 0.5)"},
+    ])
 
-    assert by_category(result)["business_definition"] == ["Days to Ship"]
+    assert by_category(result)["choose"] == ["Days to Ship", "Median Days"]
+    days = item_named(result, "Days to Ship")[1]
+    assert days["suggested_edit"] == {"current": "AVG(days_to_ship)", "suggested": "SUM(days_to_ship)"}
+    assert "SUM(days_to_ship)" in days["options"][1]
+    # A percentile does not become a sum by renaming the function, so no edit is suggested.
+    assert "suggested_edit" not in item_named(result, "Median Days")[1]
 
 
 def test_internal_terms_are_replaced_in_user_text():
@@ -93,7 +107,7 @@ def test_nested_aggregates_and_labels_do_not_need_review():
         ]
     )
 
-    assert set(by_category(result)) == {"number_checks", "sign_off"}
+    assert set(by_category(result)) == {"source_datasource", "sign_off"}
     merged = next(item for item in result["automatic"] if item["title"] == "3 items")
     assert merged["names"] == ["Profit Color", "Sales arrow", "Number of Records"]
 
@@ -122,8 +136,8 @@ def test_unmapped_datasource_is_reported_once():
         business_untranslated=[{"items": "Sales above Target?", "reason": "references Sales Target in another data source"}],
     )
 
-    assert by_category(result)["data_mapping"] == ["Sales above Target?"]
-    assert "business_definition" not in by_category(result)
+    assert by_category(result)["table_mapping"] == ["Sales above Target?"]
+    assert "choose" not in by_category(result)
 
 
 def test_lineage_error_stays_blocking_after_per_measure_checks():
@@ -135,9 +149,9 @@ def test_lineage_error_stays_blocking_after_per_measure_checks():
         ],
     )
 
-    data_mapping = next(group for group in result["groups"] if group["category"] == "data_mapping")
-    assert data_mapping["blocking"] is True
-    assert any("main.gold.customers_pii" in item["detail"] for item in data_mapping["items"])
+    table_mapping = next(group for group in result["groups"] if group["category"] == "table_mapping")
+    assert table_mapping["blocking"] is True
+    assert any("main.gold.customers_pii" in item["detail"] for item in table_mapping["items"])
     assert not any("fixed by repair" in item["detail"] for group in result["groups"] for item in group["items"])
 
 
@@ -154,12 +168,49 @@ def test_number_check_mismatches_block_and_matches_are_automatic():
     }
     result = actions(parity=parity)
 
-    number_checks = next(group for group in result["groups"] if group["category"] == "number_checks")
-    profit = next(item for item in number_checks["items"] if item["title"] == "Profit")
+    lever, profit = item_named(result, "Profit")
+    # Without a trusted reference either side may be wrong, so it is a choice.
+    assert lever == "choose" and profit["stage"] == "parity" and len(profit["options"]) == 2
     assert profit["blocking"] and "Metric View 9 vs extract 10 for Region = East (and 1 more)" in profit["detail"]
-    assert any("function X" in item["detail"] for item in number_checks["items"])
+    lever, forecast = item_named(result, "Forecast")
+    assert lever == "choose" and "function X" in forecast["detail"]
+    assert any("structure-checked only" in option for option in forecast["options"])
     assert any(entry["detail"].startswith("Numbers match") for entry in result["automatic"])
-    assert not any(group["category"] == "calculation" for group in result["groups"])
+    assert "metric_view" not in by_category(result)
+
+
+def test_a_mismatch_with_a_trusted_reference_is_a_metric_view_edit_with_the_matching_expression():
+    parity = {"outcomes": [
+        {"measure": "Margin", "status": "FAILED_VALUE", "trusted_reference": True, "candidate_expression": "SUM(profit) / SUM(sales)",
+         "suggested_expression": "SUM(CAST(profit AS DOUBLE)) / SUM(sales)", "reference_sql": "SUM(profit) / SUM(sales)",
+         "checks": [{"status": "MISMATCH", "grouped_by": None, "differences": [{"group": "total", "candidate": 0, "reference": 0.12}]}]},
+    ]}
+    lever, margin = item_named(actions(parity=parity), "Margin")
+    assert lever == "metric_view" and margin["blocking"]
+    assert margin["suggested_edit"] == {"current": "SUM(profit) / SUM(sales)", "suggested": "SUM(CAST(profit AS DOUBLE)) / SUM(sales)"}
+
+
+def test_a_formula_mismatch_with_a_safe_rewrite_shows_the_edit():
+    scorecard = {"source_name": "Price", "target_name": "Price", "failure_codes": ["AGGREGATION_MISMATCH"],
+                 "target": {"expr": "SUM(price)"},
+                 "translation": {"differences": [{"field": "aggregation", "target": "SUM(price)", "suggested": "AVG(price)"}]}}
+    result = actions(scorecard_evaluation={"blocking_findings": [scorecard], "relationship_blockers": []})
+    lever, price = item_named(result, "Price")
+    assert lever == "metric_view" and price["stage"] == "design"
+    assert price["suggested_edit"] == {"current": "SUM(price)", "suggested": "AVG(price)"}
+
+
+def test_items_left_out_for_an_unmapped_table_are_a_mapping_change():
+    result = actions(business_untranslated=[
+        {"name": "patients", "reason": "Physical column that does not exist in the approved target table daily_utilization"},
+        {"items": "Menu, TOC", "reason": "no target tables in the approved mapping"},
+        {"name": "State Alias", "reason": "maps full state names but the target holds codes"},
+        {"name": "Data source filter on Country/Region", "reason": "member selection missing from the parsed definition"},
+    ])
+    assert by_category(result)["table_mapping"] == ["patients", "Menu, TOC"]
+    assert by_category(result)["choose"] == ["State Alias", "Data source filter on Country/Region"]
+    # A datasource filter is a filter choice even when the import did not label it kind: filter.
+    assert "Metric View filter" in item_named(result, "Data source filter on Country/Region")[1]["options"][0]
 
 
 def test_a_number_mismatch_is_one_item_with_both_expressions():
@@ -187,7 +238,7 @@ def test_display_only_formats_need_no_review_but_value_changes_do():
             {"name": "Legacy flag", "detail": "Yes/No instead of true/false."},
         ]
     )
-    assert by_category(result).get("business_definition") == ["Current Value Formatted", "Legacy flag"]
+    assert by_category(result).get("choose") == ["Current Value Formatted", "Legacy flag"]
     display = next(item for item in result["automatic"] if "Display format not carried over" in item["detail"])
     assert display["names"] == ["% MOM Value", "Maximum Date"]
     assert result["review_count"] == actions()["review_count"] + 2
@@ -206,23 +257,35 @@ def test_a_value_difference_proven_by_an_exact_number_match_needs_no_review():
         ],
     )
     # Text must be equal, so only the exact match clears the item.
-    assert by_category(result).get("business_definition") == ["Prior Value Formatted"]
+    assert by_category(result).get("choose") == ["Prior Value Formatted"]
     assert any("match Tableau exactly" in item["detail"] for item in result["automatic"])
 
 
-def test_advice_for_a_measure_not_compared_follows_the_reason():
+def test_a_measure_not_compared_says_what_would_allow_a_comparison():
+    def not_compared(measure, code, reason):
+        return {"measure": measure, "status": "NOT_COMPARABLE", "reason_code": code, "reason": reason, "checks": []}
     parity = {"outcomes": [
-        {"measure": "Volume Growth(-)", "status": "NOT_COMPARABLE", "reason_code": "EMPTY_EVERYWHERE", "reason": "No row...", "checks": []},
-        {"measure": "Margin", "status": "NOT_COMPARABLE", "reason_code": "MISSING_COLUMN", "reason": "Column(s) margin not found", "checks": []},
-        {"measure": "Rank", "status": "NOT_COMPARABLE", "reason_code": "NO_REFERENCE", "reason": "No reference value: LOD", "checks": []},
+        not_compared("Volume Growth(-)", "EMPTY_EVERYWHERE", "No row..."),
+        not_compared("Margin", "MISSING_COLUMN", "Column(s) margin not found"),
+        not_compared("Rank", "NO_REFERENCE", "No reference value: function MAKEPOINT is not supported yet"),
+        not_compared("Doctors", "NO_REFERENCE", "No reference value: field 'doctors' is not in the extract."),
+        not_compared("Visits", "TABLE_NOT_IN_EXTRACT", "Its table csv is not in the extract."),
+        not_compared("Count of Customers", "NO_SOURCE_MEASURE", "No matching measure in the source definition."),
     ]}
-    items = {
-        item["title"]: item["what_to_do"]
-        for group in actions(parity=parity)["groups"] if group["category"] == "number_checks" for item in group["items"]
+    result = actions(parity=parity)
+    levers = {title: item_named(result, title)[0] for title in ["Volume Growth(-)", "Margin", "Rank", "Doctors", "Visits", "Count of Customers"]}
+    assert levers == {
+        "Volume Growth(-)": "source_datasource", "Margin": "table_mapping", "Rank": "choose",
+        "Doctors": "source_datasource", "Visits": "source_datasource", "Count of Customers": "choose",
     }
-    assert items["Volume Growth(-)"].startswith("Nothing to fix if the measure is expected to be empty")
-    assert "table-mapping.yaml" in items["Margin"]
-    assert "trusted Tableau report" in items["Rank"] and "table-mapping.yaml" not in items["Rank"]
+    assert "Empty in Tableau too" in item_named(result, "Volume Growth(-)")[1]["what_to_do"]
+    assert "table-mapping.yaml" in item_named(result, "Margin")[1]["what_to_do"]
+    assert "extract" in item_named(result, "Doctors")[1]["what_to_do"]
+    rank = item_named(result, "Rank")[1]
+    assert any("trusted Tableau report" in option for option in rank["options"])
+    assert any("structure-checked only" in option for option in rank["options"])
+    assert any("renamed Tableau measure" in option for option in item_named(result, "Count of Customers")[1]["options"])
+    assert all(item["stage"] == "parity" for group in result["groups"] if group["category"] != "sign_off" for item in group["items"])
 
 
 def test_unlabelled_differences_are_display_only_only_when_their_description_says_so():
@@ -257,8 +320,9 @@ def test_a_duplicate_name_is_resolved_only_when_both_definitions_match():
         {"measure": "Profit Cy", "status": "PASS_EXACT", "checks": []},
         {"measure": "Profit Cy (Financial Insights)", "status": "PASS_EXACT", "checks": []},
     ]}
-    assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("business_definition", [])
-    assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("business_definition", [])
+    assert "Profit Cy" in by_category(actions(scorecard_evaluation=duplicate, parity=one)).get("choose", [])
+    assert len(item_named(actions(scorecard_evaluation=duplicate, parity=one), "Profit Cy")[1]["options"]) == 3
+    assert "Profit Cy" not in by_category(actions(scorecard_evaluation=duplicate, parity=both)).get("choose", [])
 
 
 def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_review():
@@ -278,4 +342,4 @@ def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_r
     assert set(dashboard) == {"CSAT - Min/Max", "Heatmap", "page number"}
     assert dashboard["page number"] == "Built on Customer Name Index (a table calculation (INDEX), through Page Customer Name Index)."
     # A real decision stays a review item.
-    assert by_category(result)["business_definition"] == ["Order Diff"]
+    assert by_category(result)["choose"] == ["Order Diff"]

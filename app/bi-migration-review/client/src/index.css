@@ -2581,6 +2581,24 @@ button,
   margin: 0;
   font-size: 0.8125rem;
 }
+.action-options {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  font-size: 0.8125rem;
+}
+.action-group .action-options li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+}
+.action-edit {
+  display: grid;
+  gap: 0.25rem;
+}
+.action-edit span {
+  color: var(--db-neutral-700);
+  font-size: 0.75rem;
+}
 .action-group__title {
   display: flex;
   align-items: center;

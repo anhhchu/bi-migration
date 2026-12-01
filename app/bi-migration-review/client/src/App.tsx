@@ -251,6 +251,10 @@ type ActionItem = {
   blocking: boolean;
   expression?: string | null;
   names?: string[];
+  // For a choice: the options to pick from.
+  options?: string[];
+  // For a Metric View edit: the current expression and the one to replace it with.
+  suggested_edit?: { current: string; suggested: string } | null;
 };
 
 type ActionGroups = {
@@ -306,8 +310,24 @@ function ActionGroupsView({ actionGroups }: { actionGroups: ActionGroups }) {
                   </div>
                 ) : null}
                 <p>{item.detail}</p>
-                {item.expression ? <code className="action-expression">{item.expression}</code> : null}
+                {item.suggested_edit ? (
+                  <div className="action-edit">
+                    <span>Current expression</span>
+                    <code className="action-expression">{item.suggested_edit.current || '—'}</code>
+                    <span>Suggested expression</span>
+                    <code className="action-expression">{item.suggested_edit.suggested}</code>
+                  </div>
+                ) : item.expression ? (
+                  <code className="action-expression">{item.expression}</code>
+                ) : null}
                 <small>What to do: {item.what_to_do}</small>
+                {item.options?.length ? (
+                  <ol className="action-options">
+                    {item.options.map((option) => (
+                      <li key={option}>{option}</li>
+                    ))}
+                  </ol>
+                ) : null}
               </li>
             ))}
           </ul>

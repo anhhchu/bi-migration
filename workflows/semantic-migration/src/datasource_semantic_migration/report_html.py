@@ -23,11 +23,11 @@ STATUS_STYLE = {
 STAGE_STYLE = {"PASS": ("✓", "success"), "WARN": ("!", "warning"), "FAIL": ("✕", "danger"), "NOT_RUN": ("–", "muted")}
 STAGE_TEXT = {"PASS": "Pass", "WARN": "Review", "FAIL": "Fix", "NOT_RUN": "Not run"}
 CATEGORY_TONE = {
-    "data_mapping": "info",
-    "business_definition": "warning",
-    "calculation": "danger",
-    "access_platform": "danger",
-    "number_checks": "muted",
+    "table_mapping": "info",
+    "databricks": "danger",
+    "metric_view": "danger",
+    "source_datasource": "info",
+    "choose": "warning",
     "sign_off": "muted",
 }
 
@@ -82,6 +82,7 @@ p{margin:0}code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overfl
 .names{display:flex;flex-wrap:wrap;gap:4px}.names span{background:var(--muted-bg);border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:12px}
 .items code{display:block;background:var(--muted-bg);border-radius:6px;padding:6px 8px}
 .todo{font-size:13px;color:#33454b}.todo b{color:var(--ink);font-weight:600}
+.options{margin:4px 0 0 18px;font-size:13px;color:#33454b}.edit-label{font-size:12px;color:var(--muted);margin-top:4px}
 .none{color:var(--muted)}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .kpi{background:var(--muted-bg);border-radius:8px;padding:10px 12px}.kpi span{display:block;color:var(--muted);font-size:12px}.kpi strong{font-size:18px}
@@ -162,8 +163,15 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
                 else ""
             )
             + f"<p class='detail'>{escape(str(item['detail']))}</p>"
-            + (f"<code>{escape(str(item['expression']))}</code>" if item.get("expression") else "")
-            + f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p></li>"
+            + (f"<code>{escape(str(item['expression']))}</code>" if item.get("expression") and not item.get("suggested_edit") else "")
+            + _suggested_edit_html(item.get("suggested_edit"))
+            + f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p>"
+            + (
+                "<ol class='options'>" + "".join(f"<li>{escape(str(option))}</li>" for option in item["options"]) + "</ol>"
+                if item.get("options")
+                else ""
+            )
+            + "</li>"
             for item in group["items"]
         )
         blocks.append(
@@ -174,6 +182,16 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
             f"<ul class='items'>{items}</ul></div>"
         )
     return "".join(blocks) or "<p class='none'>No action items.</p>"
+
+
+def _suggested_edit_html(edit: dict[str, Any] | None) -> str:
+    """The current expression and the one to replace it with."""
+    if not edit:
+        return ""
+    return (
+        f"<p class='edit-label'>Current expression</p><code>{escape(str(edit.get('current') or '—'))}</code>"
+        f"<p class='edit-label'>Suggested expression</p><code>{escape(str(edit.get('suggested')))}</code>"
+    )
 
 
 def catalog_explorer_url(workspace_url: str | None, full_name: str | None) -> str | None:

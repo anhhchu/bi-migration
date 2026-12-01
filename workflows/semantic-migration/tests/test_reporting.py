@@ -388,3 +388,32 @@ def test_number_parity_gate_counts_matches_and_shows_what_was_not_compared():
     # Older summaries without number check counts show no Number Parity gate.
     review = build_repair_review(summary={**summary, "coverage_after": {"translation_coverage": 1.0}}, evaluation={"scorecards": []})
     assert all(item["metric"] != "number_parity" for item in review["coverage_gates"])
+
+
+def test_design_stage_counts_only_design_items_and_the_report_shows_options_and_edits():
+    group = {
+        "group_id": "orders",
+        "group_path": "/Volumes/main/bi/runs/1/groups/orders",
+        "source_summary_path": "/Volumes/main/bi/runs/1/groups/orders/_internal/source-summary.json",
+    }
+    evaluation = {
+        "agent_result": {
+            "measures_created": ["Days to Ship"],
+            "items_not_translated": [{"kind": "filter", "name": "Region filter", "reason": "No member selection"}],
+        },
+        "findings": [{"code": "AGGREGATION_REQUIRES_COMPILATION", "severity": "WARNING", "calculation_name": "Days to Ship"}],
+    }
+    review = build_group_review(
+        group=group,
+        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.orders"},
+        evaluation=evaluation,
+        metric_view={"measures": [{"name": "Days to Ship", "expr": "AVG(days_to_ship)"}]},
+        scorecard_evaluation={"scorecards": [], "blocking_findings": [], "relationship_blockers": []},
+        group_mapping={"table_mappings": [{"target": {"table": "main.gold.orders"}}]},
+    )
+    design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
+    # The missing grain is a design item; the filter and the average are choices reported under Translation.
+    assert design["status"] == "WARN" and design["next_step"] == "Review: Change the table mapping."
+    html = render_workflow_html(build_workflow_review(workflow_run_id="1", groups=[review]))
+    assert "Suggested expression" in html and "SUM(days_to_ship)" in html
+    assert "<ol class='options'>" in html and "Keep the average" in html
