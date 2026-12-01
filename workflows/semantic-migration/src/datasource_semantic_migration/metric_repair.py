@@ -90,6 +90,31 @@ def normalized_name(value: str | None) -> str:
     return re.sub(r"\s+", " ", (value or "").strip()).casefold()
 
 
+def exact_name(value: str | None) -> str:
+    """A name with its spaces tidied but its case kept: patients and Patients are different measures."""
+    return re.sub(r"\s+", " ", (value or "").strip())
+
+
+def pair_measures(source_names: Iterable[str], target_names: Iterable[str]) -> dict[str, str]:
+    """Source measure name -> target measure name: the exact name first, then the one unpaired target whose
+    name differs only in case (Discount Cy -> Discount CY). Two sources that differ only in case never share a
+    target, so patients (a column sum) is not paired with Patients (a count) when Patients exists."""
+    sources = [exact_name(name) for name in source_names]
+    remaining = {exact_name(name): name for name in target_names}
+    paired: dict[str, str] = {}
+    for name in sources:
+        if name in remaining:
+            paired[name] = remaining.pop(name)
+    for name in sources:
+        if name in paired:
+            continue
+        same = [target for target in remaining if normalized_name(target) == normalized_name(name)]
+        rivals = [other for other in sources if other not in paired and normalized_name(other) == normalized_name(name)]
+        if len(same) == 1 and len(rivals) == 1:
+            paired[name] = remaining.pop(same[0])
+    return paired
+
+
 def document_hash(document: Any) -> str:
     payload = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -173,12 +198,13 @@ def _definition(measure: dict[str, Any]) -> tuple[Any, Any]:
 def _source_measure_index(
     source_metric_irs: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, dict[str, Any]]]]:
-    """Source measures by name, plus same-named measures whose definitions differ (a Metric View holds one)."""
+    """Source measures by exact name, plus same-named measures (in another datasource) whose definitions differ;
+    a Metric View holds one. Names that differ only in case are different measures."""
     result: dict[str, dict[str, Any]] = {}
     conflicts = []
     for metric_ir in source_metric_irs:
         for measure in metric_ir.get("measures", []):
-            key = normalized_name(measure.get("display_name"))
+            key = exact_name(measure.get("display_name"))
             if key not in result:
                 result[key] = measure
             elif _definition(measure) != _definition(result[key]):
@@ -243,14 +269,6 @@ def _aggregation_difference(source: dict[str, Any], target_expression: str) -> d
     return {"field": "aggregation", "source": ", ".join(missing), "target": target_expression, "suggested": suggestion}
 
 
-def _target_measure_index(metric_view: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {
-        normalized_name(item.get("display_name") or item.get("name")): item
-        for item in metric_view.get("measures", [])
-        if isinstance(item, dict)
-    }
-
-
 def _external_dependency(measure: dict[str, Any]) -> bool:
     return any(item.get("kind") == "external_field" for item in measure.get("dependencies", []))
 
@@ -304,11 +322,14 @@ def evaluate_candidate(
     excluded = {normalized_name(name) for name in excluded_measures}
     parity_by_measure = {normalized_name(item.get("measure")): item for item in (parity or {}).get("outcomes", [])}
     source_measures, conflicting_measures = _source_measure_index(source_metric_irs)
-    target_measures = _target_measure_index(metric_view)
+    targets = {
+        exact_name(item.get("display_name") or item.get("name")): item for item in metric_view.get("measures", []) if isinstance(item, dict)
+    }
+    pairing = pair_measures(source_measures, targets)
     scorecards = []
     for key, source in sorted(source_measures.items()):
         name = source.get("display_name") or source.get("measure_id")
-        target = target_measures.get(key)
+        target = targets.get(pairing[key]) if key in pairing else None
         external = _external_dependency(source)
         query_result = _query_result(query_results, str(name), target)
         query_status = str(query_result.get("status", "NOT_RUN"))
@@ -319,7 +340,7 @@ def evaluate_candidate(
             status = "BLOCKED_UNRESOLVED_MAPPING"
             failure_codes = ["EXTERNAL_DATASOURCE_UNMAPPED"]
             repair_route = "MAPPING_REVISION"
-        elif target is None and key in excluded:
+        elif target is None and normalized_name(key) in excluded:
             status = "EXCLUDED_BY_IMPORT"
             failure_codes = ["EXCLUDED_WITH_REASON"]
             repair_route = "HUMAN_DECISION"

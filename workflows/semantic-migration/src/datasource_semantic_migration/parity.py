@@ -20,7 +20,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .metric_repair import normalized_name
+from .metric_repair import exact_name, normalized_name, pair_measures
 
 # Counts must match exactly; sums and averages within a relative tolerance for engine differences.
 RELATIVE_TOLERANCE = 1e-4
@@ -690,10 +690,13 @@ def plan_measures(
     cannot. Only trusted references may drive automatic fixes.
     """
     output_names = [name for name, _ in output_columns]
-    # The first definition of a name wins, so callers list the preferred datasource first.
-    sources: dict[str, dict[str, Any]] = {}
+    # The first definition of a name wins, so callers list the preferred datasource first. Names pair exactly
+    # first and only then ignoring case, so patients (a column sum) never stands in for Patients (a count).
+    by_exact: dict[str, dict[str, Any]] = {}
     for item in source_measures:
-        sources.setdefault(normalized_name(item.get("display_name")), item)
+        by_exact.setdefault(exact_name(item.get("display_name")), item)
+    pairing = pair_measures(by_exact, [str(measure.get("name")) for measure in metric_view.get("measures", [])])
+    sources: dict[str, dict[str, Any]] = {normalized_name(target): by_exact[source] for source, target in pairing.items()}
     # Measures the import renamed (Profit Cy (Financial Insights)), paired with their own definition.
     sources.update({normalized_name(name): item for name, item in (renamed or {}).items()})
     unbound = set(binding["unbound"])

@@ -8,6 +8,7 @@ from datasource_semantic_migration.metric_repair import (
     evaluate_progress,
     import_exclusions,
     next_attempt_decision,
+    pair_measures,
     query_measures,
     query_results_record,
     target_lineage,
@@ -608,3 +609,27 @@ def test_measure_queries_are_reused_only_for_the_same_definition_and_view():
     _, reused_other_view = query_measures(run_sql, "main.bi.other", view, reuse=stored)
     assert not reused_changed and not reused_other_view
     assert len(executed) == 2
+
+
+def test_measures_pair_by_exact_name_first_then_ignoring_case():
+    assert pair_measures(["patients", "Patients", "Discount Cy "], ["Patients", "Discount CY"]) == {
+        "Patients": "Patients", "Discount Cy": "Discount CY",
+    }
+    # Two sources that differ only in case and no exact target: neither is guessed.
+    assert pair_measures(["patients", "PATIENTS"], ["Patients"]) == {}
+
+
+def test_a_column_sum_named_like_a_count_is_not_scored_against_the_count():
+    source = {"measures": [
+        {"measure_id": "m1", "display_name": "patients", "status": "READY", "aggregation": "SUM", "dependencies": []},
+        {"measure_id": "m2", "display_name": "Patients", "status": "READY", "aggregation": "COUNT", "dependencies": []},
+    ]}
+    view = {"measures": [{"name": "Patients", "expr": "COUNT(source.patient_id)"}]}
+    evaluation = evaluate_candidate(
+        source_metric_irs=[source], metric_view=view, target_profile={"relationships": []},
+        query_results={"Patients": {"status": "PASS"}}, excluded_measures=["patients"],
+    )
+    cards = {card["source_name"]: card for card in evaluation["scorecards"]}
+    assert cards["Patients"]["target_name"] == "Patients" and "AGGREGATION_MISMATCH" not in cards["Patients"]["failure_codes"]
+    assert cards["patients"]["status"] == "EXCLUDED_BY_IMPORT"
+    assert not [card for card in evaluation["scorecards"] if "DUPLICATE_MEASURE_NAME" in card["failure_codes"]]
