@@ -88,6 +88,22 @@ def test_parser_preserves_join_tree(tmp_path):
     assert ir["relations"][0]["clauses"][0]["expression"]["operator"] == "="
 
 
+def test_parser_keeps_the_datasource_week_start(tmp_path):
+    source = tmp_path / "weeks.tds"
+    source.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<datasource caption="Visits">
+  <connection class="textscan"><relation type="table" name="Visits.csv" table="[Visits#csv]"/></connection>
+  <date-options start-of-week="monday" />
+</datasource>
+""",
+        encoding="utf-8",
+    )
+    assert _parse(source)["metadata"]["start_of_week"] == "monday"
+    (tmp_path / "plain.tds").write_text(source.read_text().replace('<date-options start-of-week="monday" />', ""), encoding="utf-8")
+    assert _parse(tmp_path / "plain.tds")["metadata"]["start_of_week"] is None
+
+
 def test_asset_parse_and_index_are_deterministic(tmp_path):
     datasources = tmp_path / "datasources"
     datasources.mkdir()

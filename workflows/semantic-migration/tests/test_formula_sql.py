@@ -207,3 +207,15 @@ def test_a_total_of_a_table_lod_is_its_value_and_constants_are_values(translator
     assert translator.measure_reference(_measure("1", "ROW_LEVEL"))[0] == "SUM(1)"
     with pytest.raises(Untranslatable, match="FIXED LOD over its dimension"):
         translator.measure_reference(_measure("{FIXED [Customer]: SUM([Amount])}", "LOD_FIXED"))
+    # A table LOD over a FIXED LOD (Max Volume by Hour) is one value too: the inner LOD's columns count once.
+    nested = translator.measure_reference(_measure("{MAX({FIXED [Metric Type]: COUNTD([Customer])})}", "LOD_FIXED"))[0]
+    assert nested.startswith("MAX(`__lod_") and translator.usage["lod_column_reads"] == translator.usage["columns"]
+
+
+def test_weekday_counts_from_the_datasource_week_start():
+    from datasource_semantic_migration.sources.tableau.formula_sql import _weekday
+
+    assert _weekday(["'weekday'", "`date`"], "sunday") == "(MOD(DAYOFWEEK(`date`) - 1 - 0 + 7, 7) + 1)"
+    assert _weekday(["'weekday'", "`date`"], "monday") == "(MOD(DAYOFWEEK(`date`) - 1 - 1 + 7, 7) + 1)"
+    # A week start given in the formula wins over the datasource's.
+    assert _weekday(["'weekday'", "`date`", "'saturday'"], "monday") == "(MOD(DAYOFWEEK(`date`) - 1 - 6 + 7, 7) + 1)"

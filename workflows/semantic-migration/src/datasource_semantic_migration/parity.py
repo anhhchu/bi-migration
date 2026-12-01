@@ -20,7 +20,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .metric_repair import exact_name, normalized_name, pair_measures, renamed_measures, target_lineage  # noqa: F401 - re-exported
+from .metric_repair import FQN_PATTERN, exact_name, normalized_name, pair_measures, renamed_measures, target_lineage  # noqa: F401 - re-exported
 
 # Counts must match exactly; sums and averages within a relative tolerance for engine differences.
 RELATIVE_TOLERANCE = 1e-4
@@ -194,16 +194,46 @@ def branch_literals(branch_sql: str) -> dict[str, str]:
     return literals
 
 
+# Words that follow a closing bracket in SQL but are not the alias of a subquery.
+_NOT_ALIASES = {"on", "where", "join", "cross", "left", "right", "inner", "full", "outer", "group", "order", "union",
+                "having", "limit", "as", "and", "or", "then", "else", "end", "when", "over", "filter", "from", "select"}
+
+
+def _subquery_aliases(sql: str) -> set[str]:
+    """Aliases of the derived tables in a query: CROSS JOIN (SELECT ...) h names h."""
+    found = re.finditer(r"\)\s*(?:AS\s+)?([A-Za-z_]\w*)\b", sql or "", flags=re.IGNORECASE)
+    return {match.group(1).casefold() for match in found if match.group(1).casefold() not in _NOT_ALIASES}
+
+
 def computed_outputs(source_sql: str) -> set[str]:
-    """Output columns the source computes (any select item that is not a plain column), by column key."""
+    """Output columns the source computes, by column key: any select item that is not a plain column of a table,
+    including a column of a subquery it joins (h.mv AS max_volume_by_hour)."""
     branches = union_branches(source_sql) or [source_sql]
     computed = set()
     for branch in branches:
+        derived = _subquery_aliases(branch)
         for item in _select_list(branch):
             alias = re.search(r"\s+AS\s+(`[^`]+`|[A-Za-z_]\w*)\s*$", item, flags=re.IGNORECASE)
-            if alias and not re.fullmatch(r"(?:\w+\.)?`?\w+`?", item[: alias.start()].strip()):
+            if not alias:
+                continue
+            expression = item[: alias.start()].strip()
+            plain = re.fullmatch(r"(?:(\w+)\.)?`?\w+`?", expression)
+            if not plain or (plain.group(1) and plain.group(1).casefold() in derived):
                 computed.add(column_key(_unquote(alias.group(1))))
     return computed
+
+
+def replace_tables(sql: str, replacements: dict[str, str]) -> str:
+    """The SQL with each catalog.schema.table in replacements (by name, any case or quoting) read from another
+    relation, outside quoted text."""
+    wanted = {name.replace("`", "").casefold(): relation for name, relation in replacements.items()}
+
+    def replace(match: re.Match) -> str:
+        parts = [match.group(1) or match.group(2), match.group(3) or match.group(4), match.group(5) or match.group(6)]
+        return wanted.get(".".join(parts).casefold(), match.group(0))
+
+    pieces = re.split(r"('(?:[^'\\]|\\.)*')", sql or "")
+    return "".join(piece if index % 2 else FQN_PATTERN.sub(replace, piece) for index, piece in enumerate(pieces))
 
 
 def derived_columns(source_sql: str, bound: dict[str, str]) -> dict[str, str]:

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts import write_json_artifact
-from .metric_repair import create_metric_view_sql, normalized_name
+from .metric_repair import create_metric_view_sql, normalized_name, target_lineage
 from .parity import (
     bind_columns,
     candidate_dimensions,
@@ -33,6 +33,8 @@ from .parity import (
     pair_parameters,
     join_view_sql,
     joined_members,
+    member_for_table,
+    replace_tables,
     renamed_measures,
     rewrite_join_references,
     shift_parameter_value,
@@ -527,6 +529,7 @@ def run_number_check(
     plans: list[dict[str, Any]] = []
     join_views: dict[str, str] = {}
     shadow_join_views: tuple[str, ...] = ()
+    helper_views: list[str] = []
     try:
         output_columns = _output_columns(spark, str(metric_view.get("source") or ""), metric_view.get("parameters"))
         binding = bind_columns(
@@ -540,6 +543,29 @@ def run_number_check(
             binding["how"][name] = "label per datasource"
         binding["unbound"] = [name for name in binding["unbound"] if name not in labels]
         binding["computed"] = [name for name in binding.get("computed", []) if name not in labels]
+        # Columns the source computes (a subquery's MAX, a window) that the extract cannot supply: when the source reads
+        # only tables the main extract table fully covers, the candidate's own source runs on a view of that table.
+        own_source = None
+        if binding["unbound"] and (joined or not metric_view.get("joins")):
+            tables = target_lineage({"source": metric_view.get("source")})
+            if tables and all(member_for_table(table, members[:1], group_mapping) == 0 for table in tables):
+                views = {}
+                for position, table in enumerate(tables):
+                    view_sql, lacking = join_view_sql(
+                        members[0]["table"], members[0]["columns"], _output_columns(spark, table), column_mappings(group_mapping)
+                    )
+                    if lacking:
+                        views = {}
+                        break
+                    views[table] = f"{shadow_view.replace('`', '')}_source_{position}"
+                    spark.sql(f"CREATE OR REPLACE VIEW {_quoted(views[table])} AS {view_sql}")
+                    helper_views.append(views[table])
+                if views:
+                    own_source = replace_tables(str(metric_view.get("source")), {table: _quoted(name) for table, name in views.items()})
+                    for name in binding["unbound"]:
+                        binding["how"][name] = "computed by the candidate's own source on the extract"
+                    result["source_on_extract"] = {"tables": views, "computed_columns": binding["unbound"]}
+                    binding["unbound"], binding["computed"] = [], []
         if joined:
             # Each join reads a view of its extract table that has the joined Databricks table's columns.
             unbound: dict[str, list[str]] = {}
@@ -663,7 +689,7 @@ def run_number_check(
                 return extract_table
             return member_relation_sql(members, extract_columns, include=set(member_indexes))
 
-        source_sql = shadow_source_sql(extract_table, output_columns, binding)
+        source_sql = own_source or shadow_source_sql(extract_table, output_columns, binding)
         spark.sql(create_metric_view_sql(
             shadow_view.replace("`", ""), shadow_metric_view(shadow_definition, source_sql, shadow_join_views)
         ))
@@ -764,5 +790,5 @@ def run_number_check(
         return finish(f"the shadow Metric View could not be created or queried: {str(error)[:300]}")
     finally:
         spark.sql(f"DROP VIEW IF EXISTS {shadow_view}")
-        for name in join_views.values():
+        for name in [*join_views.values(), *helper_views]:
             spark.sql(f"DROP VIEW IF EXISTS {_quoted(name)}")

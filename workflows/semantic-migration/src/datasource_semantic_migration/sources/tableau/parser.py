@@ -452,7 +452,10 @@ def _parse_semantic_metadata(root: ElementTree.Element) -> dict[str, Any]:
                 ],
             }
         )
+    # The first day of a week, for DATEPART('weekday') and weeks; Tableau's US default is Sunday.
+    date_options = next((child for child in root if _local_name(child.tag) == "date-options"), None)
     return {
+        "start_of_week": (date_options.attrib.get("start-of-week") if date_options is not None else None) or None,
         "tableau_internal_name": root.attrib.get("name") or root.attrib.get("formatted-name"),
         "groups": groups,
         "drill_paths": drill_paths,

@@ -97,6 +97,19 @@ def _unit(argument: str) -> str:
     return unit
 
 
+WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+
+
+def _weekday(arguments: list[str], week_start: str) -> str:
+    """DATEPART('weekday', date[, week start]): 1 for the week's first day through 7, as Tableau numbers them."""
+    _arguments(range(2, 4), "DATEPART", arguments)
+    start = arguments[2].strip().strip("'\"").casefold() if len(arguments) == 3 else week_start
+    if start not in WEEKDAYS:
+        raise Untranslatable(f"week start {start} is not supported")
+    # DAYOFWEEK is 1 for Sunday through 7 for Saturday.
+    return f"(MOD(DAYOFWEEK({arguments[1]}) - 1 - {WEEKDAYS.index(start)} + 7, 7) + 1)"
+
+
 def _datediff(arguments: list[str]) -> str:
     """DATEDIFF(part, start, end[, week start]). The week start only changes week counts."""
     _arguments(range(3, 5), "DATEDIFF", arguments)
@@ -214,6 +227,8 @@ class FormulaTranslator:
     def __init__(self, datasource_ir: dict[str, Any], extract_columns: list[str]):
         self.usage: dict[str, Any] = self._new_usage()
         self.extract_by_key = {_key(name): name for name in extract_columns}
+        # The datasource's first day of the week (date-options start-of-week); Tableau's US default is Sunday.
+        self.week_start = str((datasource_ir.get("metadata") or {}).get("start_of_week") or "sunday").casefold()
         # Tableau formulas name fields and calculations by internal ID; captions are only a fallback, because a
         # calculation may carry a field's caption (a calculation captioned Order Date that shifts [Order Date]).
         self.fields_by_id = {str(f.get("field_id")).casefold(): f for f in datasource_ir.get("fields", []) if f.get("field_id")}
@@ -379,6 +394,9 @@ class FormulaTranslator:
                         kinds[len(parts)] = "date"
                     elif upper in STRING_FUNCTIONS:
                         kinds[len(parts)] = "string"
+                    if upper == "DATEPART" and arguments and arguments[0].strip().strip("'\"").casefold() == "weekday":
+                        parts.append(_weekday(arguments, self.week_start))
+                        continue
                     parts.append(FUNCTIONS[upper](arguments))
                     continue
                 if upper not in KEYWORDS:
@@ -454,6 +472,7 @@ class FormulaTranslator:
         """
         kind = None
         columns_before = self.usage["columns"]
+        reads_before = self.usage.get("lod_column_reads", 0)
         if position < len(tokens) and tokens[position][0] == "WORD" and tokens[position][1].upper() in {"FIXED", "INCLUDE", "EXCLUDE"}:
             kind = tokens[position][1].upper()
             position += 1
@@ -472,8 +491,9 @@ class FormulaTranslator:
             position += 1
         known_before = dict(self.usage["lods"])
         expression, position, _ = self._sequence(tokens, position, depth=depth, seen=seen, stop={"}"})
-        # Columns read only inside an LOD do not make the measure row-level (see measure_reference).
-        self.usage["lod_column_reads"] = self.usage.get("lod_column_reads", 0) + self.usage["columns"] - columns_before
+        # Columns read only inside an LOD do not make the measure row-level (see measure_reference). Every column this
+        # LOD reads counts once, also those of an LOD nested in it, which counted them already.
+        self.usage["lod_column_reads"] = reads_before + self.usage["columns"] - columns_before
         if position >= len(tokens) or tokens[position] != ("SYMBOL", "}"):
             raise Untranslatable("unbalanced braces")
         window = windowed(expression, partition)

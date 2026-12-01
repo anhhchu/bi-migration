@@ -502,3 +502,22 @@ def test_a_shadow_keeps_only_joins_that_read_an_extract_view():
     assert [join["source"] for join in kept["joins"]] == ["`c`.`s`.`shadow_j`"]
     # A join that still reads a Databricks table never reaches the shadow view.
     assert "joins" not in shadow_metric_view(HOSPITAL_VIEW, "SELECT * FROM c.s.extract_k_0", ["`c`.`s`.`shadow_j`"])
+
+
+def test_a_column_of_a_joined_subquery_is_computed_not_a_missing_column():
+    from datasource_semantic_migration.parity import computed_outputs
+
+    source = (
+        "SELECT e.*, h.mv AS max_volume_by_hour, e.date AS visit_date FROM main.er.er_visits e "
+        "CROSS JOIN (SELECT MAX(cnt) AS mv FROM (SELECT COUNT(*) AS cnt FROM main.er.er_visits GROUP BY HOUR(date)) k) h"
+    )
+    assert computed_outputs(source) == {"max_volume_by_hour"}
+
+
+def test_tables_are_replaced_by_name_outside_quoted_text():
+    from datasource_semantic_migration.parity import replace_tables
+
+    sql = "SELECT * FROM main.er.er_visits e CROSS JOIN (SELECT 1 FROM `main`.`er`.`ER_VISITS`) h WHERE x = 'main.er.er_visits'"
+    assert replace_tables(sql, {"main.er.er_visits": "`c`.`s`.`v`"}) == (
+        "SELECT * FROM `c`.`s`.`v` e CROSS JOIN (SELECT 1 FROM `c`.`s`.`v`) h WHERE x = 'main.er.er_visits'"
+    )
