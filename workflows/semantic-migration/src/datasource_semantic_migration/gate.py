@@ -133,15 +133,21 @@ def _design_stage(*, scorecard_evaluation: dict[str, Any] | None, repair: dict[s
     blocking = scorecard_evaluation.get("blocking_findings", [])
     relationship_blockers = scorecard_evaluation.get("relationship_blockers", [])
     query_failed = [item for item in scorecards if item.get("status") == "FAILED_VALUE"]
-    passed = sum(item.get("status") == "PASS_SEMANTIC_ONLY" for item in scorecards)
+    # Every pass counts: a measure whose numbers match the extract (PASS_EXACT) passed the structure checks too.
+    passed = sum(str(item.get("status") or "").startswith("PASS_") for item in scorecards)
+    left_out = sum(str(item.get("status") or "").startswith("EXCLUDED_") for item in scorecards)
     summary = (
-        f"{passed} of {len(scorecards)} measure(s) pass structure and query checks; "
-        f"{len(blocking)} need a fix; {len(relationship_blockers)} unsafe join(s)."
+        f"{passed} of {len(scorecards)} measure(s) pass"
+        + (f", {left_out} left out on purpose" if left_out else "")
+        + f"; {len(blocking)} need a fix; {len(relationship_blockers)} unsafe join(s)."
     )
     if blocking or relationship_blockers:
         names = ", ".join(str(item.get("source_name", "unnamed")) for item in blocking[:5])
         repair_status = repair.get("status")
-        repair_note = f" Automatic repair stopped ({repair_status})." if repair_status and repair_status != "READY" else ""
+        repair_note = (
+            " People's decisions were applied." if repair_status == "DECISIONS_APPLIED"
+            else f" Automatic repair stopped ({repair_status})." if repair_status and repair_status != "READY" else ""
+        )
         return _stage(
             "design", "Design", FAIL, summary + repair_note,
             f"Fix {names or 'the unsafe joins'} as shown in the repair report, then run the Datasource semantic repair Job.",

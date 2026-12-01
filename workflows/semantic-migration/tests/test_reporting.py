@@ -417,3 +417,26 @@ def test_design_stage_counts_only_design_items_and_the_report_shows_options_and_
     html = render_workflow_html(build_workflow_review(workflow_run_id="1", groups=[review]))
     assert "Suggested expression" in html and "SUM(days_to_ship)" in html
     assert "<ol class='options'>" in html and "Keep the average" in html
+
+
+def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_decisions():
+    scorecards = (
+        [{"source_name": f"m{index}", "target_name": f"m{index}", "status": "PASS_EXACT", "failure_codes": []} for index in range(3)]
+        + [{"source_name": "Left", "status": "EXCLUDED_BY_IMPORT", "failure_codes": ["EXCLUDED_WITH_REASON"]}]
+    )
+    removed = {"source_name": "Hour Label", "target_name": None, "status": "FAILED_SEMANTICS",
+               "failure_codes": ["MISSING_TARGET_MEASURE", "NEEDS_SEMANTIC_TRANSLATION"], "repair_route": "GENIE_PATCH"}
+    review = build_group_review(
+        group={"group_id": "er", "group_path": "/Volumes/main/bi/runs/1/groups/er",
+               "source_summary_path": "/Volumes/main/bi/runs/1/groups/er/_internal/source-summary.json"},
+        final_result={"status": "PARTIAL", "metric_view_fqn": "main.bi.er"},
+        evaluation={"agent_result": {"measures_created": ["m0", "m1", "m2"]}, "repair": {"status": "DECISIONS_APPLIED"}},
+        metric_view={"measures": [{"name": f"m{index}", "expr": "COUNT(1)"} for index in range(3)]},
+        scorecard_evaluation={"scorecards": [*scorecards, removed], "blocking_findings": [removed], "relationship_blockers": []},
+        group_mapping={"table_mappings": [{"target": {"table": "main.er.visits", "grain": "one visit"}}]},
+        decisions={"decisions": [{"id": "d", "kind": "approximation", "names": ["Hour Label"], "status": "APPLIED",
+                                  "operation": {"op": "remove_field", "name": "Hour Label"}}]},
+    )
+    design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
+    assert design["status"] != "FAIL", design
+    assert design["summary"].startswith("3 of 5 measure(s) pass, 1 left out on purpose; 0 need a fix")

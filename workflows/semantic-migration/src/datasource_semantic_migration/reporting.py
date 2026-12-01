@@ -311,10 +311,25 @@ def build_group_review(
     coverage_percent = (
         round(100 * translated_count / semantic_item_count, 1) if semantic_item_count else 0.0
     ) if untranslated_known else None
+    # The gate counts only findings that still have an open action item: a measure a person removed, a match in the
+    # latest number check, or a settled decision closes it, as it does in the action items.
+    open_names = {
+        " ".join(str(name).split()).casefold()
+        for group in action_groups["groups"] for item in group["items"] for name in item.get("names") or [item["title"]]
+    }
+
+    def still_open(finding: dict[str, Any]) -> bool:
+        names = {" ".join(str(finding.get(key) or "").split()).casefold() for key in ("source_name", "target_name")} - {""}
+        return bool(names & open_names)
+
+    gate_evaluation = (
+        {**scorecard_evaluation, "blocking_findings": [item for item in scorecard_evaluation.get("blocking_findings", []) if still_open(item)]}
+        if scorecard_evaluation else scorecard_evaluation
+    )
     gate = build_gate(
         has_candidate=bool(final_result.get("metric_view_fqn")),
         repair=repair,
-        scorecard_evaluation=scorecard_evaluation,
+        scorecard_evaluation=gate_evaluation,
         metric_view=metric_view,
         group_mapping=group_mapping,
         untranslated=human_untranslated,
