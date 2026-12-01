@@ -491,3 +491,14 @@ def test_the_shadow_keeps_the_joins_and_leaves_out_what_reads_a_missing_column()
     assert [measure["name"] for measure in view["measures"]] == ["Doctors", "Visits"]
     assert missing == {"Per doctor": ["daily_utilization.patients_per_doctor"], "Ratio": ["a measure that uses a missing joined column"]}
     assert HOSPITAL_VIEW["joins"][0]["source"] == "main.er.daily_utilization"  # The candidate itself is unchanged.
+
+
+
+def test_a_shadow_keeps_only_joins_that_read_an_extract_view():
+    from datasource_semantic_migration.parity import shadow_metric_view, shadow_with_joins
+
+    view, _ = shadow_with_joins(HOSPITAL_VIEW, {"daily_utilization": "`c`.`s`.`shadow_j`"}, {"daily_utilization": []})
+    kept = shadow_metric_view(view, "SELECT * FROM c.s.extract_k_0", ["`c`.`s`.`shadow_j`"])
+    assert [join["source"] for join in kept["joins"]] == ["`c`.`s`.`shadow_j`"]
+    # A join that still reads a Databricks table never reaches the shadow view.
+    assert "joins" not in shadow_metric_view(HOSPITAL_VIEW, "SELECT * FROM c.s.extract_k_0", ["`c`.`s`.`shadow_j`"])

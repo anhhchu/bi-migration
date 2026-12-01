@@ -219,6 +219,7 @@ def _compare_with_data_parameter_values(
     dimensions: list[dict[str, str]],
     run: Any,
     fixed_shifts: dict[str, int] | None = None,
+    join_views: tuple[str, ...] = (),
 ) -> None:
     """Measures empty on both sides with the saved parameter values, compared again with values that select data.
 
@@ -318,7 +319,7 @@ def _compare_with_data_parameter_values(
             {**item, "default": shift_parameter_value(item.get("default"), shift) or item.get("default")} if item["name"] in names else item
             for item in mv_parameters
         ]}
-        spark.sql(create_metric_view_sql(trial_view, shadow_metric_view(shifted_view, source_sql)))
+        spark.sql(create_metric_view_sql(trial_view, shadow_metric_view(shifted_view, source_sql, join_views)))
         try:
             live_plans = [trial[0] for trial in live]
             comparisons = [run(live_plans, dimension, view=quoted_trial_view) for dimension in [None, *dimensions]]
@@ -358,6 +359,7 @@ def _search_rewrites(
     dimensions: list[dict[str, str]],
     extract_table: str,
     shadow_view: str,
+    join_views: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """For trusted mismatches with a single aggregate: an alternative aggregate that reproduces the
     reference at the total and every grouping. All alternatives go in one shadow view and one query per
@@ -370,7 +372,7 @@ def _search_rewrites(
     ][:MAXIMUM_REWRITE_MEASURES]
     if not candidates:
         return {}
-    shadow = shadow_metric_view(metric_view, source_sql)
+    shadow = shadow_metric_view(metric_view, source_sql, join_views)
     trial_plans: list[dict[str, Any]] = []
     for position, outcome in enumerate(candidates):
         for index, expression in enumerate(rewrite_alternatives(outcome["candidate_expression"])):
@@ -435,11 +437,13 @@ def run_number_check(
     label: str = "",
     search_rewrites: bool = False,
     fixed_parameter_shifts: dict[str, int] | None = None,
+    join_tables: bool = True,
 ) -> dict[str, Any]:
     """Compare one candidate definition with the extract. Never raises: problems become reasons.
 
     With search_rewrites, trusted mismatches get an alternative aggregate verified by the numbers
-    (outcome suggested_expression), for repair to apply.
+    (outcome suggested_expression), for repair to apply. join_tables joins a relationships extract's tables as
+    the candidate joins its own; when that fails, the check runs again without it rather than compare nothing.
     """
     result: dict[str, Any] = {
         "schema_version": "1.0",
@@ -465,7 +469,7 @@ def run_number_check(
     # Tableau relationships keep each table apart in the extract: join those tables as the candidate joins its own.
     joined = (
         joined_members(metric_view, members, group_mapping)
-        if len(members) > 1 and not combines_members(source_text, members, group_mapping)
+        if join_tables and len(members) > 1 and not combines_members(source_text, members, group_mapping)
         else None
     )
     if joined:
@@ -522,6 +526,7 @@ def run_number_check(
     )
     plans: list[dict[str, Any]] = []
     join_views: dict[str, str] = {}
+    shadow_join_views: tuple[str, ...] = ()
     try:
         output_columns = _output_columns(spark, str(metric_view.get("source") or ""), metric_view.get("parameters"))
         binding = bind_columns(
@@ -545,6 +550,7 @@ def run_number_check(
                 )
                 join_views[alias] = f"{shadow_view.replace('`', '')}_{re.sub(r'[^A-Za-z0-9_]', '_', alias)[:24]}"
                 spark.sql(f"CREATE OR REPLACE VIEW {_quoted(join_views[alias])} AS {view_sql}")
+            shadow_join_views = tuple(_quoted(name) for name in join_views.values())
             shadow_definition, join_missing = shadow_with_joins(
                 metric_view, {alias: _quoted(name) for alias, name in join_views.items()}, unbound
             )
@@ -658,7 +664,9 @@ def run_number_check(
             return member_relation_sql(members, extract_columns, include=set(member_indexes))
 
         source_sql = shadow_source_sql(extract_table, output_columns, binding)
-        spark.sql(create_metric_view_sql(shadow_view.replace("`", ""), shadow_metric_view(shadow_definition, source_sql)))
+        spark.sql(create_metric_view_sql(
+            shadow_view.replace("`", ""), shadow_metric_view(shadow_definition, source_sql, shadow_join_views)
+        ))
         dimensions = candidate_dimensions(shadow_definition, {**binding, "bound": {**binding["bound"], **joined_columns}})
         distinct_counts: dict[str, int] = {}
         if dimensions:
@@ -720,6 +728,7 @@ def run_number_check(
                 extract_columns=extract_columns, parameters_used=parameters_used, metric_view=shadow_definition,
                 source_sql=source_sql, shadow_view=shadow_view, extract_table=extract_table, output_columns=output_columns,
                 binding=binding, dimensions=chosen, run=run, fixed_shifts=fixed_parameter_shifts,
+                join_views=shadow_join_views,
             )
         except Exception as error:  # noqa: BLE001 - the saved-value results stand
             result["parameter_search_error"] = str(error)[:500]
@@ -730,13 +739,26 @@ def run_number_check(
             suggestions = _search_rewrites(
                 spark, metric_view=shadow_definition, source_sql=source_sql, plans=whole,
                 outcomes=[outcome for outcome in result["outcomes"] if outcome["measure"] in whole_names],
-                dimensions=chosen, extract_table=extract_table, shadow_view=shadow_view,
+                dimensions=chosen, extract_table=extract_table, shadow_view=shadow_view, join_views=shadow_join_views,
             )
             for outcome in result["outcomes"]:
                 if outcome["measure"] in suggestions:
                     outcome["suggested_expression"] = suggestions[outcome["measure"]]
         return finish()
     except Exception as error:
+        if joined:
+            # Joining the extract's tables failed: check the way it worked before, and say why.
+            fallback = run_number_check(
+                spark, manifest=manifest, metric_view=metric_view, group_mapping=group_mapping,
+                extract_record=extract_record, catalog=catalog, staging_schema=staging_schema, label=label,
+                search_rewrites=search_rewrites, fixed_parameter_shifts=fixed_parameter_shifts, join_tables=False,
+            )
+            fallback["joined_check_error"] = str(error)[:1000]
+            fallback["combined_note"] = (
+                f"Joining the extract's tables as the Metric View joins them failed ({str(error)[:200]}), so only the "
+                "main table was checked. " + str(fallback.get("combined_note") or "")
+            ).strip()
+            return fallback
         result["plans"] = plans
         result["error"] = str(error)[:2000]
         return finish(f"the shadow Metric View could not be created or queried: {str(error)[:300]}")

@@ -17,7 +17,7 @@ import json
 import math
 import re
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .metric_repair import exact_name, normalized_name, pair_measures, renamed_measures, target_lineage  # noqa: F401 - re-exported
@@ -715,11 +715,18 @@ def _leave_out(view: dict[str, Any], missing: dict[str, list[str]]) -> dict[str,
     return view
 
 
-def shadow_metric_view(candidate: dict[str, Any], source_sql: str) -> dict[str, Any]:
+def shadow_metric_view(candidate: dict[str, Any], source_sql: str, join_views: Iterable[str] = ()) -> dict[str, Any]:
+    """The candidate reading the extract: source_sql as its source, and only joins that read an extract view.
+
+    join_views are the views of extract tables (see join_view_sql); any other join reads a Databricks table, so it
+    is removed and a shadow view never reads the candidate's own tables.
+    """
     shadow = copy.deepcopy(candidate)
     shadow["source"] = source_sql
-    # Joins read other Databricks tables; the extract already holds Tableau's joined result.
-    shadow.pop("joins", None)
+    allowed = set(join_views)
+    joins = [item for item in shadow.pop("joins", None) or [] if str(item.get("source")) in allowed]
+    if joins:
+        shadow["joins"] = joins
     return shadow
 
 
