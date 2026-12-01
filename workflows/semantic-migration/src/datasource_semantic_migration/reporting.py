@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from html import escape
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from .action_items import (
+    hidden_unused_fields,
     build_action_groups,
     entry_field_count,
     entry_names,
@@ -148,6 +151,19 @@ def _action(action_id: str, priority: str, title: str, description: str, items: 
     }
 
 
+def _group_datasource_irs(group: dict[str, Any]) -> list[dict[str, Any]]:
+    """The group's parsed datasources, through its manifest, when the files can be read here (in a Job)."""
+    manifest_path = Path(str(group.get("internal_path") or "")) / "group-manifest.json"
+    if not group.get("internal_path") or not manifest_path.is_file():
+        return []
+    irs = []
+    for datasource in json.loads(manifest_path.read_text(encoding="utf-8")).get("datasources") or []:
+        path = Path(str(datasource.get("datasource_ir_path") or ""))
+        if datasource.get("datasource_ir_path") and path.is_file():
+            irs.append(json.loads(path.read_text(encoding="utf-8")))
+    return irs
+
+
 def build_group_review(
     *,
     group: dict[str, Any],
@@ -158,9 +174,13 @@ def build_group_review(
     group_mapping: dict[str, Any] | None = None,
     parity: dict[str, Any] | None = None,
     decisions: dict[str, Any] | None = None,
+    datasource_irs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
-    people's decisions on its action items (groups/<group>/decisions.json)."""
+    people's decisions on its action items (groups/<group>/decisions.json). datasource_irs are the group's parsed
+    datasources; read from the group manifest when not given (Jobs), so hidden unused fields are handled."""
+    if datasource_irs is None:
+        datasource_irs = _group_datasource_irs(group)
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -281,6 +301,7 @@ def build_group_review(
         parity=parity,
         metric_view=metric_view,
         decisions=decisions,
+        hidden_fields=hidden_unused_fields(datasource_irs),
     )
     # Dashboard-only items are not part of the model, so they do not lower semantic coverage.
     human_untranslated = action_groups.pop("_needs_people")

@@ -277,6 +277,26 @@ def _scorecard_item(
     )
 
 
+def hidden_unused_fields(datasource_irs: list[dict[str, Any]]) -> set[str]:
+    """Fields hidden in their datasource that no calculation of the group reads, by name key.
+
+    A BI tool hides only fields no worksheet uses (Tableau's Hide), and its extracts leave them out, so such a field
+    is a leftover source column with nothing to migrate (Hospital ER's hidden patients column).
+    """
+    formulas = " ".join(
+        str(calculation.get("formula") or "") for ir in datasource_irs for calculation in ir.get("calculations") or []
+    ).casefold()
+    unused = set()
+    for ir in datasource_irs:
+        for field in ir.get("fields") or []:
+            if not field.get("hidden"):
+                continue
+            references = {str(field.get("field_id") or ""), f"[{field.get('name')}]"} - {"", "[None]"}
+            if not any(reference.casefold() in formulas for reference in references):
+                unused.add(_name_key(field.get("name")))
+    return unused
+
+
 def entry_names(entry: dict[str, Any]) -> list[str]:
     """Names in a not-migrated entry; Genie writes either `name` or a comma-separated `items`."""
     raw = entry.get("name") or entry.get("items") or entry.get("item") or ""
@@ -544,11 +564,13 @@ def build_action_groups(
     parity: dict[str, Any] | None = None,
     metric_view: dict[str, Any] | None = None,
     decisions: dict[str, Any] | None = None,
+    hidden_fields: set[str] | None = None,
 ) -> dict[str, Any]:
     """source is the display name of the BI tool the Metric View was migrated from.
 
     metric_view, when given, lets options edit its fields; decisions (decisions.json) mark the items people decided:
-    settled ones move to `decided`, others carry their decision until "Repair and recheck" applies it.
+    settled ones move to `decided`, others carry their decision until "Repair and recheck" applies it. hidden_fields
+    (hidden_unused_fields) are left-out fields hidden in the datasource and used nowhere: handled automatically.
     """
     field_expressions = {
         str(item.get("name")): str(item.get("expr", "")).strip()
@@ -655,6 +677,13 @@ def build_action_groups(
         if all(name.casefold() in already_reported for name in names):
             # Already a blocking item (e.g. an unmapped datasource): still left out, but not listed twice.
             needs_people.append(entry)
+            continue
+        if hidden_fields and all(_name_key(name) in hidden_fields for name in names):
+            for name in names:
+                automatic.append({"title": name, "detail": (
+                    f"Hidden in the {source} datasource and used by no calculation or worksheet, so there is nothing to "
+                    f"migrate ({source} extracts leave hidden fields out too)."
+                )})
             continue
         name = ", ".join(names) if len(names) <= 3 else f"{', '.join(names[:3])} and {len(names) - 3} more"
         reason = plain_language(str(entry.get("reason") or ""), source)

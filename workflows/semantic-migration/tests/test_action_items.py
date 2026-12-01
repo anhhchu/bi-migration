@@ -371,3 +371,23 @@ def test_a_verified_rewrite_for_a_complex_reference_is_offered_to_a_person():
     assert use["label"].startswith("The Metric View is wrong: use the suggested expression")
     assert use["operation"] == {"op": "set_measure_expression", "measure": "Max Volume by Hour",
                                 "before": "SUM(source.max_volume_by_hour)", "after": "MAX(source.max_volume_by_hour)"}
+
+
+def test_a_hidden_field_no_calculation_reads_is_handled_automatically():
+    from datasource_semantic_migration.action_items import hidden_unused_fields
+
+    irs = [{"fields": [
+        {"name": "patients", "field_id": "[patients]", "hidden": True},
+        {"name": "region_code", "field_id": "[region_code]", "hidden": True},
+        {"name": "date", "field_id": "[date]", "hidden": False},
+    ], "calculations": [{"formula": "IF [region_code] = 'E' THEN 'East' END"}]}]
+    assert hidden_unused_fields(irs) == {"patients"}  # region_code is hidden but a calculation reads it.
+    result = actions(
+        business_untranslated=[
+            {"name": "patients", "reason": "column that does not exist in the approved target table"},
+            {"name": "region_code", "reason": "column that does not exist in the approved target table"},
+        ],
+        hidden_fields=hidden_unused_fields(irs),
+    )
+    assert [item["title"] for group in result["groups"] for item in group["items"] if item["kind"] == "not_migrated"] == ["region_code"]
+    assert any("Hidden in the Tableau datasource" in entry["detail"] and entry["names"] == ["patients"] for entry in result["automatic"])
