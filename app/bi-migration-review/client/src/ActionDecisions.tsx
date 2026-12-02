@@ -1,11 +1,9 @@
 import { useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
 import { ExternalLink, Wrench } from 'lucide-react';
-import { SqlBlock } from './SqlBlock';
 import {
   DECISION_STATUS_TEXT,
   decisionFor,
-  draftDecision,
   isComplete,
   isUndo,
   pendingForRepair,
@@ -32,7 +30,7 @@ const INPUT_LABEL = {
   expression: 'Expression (Databricks SQL)',
   name: 'New name',
   filter: 'Filter (Databricks SQL condition; empty removes the filter)',
-  note: 'What should Genie Code fix?',
+  note: 'What should Genie Code do differently?',
 } as const;
 
 /** One item's decision: what was decided, and a form to decide (again). */
@@ -114,7 +112,6 @@ export function ItemDecision({
           </small>
         </p>
       ) : null}
-      {latest?.status === 'DRAFT_READY' ? <DraftReview item={item} decision={latest} onUse={save} /> : null}
       {open ? (
         <form
           className="action-decision__form"
@@ -201,59 +198,23 @@ export function ItemDecision({
   );
 }
 
-/** What Genie Code did with a request, in plain words (its patch status). */
-const SUGGESTION_STATUS: Record<string, string> = {
-  APPLIED: 'Genie Code suggests this fix',
-  NOOP: 'Genie Code found nothing to change',
-  UNRESOLVABLE: "Genie Code couldn't suggest a fix",
-};
-
-/** Genie Code's suggested fix (a draft): each field change can be used on its own; other changes are only shown. */
-function DraftReview({
-  item,
-  decision,
-  onUse,
-}: {
-  item: DecidableItem;
-  decision: Decision;
-  onUse: (decision: DecisionInput) => Promise<void>;
-}) {
-  const draft = decision.draft ?? {};
-  return (
-    <div className="action-draft">
-      <strong>{SUGGESTION_STATUS[draft.status ?? ''] ?? 'Genie Code suggested a fix'}</strong>
-      {draft.notes ? <p>{draft.notes}</p> : null}
-      {(draft.measures ?? []).length === 0 && draft.status === 'APPLIED' ? (
-        <p>It changes nothing you can use here.</p>
-      ) : null}
-      {(draft.measures ?? []).map((change) => (
-        <div key={change.measure} className="action-draft__change">
-          <span>{change.measure}</span>
-          <SqlBlock sql={change.before ?? (change.section === 'dimensions' ? '(new dimension)' : '(new measure)')} />
-          <SqlBlock sql={change.after} />
-          <Button type="button" size="sm" variant="outline" onClick={() => void onUse(draftDecision(item, change))}>
-            Use this
-          </Button>
-        </div>
-      ))}
-      {(draft.other_changes ?? []).length ? (
-        <p className="action-decision__error">
-          It also changes {draft.other_changes?.join(', ')}, which affects every measure, so that part is not offered
-          here.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 /** "Repair and recheck": always shown under Human review; it runs when a saved decision changes the Metric View, asks
- * Genie Code for a draft, or changes or undoes an edit that was applied. */
-export function RecheckBar({ context, listed }: { context: DecisionContext; listed: Listed }) {
+ * Genie Code to build or fix fields, or changes or undoes an edit that was applied. Genie Code's note on the last
+ * Repair and recheck that asked it is shown here, once. */
+export function RecheckBar({
+  context,
+  listed,
+  genieNote,
+}: {
+  context: DecisionContext;
+  listed: Listed;
+  genieNote?: string | null;
+}) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ runUrl?: string | null; error?: string } | null>(null);
   // Only decisions on items the report lists: Repair and recheck sets aside the others.
   const pending = pendingForRepair(context.decisions, listed);
-  const drafts = pending.filter((decision) => decision.operation?.op === 'genie_draft').length;
+  const requests = pending.filter((decision) => decision.operation?.op === 'genie_draft').length;
   const reverts = pending.filter((decision) => supersededEdit(context.decisions, decision)).length;
   const start = async () => {
     setRunning(true);
@@ -268,12 +229,19 @@ export function RecheckBar({ context, listed }: { context: DecisionContext; list
   };
   return (
     <div className="action-recheck">
+      {genieNote ? (
+        <p className="action-recheck__note">
+          <strong>Genie Code, last Repair and recheck:</strong> {genieNote}
+        </p>
+      ) : null}
       {pending.length ? (
         <p>
           {pending.length} decision(s) to apply
           {reverts ? ` (${reverts} first undo an earlier edit)` : ''}. Repair and recheck applies them and compares the
           numbers again.
-          {drafts ? ` Genie Code suggests ${drafts} fix(es); you review them here before anything changes.` : ''}
+          {requests
+            ? ` Genie Code works on ${requests} of them; its changes stay only if every number that matched still matches.`
+            : ''}
         </p>
       ) : (
         <p>Nothing to apply yet. Decisions that change the Metric View are applied here.</p>

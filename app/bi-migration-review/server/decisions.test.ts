@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { appendDecision, decisionInputSchema, hasWorkForRepair, latestDecisions, parseDecisions } from './decisions';
+import {
+  appendDecision,
+  decisionInputSchema,
+  hasWorkForRepair,
+  latestDecisions,
+  parseDecisions,
+  withStartedRun,
+} from './decisions';
 
 const keepIt = {
   item_id: 'approximation-1',
@@ -98,5 +105,25 @@ describe('decisions', () => {
       measures: ['Order Diff'],
       request: 'Build Order Diff in the Metric View.',
     });
+  });
+
+  it('lists a Repair and recheck in the group history when it starts', () => {
+    const run = {
+      groupPath: '/Volumes/c/s/v/runs/1/groups/orders',
+      runId: '42',
+      runUrl: 'https://workspace/jobs/7/runs/42',
+      requestedBy: 'someone@example.com',
+      now: new Date('2026-12-02T20:00:00.123Z'),
+    };
+    const earlier = JSON.stringify({ schema_version: '1.0', runs: [{ job_run_id: '41' }] });
+    const history = withStartedRun(earlier, run);
+    expect(history.runs.map((entry) => entry.job_run_id)).toEqual(['41', '42']);
+    expect(history.runs[1]).toMatchObject({
+      attempt_dir: '/Volumes/c/s/v/runs/1/groups/orders/_internal/repair/runs/42/attempt-01',
+      started_at: '2026-12-02T20:00:00+00:00',
+      status: 'STARTED',
+      requested_by: 'someone@example.com',
+    });
+    expect(withStartedRun(null, run).runs).toHaveLength(1);
   });
 });

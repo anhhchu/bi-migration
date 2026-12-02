@@ -8,7 +8,15 @@ import { stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
-import { appendDecision, DECISIONS_FILE, decisionInputSchema, hasWorkForRepair, parseDecisions } from './decisions';
+import {
+  appendDecision,
+  DECISIONS_FILE,
+  decisionInputSchema,
+  hasWorkForRepair,
+  parseDecisions,
+  REPAIR_HISTORY_FILE,
+  withStartedRun,
+} from './decisions';
 import {
   applyMappingEdit,
   MAPPING_CHANGES_FILE,
@@ -1338,7 +1346,7 @@ await createApp({
           if (!hasWorkForRepair(decisions)) {
             response.status(409).json({
               error:
-                'No decision changes the Metric View yet. Pick an option that edits it, or asks Genie Code for a draft.',
+                'No decision changes the Metric View yet. Pick an option that edits it, or asks Genie Code to build or fix it.',
             });
             return;
           }
@@ -1355,10 +1363,23 @@ await createApp({
           response.status(502).json({ error: 'The semantic repair Job could not be started.', detail: repair.error });
           return;
         }
-        response.status(202).json({
-          runId: repair.runId,
-          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, repair.runId),
-        });
+        const runUrl = workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, repair.runId);
+        // The group's repair history lists the run from now on; its last step adds the outcome.
+        try {
+          const volume = volumeHandle(request);
+          const historyPath = `${groupPath}/${REPAIR_HISTORY_FILE}`;
+          const history = withStartedRun(await volume.read(historyPath).catch(() => null), {
+            groupPath,
+            runId: String(repair.runId),
+            runUrl,
+            requestedBy: signedInUser(request),
+            now: new Date(),
+          });
+          await volume.upload(historyPath, `${JSON.stringify(history, null, 2)}\n`, { overwrite: true });
+        } catch (error) {
+          console.warn('The repair history was not updated:', error);
+        }
+        response.status(202).json({ runId: repair.runId, runUrl });
       });
 
       app.post('/api/semantic-runs/:runId/migrate', async (request, response) => {

@@ -296,6 +296,48 @@ type ActionItem = {
   sql?: Array<{ label: string; sql: string }>;
 };
 
+/** One run of the repair Job on a group: Repair and recheck, or the automatic repair after a build. */
+type RepairRun = {
+  attempt_dir: string;
+  job_run_id: string;
+  job_url?: string | null;
+  // When it finished; a run the App started that has no result yet has only started_at.
+  finished_at?: string;
+  started_at?: string;
+  mode: 'decisions' | 'automatic';
+  requested_by?: string | null;
+  rolled_back?: boolean;
+  summary: string;
+};
+
+/** The repair runs on a group, newest first, one line each with a link to its Job run. */
+function RepairHistory({ runs }: { runs: RepairRun[] }) {
+  if (!runs.length) return null;
+  return (
+    <details className="repair-history">
+      <summary>Repair and recheck history · {runs.length}</summary>
+      <ol>
+        {runs.map((run) => (
+          <li key={run.attempt_dir} className={run.rolled_back ? 'repair-history__undone' : undefined}>
+            <span className="repair-history__when">
+              {(run.finished_at ?? run.started_at ?? '').slice(0, 16).replace('T', ' ')} UTC ·{' '}
+              {run.mode === 'decisions'
+                ? `Repair and recheck${run.requested_by ? ` by ${run.requested_by}` : ''}`
+                : 'Automatic repair after a build'}
+            </span>
+            <span>{run.summary}</span>
+            {run.job_url ? (
+              <a href={run.job_url} target="_blank" rel="noreferrer">
+                View Job run <ExternalLink aria-hidden="true" />
+              </a>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 type ActionGroups = {
   groups: Array<{
     category: string;
@@ -309,6 +351,8 @@ type ActionGroups = {
   categories?: Array<{ category: string; label: string; owner: string; why_human: string }>;
   automatic: Array<{ title: string; detail: string; names?: string[] }>;
   dashboard_only?: Array<{ title: string; detail: string; names?: string[] }>;
+  // Genie Code's note on the last Repair and recheck that asked it (newer reports).
+  genie_note?: string | null;
   // Items settled by people's decisions (newer reports keep the whole item).
   decided?: Array<
     Partial<ActionItem> & {
@@ -350,8 +394,11 @@ function ActionGroupsView({
   reportGeneratedAt,
   onRebuild,
   part = 'review',
+  repairHistory = [],
 }: {
   actionGroups: ActionGroups;
+  // Every run of the repair Job on this group, newest first: shown under Repair and recheck.
+  repairHistory?: RepairRun[];
   decisionContext?: DecisionContext;
   // Opens Table mapping for an item, on the table or column it is about (null: the list of tables).
   onOpenMapping?: (fix: MappingFix | null, item: { id?: string; title: string; question?: string }) => void;
@@ -521,7 +568,14 @@ function ActionGroupsView({
             </ul>
           </section>
         ) : null}
-        {decisionContext ? <RecheckBar context={decisionContext} listed={listedOnReview(actionGroups)} /> : null}
+        {decisionContext ? (
+          <RecheckBar
+            context={decisionContext}
+            listed={listedOnReview(actionGroups)}
+            genieNote={actionGroups.genie_note}
+          />
+        ) : null}
+        <RepairHistory runs={repairHistory} />
       </section>
       {actionGroups.dashboard_only?.length ? (
         <details className="action-automatic">
@@ -725,6 +779,8 @@ type SemanticGroupReview = {
     headline?: string;
     gate?: ReleaseGate;
     action_groups?: ActionGroups;
+    // Every run of the repair Job on this group, newest first (newer reports).
+    repair_history?: RepairRun[];
     candidate?: { metric_view_fqn?: string };
     coverage?: {
       semantic_coverage_percent?: number | null;
@@ -2649,6 +2705,7 @@ function SemanticGroupReviewPanel({
                   {migration.action_groups ? (
                     <ActionGroupsView
                       actionGroups={migration.action_groups}
+                      repairHistory={migration.repair_history}
                       decisionContext={decisionContext}
                       onOpenMapping={mappingContext?.mapping ? openMapping : undefined}
                       mappingChange={(fix) => mappingChangeFor(mappingContext?.mapping ?? null, fix)}

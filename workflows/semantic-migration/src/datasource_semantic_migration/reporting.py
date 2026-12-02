@@ -23,6 +23,7 @@ from .action_items import (
     reconcile_import_exclusions,
 )
 from .gate import build_gate
+from .repair_history import history_for_report, load_history
 from .source_systems import fill_source, source_label, source_system_of
 from .report_html import render_workflow_html  # noqa: F401  (re-exported for notebooks)
 from .proposal_handoff import build_handoff
@@ -30,7 +31,7 @@ from .proposal_handoff import build_handoff
 # The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
 # changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
 # older version. Reports before versions existed count as version 1.
-REPORT_VERSION = 4
+REPORT_VERSION = 5
 
 
 def build_grouping_review(
@@ -194,8 +195,10 @@ def build_group_review(
     decisions: dict[str, Any] | None = None,
     datasource_irs: list[dict[str, Any]] | None = None,
     target_profile: dict[str, Any] | None = None,
+    repair_history: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
+    """repair_history is the group's _internal/repair/history.json, read from the group's internal folder when not
+    given (Jobs). parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
     people's decisions on its action items (groups/<group>/decisions.json). datasource_irs are the group's parsed
     datasources; read from the group manifest when not given (Jobs), so hidden unused fields are handled.
     target_profile (the mapped tables' columns) is read from the group's internal folder when not given; with the
@@ -204,6 +207,8 @@ def build_group_review(
         datasource_irs = _group_datasource_irs(group)
     if target_profile is None:
         target_profile = _group_target_profile(group)
+    if repair_history is None and group.get("internal_path") and Path(str(group["internal_path"])).is_dir():
+        repair_history = load_history(str(group["internal_path"]))
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -444,6 +449,8 @@ def build_group_review(
         "gate": gate,
         "measure_breakdown": breakdown,
         "action_groups": action_groups,
+        # Every run of the repair Job on this group, newest first.
+        "repair_history": history_for_report(repair_history),
         "column_reads": reads,
         "notes": agent_result.get("notes", []),
         "repair": repair,
@@ -849,10 +856,10 @@ def build_repair_review(
         decision_reasons.insert(0, f"Automatic repair stopped: {summary['stop_reason']}")
     if summary.get("mode") == "decisions":
         applied = len(summary.get("decisions_applied") or [])
-        drafts = len(summary.get("genie_drafts") or [])
+        built = len(summary.get("genie_built") or [])
         decision_reasons.insert(0, (
             f"Applied {applied} edit(s) from people's decisions."
-            + (f" Genie Code suggested {drafts} fix(es); review them in the App." if drafts else "")
+            + (f" Genie Code changed the fields of {built} request(s)." if built else "")
         ))
     if summary.get("rolled_back"):
         decision_reasons.insert(

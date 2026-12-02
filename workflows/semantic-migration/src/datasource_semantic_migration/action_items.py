@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any
 
-from .decisions import decided_names, decision_for, item_id, latest_decisions, resolves_item
+from .decisions import GENIE_DRAFT, UNCHANGED, decided_names, decision_for, item_id, latest_decisions, resolves_item
 from .plain_reasons import not_compared_reason
 from .source_systems import fill_source
 
@@ -49,7 +49,7 @@ CATEGORIES: dict[str, dict[str, str]] = {
 # What each kind of answer does, shown under it. Every answer is one of these.
 EFFECTS = {
     "edit": "Repair and recheck changes the Metric View, then checks the numbers again.",
-    "draft": "Genie Code suggests a fix during Repair and recheck. You review it; nothing changes until you use it.",
+    "draft": "Repair and recheck asks Genie Code to do it, and keeps the change only if every number that matched still matches.",
     "map": "Opens Table mapping. After you save, Rebuild this group builds the Metric View again.",
     "accept": "Nothing changes. Your name and the date are recorded, and the item closes.",
 }
@@ -214,9 +214,15 @@ def _map(label: str) -> dict[str, Any]:
 
 
 def _draft(label: str, names: list[str], request: str) -> dict[str, Any]:
-    """An answer that asks Genie Code for a suggested fix of the named fields (a draft, never deployed as is);
-    request says what to suggest."""
+    """An answer that asks Genie Code to build or fix the named fields in Repair and recheck; request says what."""
     return _option(label, {"op": "genie_draft", "measures": names, "request": request})
+
+
+def _tell_genie(option: dict[str, Any]) -> dict[str, Any]:
+    """A Genie Code answer on an item Genie Code already tried: the same inputs would give the same answer, so
+    asking again needs a note saying what to do differently."""
+    label = f"{option['label']}: tell Genie Code how"
+    return {**option, "id": _slug(label), "label": label, "needs": "note"}
 
 
 def _differs(
@@ -858,9 +864,29 @@ def build_action_groups(
         str(item["title"]).casefold() for items in buckets.values() for item in items if item.get("blocking")
     }
     needs_people: list[dict[str, Any]] = []
+    # Fields Genie Code built since the import left them out, now in the Metric View: by a person's request (an
+    # applied decision's edits) or in the automatic repair (its note says built).
+    by_request = {
+        _name_key(edit.get("name")) for decision in latest_decisions(decisions) if decision.get("status") == "APPLIED"
+        for edit in decision.get("genie_edits") or []
+    }
+    by_automatic = {
+        _name_key(note.get("field")) for note in repair.get("genie_notes") or []
+        if isinstance(note, dict) and note.get("result") == "built"
+    }
+    in_view = {_name_key(name) for name in field_expressions}
     for entry in business_untranslated:
         automatic_before = len(automatic)
         names = entry_names(entry) or ["Unnamed item"]
+        built = [name for name in names if _name_key(name) in in_view and _name_key(name) in by_request | by_automatic]
+        if built:
+            # Its item lists only the names still missing; a built one shows where it was decided, or here.
+            for name in built:
+                if _name_key(name) not in by_request:
+                    automatic.append({"title": name, "detail": "Genie Code built it in the Metric View."})
+            names = [name for name in names if name not in built]
+            if not names:
+                continue
         if all(name.casefold() in already_reported for name in names):
             # Already a blocking item (e.g. an unmapped datasource): still left out, but not listed twice.
             needs_people.append(entry)
@@ -1084,12 +1110,22 @@ def build_action_groups(
 
     # People's decisions: a settled item moves to `decided`; an edit not yet applied stays, with its decision.
     by_name = decided_names(decisions)
+    # Fields Genie Code already tried: in the automatic repair (its notes), or for a request it changed nothing in.
+    tried = set(genie_notes) | {
+        name for (_kind, name), decision in by_name.items()
+        if (decision.get("operation") or {}).get("op") == GENIE_DRAFT and decision.get("status") in {UNCHANGED, "ROLLED_BACK"}
+    }
     decided: list[dict[str, Any]] = []
     groups = []
     for key, items in buckets.items():
         kept = []
         for item in _merge_items(items):
             item["id"] = item_id(item["kind"], item["names"])
+            if item.get("options") and all(_name_key(name) in tried for name in item["names"]):
+                item["options"] = [
+                    _tell_genie(option) if (option.get("operation") or {}).get("op") == GENIE_DRAFT else option
+                    for option in item["options"]
+                ]
             decision = decision_for(item, by_name)
             # Answers that promised work outside the workflow ("I will map …", no longer offered) keep the item open
             # until a run no longer reports it, also when saved without the flag, as earlier App versions did.
@@ -1130,6 +1166,8 @@ def build_action_groups(
         "automatic": automatic,
         "dashboard_only": dashboard_only,
         "decided": decided,
+        # Genie Code's note on the last Repair and recheck that asked it, shown once.
+        "genie_note": repair.get("genie_note") if repair.get("mode") == "decisions" else None,
         "untranslated_needing_people": entry_field_count(needs_people),
         "_needs_people": needs_people,
         "blocking_count": sum(item["blocking"] for group in groups for item in group["items"]),

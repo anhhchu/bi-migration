@@ -30,8 +30,8 @@ from datasource_semantic_migration.artifacts import write_json_artifact
 for widget_name in ("attempt_dir", "group_path", "mode"):
     dbutils.widgets.text(widget_name, "")
 attempt_dir = Path(dbutils.widgets.get("attempt_dir"))
-# decisions: apply exactly what people decided (groups/<group>/decisions.json), and ask Genie Code only for the
-# drafts they requested; otherwise automatic repair.
+# decisions: apply exactly what people decided (groups/<group>/decisions.json), and ask Genie Code only about the
+# fields they asked it to build or fix; otherwise automatic repair.
 from_decisions = dbutils.widgets.get("mode").strip() == "decisions"
 evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
 candidate = yaml.safe_load((attempt_dir / "candidate-before.yaml").read_text(encoding="utf-8")) or {}
@@ -80,8 +80,8 @@ if from_decisions:
             })
     needs_genie = bool(genie_findings)
     genie_summary = (
-        f"Genie Code suggests fixes for {len(genie_findings)} field(s) a person asked about; they are saved for "
-        "review, not deployed." if needs_genie else "Genie Code not used: nobody asked for a suggested fix."
+        f"Genie Code works on {len(genie_findings)} field(s) people asked about; its changes stay only if every "
+        "number that matched still matches." if needs_genie else "Genie Code not used: nobody asked it to build or fix a field."
     )
 else:
     # The one automatic attempt: the code's safe rewrites, then Genie Code on every open issue a Metric View change

@@ -57,8 +57,9 @@ export type Decision = DecisionInput & {
   id: string;
   decided_by: string;
   decided_at: string;
-  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
-  draft?: { measures?: Array<{ measure: string; before: string | null; after: string }>; other_changes?: string[] };
+  status: 'DECIDED' | 'APPLIED' | 'UNCHANGED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
+  /** What Genie Code changed for this request; Undo puts those fields back as they were. */
+  genie_edits?: unknown[];
 };
 export type DecisionsDocument = { schema_version: string; decisions: Decision[] };
 
@@ -108,16 +109,50 @@ export function supersededEdit(document: DecisionsDocument, decision: Decision):
     .filter((entry) => entry.item_id === decision.item_id);
   for (const entry of earlier.reverse()) {
     if (entry.status === 'REVERTED') return null;
-    if (entry.status === 'APPLIED' && entry.operation && EDIT_OPS.has(entry.operation.op)) return entry;
+    if (
+      entry.status === 'APPLIED' &&
+      ((entry.operation && EDIT_OPS.has(entry.operation.op)) || entry.genie_edits?.length)
+    )
+      return entry;
   }
   return null;
 }
 
-/** Whether "Repair and recheck" has anything to do: an edit to apply, a Genie Code draft to request, or an applied
- * edit to revert because its decision was changed or undone. */
+/** Whether "Repair and recheck" has anything to do: an edit to apply, a request for Genie Code (also a suggestion
+ * an earlier version left), or an applied edit to revert because its decision was changed or undone. */
 export function hasWorkForRepair(document: DecisionsDocument): boolean {
   return [...latestDecisions(document).values()].some(
     (decision) =>
-      decision.status === 'DECIDED' && (decision.operation !== null || supersededEdit(document, decision) !== null)
+      (decision.status === 'DECIDED' ||
+        (decision.status === 'DRAFT_READY' && decision.operation?.op === 'genie_draft')) &&
+      (decision.operation !== null || supersededEdit(document, decision) !== null)
   );
+}
+
+/** A group's repair history (_internal/repair/history.json): one entry per run of the repair Job, newest last. */
+export type RepairHistory = { schema_version: string; runs: Array<Record<string, unknown>> };
+export const REPAIR_HISTORY_FILE = '_internal/repair/history.json';
+
+/** The history with a Repair and recheck the App just started. The run's last step replaces this entry with its
+ * outcome; a run that stops before then stays listed as started, with its link. As repair_history in the workflow. */
+export function withStartedRun(
+  contents: string | null,
+  run: { groupPath: string; runId: string; runUrl: string | null; requestedBy: string; now: Date }
+): RepairHistory {
+  const history = contents ? (JSON.parse(contents) as Partial<RepairHistory>) : {};
+  return {
+    schema_version: history.schema_version ?? '1.0',
+    runs: [
+      ...(history.runs ?? []),
+      {
+        attempt_dir: `${run.groupPath}/_internal/repair/runs/${run.runId}/attempt-01`,
+        job_run_id: run.runId,
+        job_url: run.runUrl,
+        started_at: run.now.toISOString().replace(/\.\d{3}Z$/, '+00:00'),
+        mode: 'decisions',
+        requested_by: run.requestedBy,
+        status: 'STARTED',
+      },
+    ],
+  };
 }

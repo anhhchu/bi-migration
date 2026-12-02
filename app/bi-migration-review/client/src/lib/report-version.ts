@@ -3,13 +3,14 @@
  * written by an older workflow version lacks newer parts, so the App lists what a rebuild adds and offers to rebuild
  * it. Reports from before versions existed count as version 1.
  */
-export const REPORT_VERSION = 4;
+export const REPORT_VERSION = 5;
 
 /** What each report version added, in a few words. Raising REPORT_VERSION adds one line here, nothing else. */
 export const REPORT_CHANGES: Record<number, string> = {
   2: 'the measures behind each count (Show measures) and decided items under their group',
   3: 'SQL laid out as code',
   4: 'simpler explanations',
+  5: "Genie Code's fixes applied and checked, its note shown once, and the Repair and recheck history",
 };
 
 const versionOf = (report: { report_version?: number }) => report.report_version ?? 1;

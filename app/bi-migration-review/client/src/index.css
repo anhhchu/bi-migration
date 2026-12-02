@@ -2667,17 +2667,6 @@ button,
 .action-decision__error {
   color: var(--db-lava-600);
 }
-.action-draft {
-  display: grid;
-  gap: 0.25rem;
-  width: 100%;
-  font-size: 0.8125rem;
-}
-.action-draft__change {
-  display: grid;
-  gap: 0.25rem;
-  justify-items: start;
-}
 .action-recheck {
   display: flex;
   flex-wrap: wrap;
@@ -2692,6 +2681,44 @@ button,
 .action-recheck p {
   flex: 1 1 20rem;
   margin: 0;
+}
+.action-recheck p.action-recheck__note {
+  flex-basis: 100%;
+}
+.repair-history {
+  font-size: 0.8125rem;
+}
+.repair-history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.repair-history ol {
+  display: grid;
+  gap: var(--db-space-xs);
+  margin: var(--db-space-xs) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.repair-history li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--db-space-sm);
+  align-items: baseline;
+}
+.repair-history__when {
+  color: var(--db-neutral-700);
+}
+.repair-history__undone > span:not(.repair-history__when) {
+  color: var(--db-lava-600);
+}
+.repair-history a {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+.repair-history a svg {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 .mapping-editor__hint {
   margin: 0;

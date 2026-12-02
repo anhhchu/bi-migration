@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   decisionFor,
-  draftDecision,
   isComplete,
   latestByItem,
   listedOnReview,
   pendingForRepair,
+  settles,
   supersededEdit,
   undoDecision,
   withSavedDecisions,
@@ -36,15 +36,25 @@ describe('decisions', () => {
     expect(isComplete(keep, '')).toBe(true);
   });
 
-  it('turns a draft change into an edit, or a new measure', () => {
-    expect(draftDecision(item, { measure: 'Days to Ship', before: 'AVG(d)', after: 'SUM(d)' }).operation?.op).toBe(
-      'set_measure_expression'
-    );
-    expect(draftDecision(item, { measure: 'Threshold', before: null, after: 'MAX(s)' }).operation).toEqual({
-      op: 'add_measure',
-      measure: 'Threshold',
-      after: 'MAX(s)',
-    });
+  it('waits for repair on a Genie Code request, not on one Genie Code tried, and undoes what it changed', () => {
+    const request = (id: string, status: Decision['status'], extra: Partial<Decision> = {}) =>
+      ({ id, item_id: `item-${id}`, status, operation: { op: 'genie_draft' }, ...extra }) as Decision;
+    const built = request('built', 'APPLIED', { genie_edits: [{ name: 'Threshold' }] });
+    const undo = { ...undoDecision(item, built), id: 'u', item_id: 'item-built', status: 'DECIDED' } as Decision;
+    const document = {
+      schema_version: '1.0',
+      // A suggestion an earlier version left waits again; one Genie Code tried does not.
+      decisions: [
+        request('waiting', 'DECIDED'),
+        request('old', 'DRAFT_READY'),
+        request('tried', 'UNCHANGED'),
+        built,
+        undo,
+      ],
+    };
+    expect(pendingForRepair(document).map((decision) => decision.id)).toEqual(['waiting', 'old', 'u']);
+    expect(supersededEdit(document, undo)?.id).toBe('built');
+    expect(settles(request('tried', 'UNCHANGED'))).toBe(false);
   });
 
   it('counts only the latest decision per item for repair', () => {
@@ -226,13 +236,5 @@ describe('decisions', () => {
       review_count: 1,
     };
     expect(withSavedDecisions(groups, { schema_version: '1.0', decisions: [waiting] }).review_count).toBe(1);
-  });
-
-  it('uses a new dimension from a Genie Code draft as an added dimension', () => {
-    const input = draftDecision(
-      { id: 'not-migrated-1', kind: 'not_migrated', title: 'State Alias', names: ['State Alias'] },
-      { measure: 'State Alias', before: null, after: 'state_province', section: 'dimensions' }
-    );
-    expect(input.operation).toEqual({ op: 'add_dimension', name: 'State Alias', after: 'state_province' });
   });
 });

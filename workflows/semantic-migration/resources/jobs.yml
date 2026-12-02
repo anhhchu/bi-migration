@@ -373,6 +373,7 @@ resources:
               attempt: '{{job.parameters.attempt}}'
               max_attempts: '{{job.parameters.max_attempts}}'
               repair_job_id: '{{job.id}}'
+              job_run_id: '{{job.run_id}}'
               requested_by: '{{job.parameters.requested_by}}'
               mode: '{{job.parameters.mode}}'
               catalog: ${var.candidate_catalog}

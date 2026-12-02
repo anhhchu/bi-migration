@@ -159,7 +159,8 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
         )
         return f"<div class='category muted'><ul class='items'>{items}</ul></div>"
     ordered = sorted(action_groups["groups"], key=lambda group: not group["blocking"])
-    blocks = []
+    # Genie Code's note on the last Repair and recheck, once.
+    blocks = [f"<p class='why'><b>Genie Code:</b> {escape(str(action_groups['genie_note']))}</p>"] if action_groups.get("genie_note") else []
     for group in ordered:
         tone = CATEGORY_TONE.get(group["category"], "muted")
         items = "".join(
@@ -206,7 +207,8 @@ DECISION_TEXT = {
     "DECIDED": "waiting for Repair and recheck",
     "ROLLED_BACK": "not kept: it broke a measure whose numbers matched before",
     "STALE": "not applied: it does not fit the Metric View as it is; decide again",
-    "DRAFT_READY": "Genie Code suggested a fix; review it in the App",
+    "UNCHANGED": "Genie Code tried and changed nothing; to ask again, tell it what to do differently",
+    "DRAFT_READY": "waiting for Repair and recheck",
 }
 
 

@@ -9,7 +9,9 @@ Genie is used.
     uv run python scripts/refresh_reports.py --profile DEFAULT --run-folder /Volumes/<c>/<s>/<v>/runs/<run>
 
 With --preview-dir, nothing is written to the Volume: the reports go to that local folder under their Volume paths
-(<dir>/Volumes/...), for the local App to show (REPORT_PREVIEW_DIR) before the code is deployed.
+(<dir>/Volumes/...), for the local App to show (REPORT_PREVIEW_DIR) before the code is deployed. A file already in
+that folder is read instead of the Volume's, as the local App does, so a report can be previewed from changed
+inputs (a decisions.json or metric-view.yaml put there).
 """
 
 from __future__ import annotations
@@ -36,18 +38,30 @@ from datasource_semantic_migration.reporting import (  # noqa: E402
 from datasource_semantic_migration.source_systems import source_label, source_system_of  # noqa: E402
 
 
+# With --preview-dir: files there are read before the Volume's.
+PREVIEW: Path | None = None
+
+
 def cli(profile: str, *arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(["databricks", *arguments, "--profile", profile], capture_output=True, text=True)
 
 
-def read_json(profile: str, path: str) -> dict | None:
+def read_text(profile: str, path: str) -> str | None:
+    local = PREVIEW / path.lstrip("/") if PREVIEW else None
+    if local and local.is_file():
+        return local.read_text(encoding="utf-8")
     result = cli(profile, "fs", "cat", f"dbfs:{path}")
-    return json.loads(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+    return result.stdout if result.returncode == 0 else None
+
+
+def read_json(profile: str, path: str) -> dict | None:
+    text = read_text(profile, path)
+    return json.loads(text) if text and text.strip() else None
 
 
 def read_yaml(profile: str, path: str) -> dict | None:
-    result = cli(profile, "fs", "cat", f"dbfs:{path}")
-    return (yaml.safe_load(result.stdout) or {}) if result.returncode == 0 else None
+    text = read_text(profile, path)
+    return (yaml.safe_load(text) or {}) if text is not None else None
 
 
 def write_text(profile: str, path: str, text: str, preview_dir: Path | None = None) -> None:
@@ -70,7 +84,8 @@ def main() -> None:
     parser.add_argument("--run-folder", required=True, help="/Volumes/.../runs/<run folder>")
     parser.add_argument("--preview-dir", type=Path, help="Write the reports to this local folder, not the Volume.")
     args = parser.parse_args()
-    preview = args.preview_dir.resolve() if args.preview_dir else None
+    global PREVIEW
+    preview = PREVIEW = args.preview_dir.resolve() if args.preview_dir else None
     run = args.run_folder.rstrip("/")
     listing = cli(args.profile, "fs", "ls", f"dbfs:{run}/groups")
     if listing.returncode:
@@ -114,6 +129,7 @@ def main() -> None:
                 if (found := read_json(args.profile, str(item.get("datasource_ir_path") or "")))
             ],
             target_profile=read_json(args.profile, f"{internal}/target-profile.json"),
+            repair_history=read_json(args.profile, f"{internal}/repair/history.json") or {},
         )
         write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n", preview)
         write_text(args.profile, f"{report}/migration-review.html", render_workflow_html(

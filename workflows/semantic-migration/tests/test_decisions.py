@@ -6,8 +6,8 @@ from datasource_semantic_migration.action_items import build_action_groups
 from datasource_semantic_migration.decisions import (
     UNDO,
     decision_patch,
-    draft_changes,
     genie_requests,
+    genie_result,
     intended_changes,
     load_decisions,
     record_outcome,
@@ -133,29 +133,51 @@ def test_removing_the_last_measure_is_refused():
         apply_metric_patch(view, {"operations": [{"op": "remove_field", "name": "Sales"}]})
 
 
-def test_a_genie_draft_offers_only_measure_expressions_and_lists_other_changes():
-    draft = {**VIEW, "source": "SELECT *, COUNT(*) OVER () AS total FROM main.gold.orders",
-             "measures": [{"name": "Days to Ship", "expr": "SUM(days_to_ship)"}, *VIEW["measures"][1:],
-                          {"name": "Threshold", "expr": "MAX(total)"}]}
-    changes = draft_changes(VIEW, draft)
-    assert changes["measures"] == [
-        {"measure": "Days to Ship", "before": "AVG(days_to_ship)", "after": "SUM(days_to_ship)"},
-        {"measure": "Threshold", "before": None, "after": "MAX(total)"},
+def test_genie_codes_result_is_its_edits_to_the_requested_fields_and_the_names_it_left():
+    candidate = {**VIEW, "source": "SELECT *, COUNT(*) OVER () AS total FROM main.gold.orders",
+                 "measures": [{"name": "Days to Ship", "expr": "SUM(days_to_ship)"}, *VIEW["measures"][1:],
+                              {"name": "Threshold", "expr": "MAX(total)"}],
+                 "dimensions": [*VIEW["dimensions"], {"name": "Unasked", "expr": "region"}]}
+    edits, left = genie_result(["Days to Ship", "Threshold", "Profit (bin)"], VIEW, candidate)
+    assert [(edit["name"], (edit["before"] or {}).get("expr"), edit["after"]["expr"]) for edit in edits] == [
+        ("Days to Ship", "AVG(days_to_ship)", "SUM(days_to_ship)"), ("Threshold", None, "MAX(total)"),
     ]
-    assert changes["other_changes"] == ["source"]
+    assert left == ["Profit (bin)"]
+    # A name listing several fields counts by its parts; without a candidate, every name is left as it was.
+    assert [edit["name"] for edit in genie_result(["Days to Ship, Margin"], VIEW, candidate)[0]] == ["Days to Ship"]
+    assert genie_result(["Days to Ship"], VIEW, None) == ([], ["Days to Ship"])
 
 
 def test_the_repair_outcome_is_recorded_on_each_decision(tmp_path):
+    from datasource_semantic_migration.decisions import item_id
+
+    build = {"op": "genie_draft", "measures": ["Threshold", "Profit (bin)"]}
     document = {"schema_version": "1.0", "decisions": [
         {"id": "a", "status": "DECIDED", "operation": {"op": "remove_field", "name": "Returned"}},
-        {"id": "b", "status": "DECIDED", "operation": {"op": "genie_draft", "measures": ["Sales"]}, "note": "use net sales"},
+        {"id": "b", "kind": "not_migrated", "names": ["Threshold", "Profit (bin)"], "status": "DECIDED", "operation": build},
         {"id": "c", "status": "DECIDED", "operation": None},
+        # A suggestion an earlier version saved waits for Repair and recheck again.
+        {"id": "d", "kind": "approximation", "names": ["Returned"], "status": "DRAFT_READY", "draft": {"measures": []},
+         "operation": {"op": "genie_draft", "measures": ["Returned"]}},
     ]}
-    assert [entry["id"] for entry in genie_requests(document)] == ["b"]
+    assert [entry["id"] for entry in genie_requests(document)] == ["b", "d"]
     run = {"job_run_id": "1", "attempt_dir": "/Volumes/x"}
-    updated = record_outcome(document, applied=["a"], rolled_back=[], stale={}, drafts={"b": {"measures": []}}, run=run)
-    assert [entry["status"] for entry in updated["decisions"]] == ["APPLIED", "DRAFT_READY", "DECIDED"]
-    assert updated["decisions"][1]["draft"] == {"measures": []} and document["decisions"][0]["status"] == "DECIDED"
+    threshold = {"name": "Threshold", "after": {"name": "Threshold", "expr": "MAX(total)"}, "before": None}
+    updated = record_outcome(document, applied=["a"], rolled_back=[], stale={}, run=run,
+                             genie={"b": ([threshold], ["Profit (bin)"]), "d": ([], ["Returned"])})
+    # Genie Code built Threshold, not Profit (bin): that name gets a decision of its own and its item stays open.
+    assert [(entry["id"], entry["status"], entry.get("names")) for entry in updated["decisions"]] == [
+        ("a", "APPLIED", None), ("b", "APPLIED", ["Threshold"]),
+        ("b-not-built", "UNCHANGED", ["Profit (bin)"]), ("c", "DECIDED", None), ("d", "UNCHANGED", ["Returned"]),
+    ]
+    split = updated["decisions"][2]
+    assert split["item_id"] == item_id("not_migrated", ["Profit (bin)"]) and split["operation"]["measures"] == ["Profit (bin)"]
+    assert updated["decisions"][1]["genie_edits"] == [threshold] and "draft" not in updated["decisions"][4]
+    assert document["decisions"][0]["status"] == "DECIDED"
+    # Rolled back with the run: the requests Genie Code changed fields for are not kept.
+    rolled = record_outcome(document, applied=[], rolled_back=["a", "b"], stale={}, run=run,
+                            genie={"b": ([threshold], ["Profit (bin)"]), "d": ([], ["Returned"])})
+    assert [entry["status"] for entry in rolled["decisions"]] == ["ROLLED_BACK", "ROLLED_BACK", "DECIDED", "UNCHANGED"]
     save_decisions(tmp_path, updated)
     assert load_decisions(tmp_path)["decisions"][0]["applied_by_run"] == run
     assert load_decisions(tmp_path / "missing")["decisions"] == []
@@ -341,7 +363,7 @@ def test_changing_or_undoing_an_applied_edit_reverts_it_first(tmp_path):
     # The removed field comes back as it was, with its display name.
     assert patched["dimensions"] == before["dimensions"]
 
-    recorded = record_outcome(document, applied=["b", "u"], rolled_back=[], stale={}, drafts={}, run={}, reverted=["a", "c"])
+    recorded = record_outcome(document, applied=["b", "u"], rolled_back=[], stale={}, run={}, reverted=["a", "c"])
     assert [decision["status"] for decision in recorded["decisions"]] == ["REVERTED", "REVERTED", "APPLIED", "APPLIED"]
     # A later decision on Sales replaces the edit applied last; on Returned, the removal is already reverted.
     later = {**recorded, "decisions": [
@@ -380,17 +402,51 @@ def test_a_dimension_a_decision_adds_is_removed_by_undo():
         apply_metric_patch(changed, {"operations": [added]})  # The name is used now.
 
 
-def test_a_draft_offers_a_new_dimension_but_not_a_changed_one():
-    from datasource_semantic_migration.decisions import draft_changes
+def test_after_genie_code_builds_some_fields_the_rest_stay_open_and_asking_again_needs_a_note():
+    reason = "bin size not present in the parsed Tableau definition"
+    left_out = [{"name": "Threshold", "reason": reason}, {"name": "Profit (bin)", "reason": reason}]
+    before = actions(business_untranslated=left_out)
+    build = decide(before, "2 items", 0)
+    assert build["operation"]["op"] == "genie_draft" and build["operation"]["measures"] == ["Threshold", "Profit (bin)"]
+    built_view = {**VIEW, "measures": [*VIEW["measures"], {"name": "Threshold", "expr": "MAX(sales)"}]}
+    recorded = record_outcome({"decisions": [build]}, applied=[], rolled_back=[], stale={}, run={},
+                              genie={build["id"]: genie_result(build["names"], VIEW, built_view)})
+    repair = {"status": "DECISIONS_APPLIED", "mode": "decisions", "genie_note": "Built Threshold. Profit (bin) has no bin size."}
+    after = actions(recorded, business_untranslated=left_out, metric_view=built_view, repair=repair)
 
-    base = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}], "dimensions": [{"name": "State", "expr": "state_province"}]}
-    added = {**base, "dimensions": [*base["dimensions"], {"name": "State Alias", "expr": "state_province"}]}
-    assert draft_changes(base, added) == {
-        "measures": [{"measure": "State Alias", "before": None, "after": "state_province", "section": "dimensions"}],
-        "other_changes": [],
-    }
-    changed = {**base, "dimensions": [{"name": "State", "expr": "upper(state_province)"}]}
-    assert draft_changes(base, changed) == {"measures": [], "other_changes": ["dimensions"]}
+    # Threshold is built: listed with the decision that built it, to undo. Profit (bin) stays open, tried.
+    assert [(entry["title"], entry["decision"]["status"]) for entry in after["decided"]] == [("Threshold", "APPLIED")]
+    open_item = item(after, "Profit (bin)")
+    assert open_item["decision"]["status"] == "UNCHANGED"
+    genie_answer = next(option for option in open_item["options"] if option["operation"]["op"] == "genie_draft")
+    assert (genie_answer["label"], genie_answer["needs"]) == ("Yes, build it: tell Genie Code how", "note")
+    assert after["genie_note"] == "Built Threshold. Profit (bin) has no bin size."
+    # Tried in the automatic repair (its note): asking again needs a note too. Built there: handled automatically.
+    automatic_run = {"status": "READY", "genie_notes": [
+        {"field": "Profit (bin)", "result": "could_not", "note": "No bin size."},
+        {"field": "Threshold", "result": "built", "note": "Built as a measure."},
+    ]}
+    automatic = actions(business_untranslated=left_out, metric_view=built_view, repair=automatic_run)
+    assert item(automatic, "Profit (bin)")["options"][0]["label"] == "Yes, build it: tell Genie Code how"
+    assert ("Threshold", "Genie Code built it in the Metric View.") in [(entry["title"], entry["detail"]) for entry in automatic["automatic"]]
+    assert automatic["genie_note"] is None
+
+
+def test_undoing_genie_codes_fix_puts_its_fields_back_as_they_were():
+    base = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}],
+            "dimensions": [{"name": "State", "expr": "state_province"}, {"name": "State Alias", "expr": "state_code"}]}
+    fixed = {**base, "dimensions": [base["dimensions"][0], {"name": "State Alias", "expr": "upper(state_code)", "comment": "x"},
+                                    {"name": "Region", "expr": "region"}]}
+    edits, left = genie_result(["State Alias", "Region"], base, fixed)
+    assert left == []
+    document = {"decisions": [
+        {"id": "g", "item_id": "x", "status": "APPLIED", "operation": {"op": "genie_draft"}, "genie_edits": edits},
+        {"id": "u", "item_id": "x", "status": "DECIDED", "option_id": UNDO, "operation": None},
+    ]}
+    patch, stale = decision_patch(document, fixed)
+    assert stale == {} and {operation["reverts"] for operation in patch["operations"]} == {"g"}
+    # The changed dimension comes back as it was, in its place; the added one goes.
+    assert apply_metric_patch(fixed, patch) == base
 
 
 def test_genie_code_sees_every_latest_decision_and_repair_leaves_kept_fields_alone():

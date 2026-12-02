@@ -11,7 +11,7 @@ export type DecisionOption = {
   needs?: 'expression' | 'name' | 'filter' | 'note';
   /** Work the person does outside the workflow: the item stays open, waiting on them, until a run no longer has it. */
   outside?: boolean;
-  /** What the answer does: edit the Metric View, ask Genie Code for a draft, open Table mapping, or accept. */
+  /** What the answer does: edit the Metric View, ask Genie Code to build or fix it, open Table mapping, or accept. */
   action?: 'edit' | 'draft' | 'map' | 'accept';
   /** One line saying what happens after this answer (newer reports). */
   effect?: string;
@@ -28,14 +28,11 @@ export type Decision = {
   note: string;
   decided_by: string;
   decided_at: string;
-  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
-  draft?: {
-    status?: string;
-    notes?: string;
-    /** Field changes a person can use one by one; section "dimensions" is a new dimension. */
-    measures?: Array<{ measure: string; before: string | null; after: string; section?: string }>;
-    other_changes?: string[];
-  };
+  /** UNCHANGED: Genie Code tried the request and changed none of its fields. DRAFT_READY: written by earlier
+   * versions (a suggestion for a person); it waits for Repair and recheck again. */
+  status: 'DECIDED' | 'APPLIED' | 'UNCHANGED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
+  /** What Genie Code changed for this request; Undo puts those fields back as they were. */
+  genie_edits?: unknown[];
   applied_by_run?: { rollback_reason?: string | null };
   /** Why an edit was not applied (STALE), for example a new name that is already used. */
   not_applied_reason?: string;
@@ -104,27 +101,6 @@ export function isComplete(option: DecisionOption | undefined, input: string): b
   return Boolean(option) && (!option?.needs || input.trim().length > 0);
 }
 
-/** The decision to save when a person uses one measure change from a Genie Code draft. */
-export function draftDecision(
-  item: DecidableItem,
-  change: { measure: string; before: string | null; after: string; section?: string }
-): DecisionInput {
-  return {
-    item_id: item.id ?? item.title,
-    kind: item.kind ?? 'item',
-    names: item.names?.length ? item.names : [item.title],
-    option_id: 'use-genie-draft',
-    label: `Use Genie Code's suggested fix for ${change.measure}`,
-    operation:
-      change.section === 'dimensions'
-        ? { op: 'add_dimension', name: change.measure, after: change.after }
-        : change.before === null
-          ? { op: 'add_measure', measure: change.measure, after: change.after }
-          : { op: 'set_measure_expression', measure: change.measure, before: change.before, after: change.after },
-    note: '',
-  };
-}
-
 /** Latest decision per item id (later decisions replace earlier ones). */
 export function latestByItem(document: DecisionsDocument | null | undefined): Map<string, Decision> {
   const latest = new Map<string, Decision>();
@@ -148,7 +124,11 @@ export function supersededEdit(document: DecisionsDocument | null | undefined, d
   const earlier = decisions.slice(0, decisions.indexOf(decision)).filter((entry) => entry.item_id === decision.item_id);
   for (const entry of earlier.reverse()) {
     if (entry.status === 'REVERTED') return null;
-    if (entry.status === 'APPLIED' && entry.operation && EDIT_OPS.has(entry.operation.op)) return entry;
+    if (
+      entry.status === 'APPLIED' &&
+      ((entry.operation && EDIT_OPS.has(entry.operation.op)) || entry.genie_edits?.length)
+    )
+      return entry;
   }
   return null;
 }
@@ -168,13 +148,15 @@ export function listedOnReview(actionGroups: {
   };
 }
 
-/** Decisions that "Repair and recheck" would act on: edits not applied yet, Genie Code draft requests, and changed or
- * undone decisions whose applied edit it reverts. With `listed`, only those whose item the report lists: Repair and
- * recheck sets aside one whose item a rebuild replaced, as decisions.set_aside_unlisted in the workflow. */
+/** Decisions that "Repair and recheck" would act on: edits not applied yet, requests for Genie Code (also a
+ * suggestion an earlier version left), and changed or undone decisions whose applied edit it reverts. With `listed`,
+ * only those whose item the report lists: Repair and recheck sets aside one whose item a rebuild replaced, as
+ * decisions.set_aside_unlisted in the workflow. */
 export function pendingForRepair(document: DecisionsDocument | null | undefined, listed?: Listed): Decision[] {
   return [...latestByItem(document).values()].filter(
     (decision) =>
-      decision.status === 'DECIDED' &&
+      (decision.status === 'DECIDED' ||
+        (decision.status === 'DRAFT_READY' && decision.operation?.op === 'genie_draft')) &&
       (decision.operation !== null || supersededEdit(document, decision) !== null) &&
       (!listed || listed.items.has(decision.item_id) || listed.decisions.has(decision.id))
   );
@@ -183,9 +165,10 @@ export function pendingForRepair(document: DecisionsDocument | null | undefined,
 export const DECISION_STATUS_TEXT: Record<Decision['status'], string> = {
   DECIDED: 'saved',
   APPLIED: 'applied by Repair and recheck',
+  UNCHANGED: 'Genie Code tried and changed nothing; to ask again, tell it what to do differently',
   ROLLED_BACK: 'not kept: it broke a measure whose numbers matched before',
   STALE: 'not applied: it does not fit the Metric View as it is; decide again',
-  DRAFT_READY: 'Genie Code suggested a fix; review it below',
+  DRAFT_READY: 'saved; Repair and recheck asks Genie Code again',
   REVERTED: 'replaced by a later decision; Repair and recheck put the Metric View back',
 };
 

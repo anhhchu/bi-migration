@@ -1,5 +1,6 @@
 # Databricks notebook source
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -19,7 +20,7 @@ from datasource_semantic_migration.metric_repair import (
     target_lineage,
 )
 from datasource_semantic_migration.decisions import (
-    draft_changes,
+    genie_result,
     intended_changes,
     load_decisions,
     record_outcome,
@@ -36,6 +37,7 @@ from datasource_semantic_migration.reporting import (
     render_repair_html,
     render_workflow_html,
 )
+from datasource_semantic_migration.repair_history import history_entry, matched_count, record_run
 from datasource_semantic_migration.source_systems import source_label, source_system_of
 from datasource_semantic_migration.artifacts import write_json_artifact
 
@@ -50,6 +52,7 @@ for widget_name in (
     "attempt",
     "max_attempts",
     "repair_job_id",
+    "job_run_id",
     "requested_by",
     "mode",
     "catalog",
@@ -67,7 +70,9 @@ attempt = int(dbutils.widgets.get("attempt") or "1")
 max_attempts = int(dbutils.widgets.get("max_attempts") or "1")
 repair_job_id = int(dbutils.widgets.get("repair_job_id") or "0")
 requested_by = dbutils.widgets.get("requested_by").strip()
-# decisions: people's decisions were applied as written; Genie Code output is a draft for them, never deployed.
+job_run_id = dbutils.widgets.get("job_run_id").strip() or attempt_dir.parent.name
+# decisions: people's edits as written, then Genie Code's changes to the fields people asked it about; the candidate
+# stays only if every number that matched before still matches.
 from_decisions = dbutils.widgets.get("mode").strip() == "decisions"
 manifest = json.loads((group_internal_path / "group-manifest.json").read_text(encoding="utf-8"))
 target_profile = json.loads((group_internal_path / "target-profile.json").read_text(encoding="utf-8"))
@@ -90,30 +95,37 @@ if genie_patch is not None:
         raise ValueError(f"Unsupported Genie patch status: {genie_patch['status']}")
     if genie_patch["status"] == "APPLIED" and not genie_path.is_file():
         raise FileNotFoundError(f"Applied Genie patch did not write candidate YAML: {genie_path}")
-drafts = {}
+allowed_tables = set(manifest["target_tables"])
+# Genie Code's outcome per request in Repair and recheck (decision id -> its edits, the names it left as they were),
+# and its note, shown once in the App.
+genie_results = {}
+genie_note = None
+genie_candidate = None
 if from_decisions:
-    candidate = deterministic
-    if genie_patch is not None:
-        # One draft for every decision that asked for it; a person takes its measure edits one by one in the App.
-        draft = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else None
-        draft_path = group_internal_path / "drafts" / f"{repair_series_id}-attempt-{attempt:02d}-genie.yaml"
-        if draft:
-            draft_path.parent.mkdir(parents=True, exist_ok=True)
-            draft_path.write_text(yaml.safe_dump(draft, sort_keys=False, width=120), encoding="utf-8")
-        request = json.loads((attempt_dir / "genie-request.json").read_text(encoding="utf-8"))
-        summary_of_draft = {
-            "status": genie_patch["status"],
-            "notes": genie_patch.get("notes"),
-            "path": str(draft_path) if draft else None,
-            **(draft_changes(deterministic, draft) if draft else {"measures": [], "other_changes": []}),
-        }
-        for finding in request.get("findings", []):
-            if finding.get("decision_id"):
-                drafts[finding["decision_id"]] = summary_of_draft
+    applied_decisions = json.loads((attempt_dir / "decisions-applied.json").read_text(encoding="utf-8"))
+    by_id = {str(item.get("id")): item for item in applied_decisions.get("decisions") or []}
+    request = json.loads((attempt_dir / "genie-request.json").read_text(encoding="utf-8"))
+    requested = {
+        str(finding["decision_id"]): list(by_id[str(finding["decision_id"])].get("names") or [])
+        for finding in request.get("findings", []) if str(finding.get("decision_id")) in by_id
+    }
+    if genie_patch is not None and genie_patch["status"] == "APPLIED" and genie_path.is_file():
+        genie_candidate = yaml.safe_load(genie_path.read_text(encoding="utf-8")) or None
+    problem = None
+    if genie_candidate is not None:
+        unexpected = sorted(set(target_lineage(genie_candidate)) - allowed_tables)
+        problem = (f"it reads tables the mapping does not allow ({', '.join(unexpected)})" if unexpected
+                   else None if genie_candidate.get("measures") else "it defines no measures")
+    if problem:
+        genie_candidate = None
+    genie_note = " ".join(filter(None, [
+        (genie_patch or {}).get("notes"), f"Its fix was not applied: {problem}." if problem else None,
+    ])) or None
+    genie_results = {key: genie_result(names, deterministic, genie_candidate) for key, names in requested.items()}
+    candidate = genie_candidate or deterministic
 else:
     candidate = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else deterministic
 candidate = candidate or {}
-allowed_tables = set(manifest["target_tables"])
 unexpected_tables = sorted(set(target_lineage(candidate)) - allowed_tables)
 if unexpected_tables:
     raise RuntimeError(f"Candidate patch references disallowed tables: {unexpected_tables}")
@@ -125,7 +137,20 @@ candidate_hash = document_hash(candidate)
 changed = before_hash != candidate_hash
 metric_view_fqn = manifest["candidate_metric_view_fqn"]
 if changed:
-    spark.sql(create_metric_view_sql(metric_view_fqn, candidate))
+    try:
+        spark.sql(create_metric_view_sql(metric_view_fqn, candidate))
+    except Exception as error:
+        if genie_candidate is None or candidate is not genie_candidate:
+            raise
+        # Genie Code's fix does not deploy: people's edits are applied alone, and its requests changed nothing.
+        print(f"Genie Code's fix did not deploy: {error}")
+        genie_note = " ".join(filter(None, [genie_note, f"Its fix did not deploy, so it was not applied: {str(error).splitlines()[0][:300]}"]))
+        genie_results = {key: ([], names) for key, names in requested.items()}
+        candidate = deterministic
+        candidate_hash = document_hash(candidate)
+        changed = before_hash != candidate_hash
+        if changed:
+            spark.sql(create_metric_view_sql(metric_view_fqn, candidate))
 
 # An unchanged candidate is the definition the snapshot step just queried, so its results are reused.
 before_query_results = json.loads((attempt_dir / "query-results-before.json").read_text(encoding="utf-8"))
@@ -323,22 +348,27 @@ if from_decisions:
     applied_ids = list(dict.fromkeys(str(operation.get("decision_id")) for operation in applied_patch.get("operations", [])))
     # Applied edits a changed or undone decision replaced, which this run put back.
     reverted_ids = [str(operation["reverts"]) for operation in applied_patch.get("operations", []) if operation.get("reverts")]
+    # Requests Genie Code changed fields for: applied with the run, or rolled back with it.
+    genie_built = [key for key, (edits, _left) in genie_results.items() if edits]
     current_decisions = load_decisions(group_path)  # Re-read: people may have decided more while this ran.
     save_decisions(group_path, record_outcome(
         current_decisions,
         applied=applied_ids if not rolled_back else [],
-        rolled_back=applied_ids if rolled_back else [],
+        rolled_back=[*applied_ids, *genie_built] if rolled_back else [],
         reverted=reverted_ids if not rolled_back else [],
         stale=applied_patch.get("stale_decisions") or {},
-        drafts=drafts,
+        genie=genie_results,
         run={"repair_series_id": repair_series_id, "attempt_dir": str(attempt_dir), "requested_by": requested_by,
              "rollback_reason": rollback_reason, "regressions": regressions[:20]},
     ))
     summary["mode"] = "decisions"
     summary["decisions_applied"] = applied_ids if not rolled_back else []
-    summary["genie_drafts"] = sorted(drafts)
+    summary["genie_built"] = [] if rolled_back else genie_built
+    summary["genie_asked"] = len(genie_results)
+    # Genie Code's note on this Repair and recheck, shown once in the App.
+    summary["genie_note"] = genie_note
 # What Genie Code said about each field it was asked about in the automatic run: shown on the review items still
-# open, as evidence. A Repair and recheck keeps the automatic run's notes (its own go to each suggested fix).
+# open, as evidence. A Repair and recheck keeps the automatic run's notes (its own note is shown once).
 previous_evaluation_path = group_internal_path / "evaluation.json"
 previous_repair = (
     json.loads(previous_evaluation_path.read_text(encoding="utf-8")).get("repair") or {}
@@ -348,8 +378,22 @@ summary["genie_notes"] = (
     list(previous_repair.get("genie_notes") or []) if from_decisions
     else [note for note in (genie_patch or {}).get("field_notes") or [] if isinstance(note, dict) and note.get("field")]
 )
+summary["requested_by"] = requested_by or None
+summary["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
 write_json_artifact(summary, attempt_dir / "summary.json")
 write_json_artifact(summary, group_internal_path / "repair" / "latest.json")
+# The group's repair history, shown in the App under Repair and recheck (written the first time from earlier runs).
+
+
+def job_url_for(run_id):
+    return f"{WORKSPACE_URL}/jobs/{repair_job_id}/runs/{run_id}" if repair_job_id and run_id else None
+
+
+record_run(group_internal_path, history_entry(
+    summary, attempt_dir=str(attempt_dir), job_run_id=job_run_id, job_url=job_url_for(job_run_id),
+    finished_at=summary["finished_at"], matched_before=matched_count(number_check_before),
+    matched_after=matched_count(final_number_check),
+), job_url_for)
 if changed and not rolled_back:
     (group_path / "metric-view.yaml").write_text(
         yaml.safe_dump(candidate, sort_keys=False, width=120), encoding="utf-8"
