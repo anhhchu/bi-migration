@@ -4,9 +4,19 @@ from pathlib import Path
 
 import yaml
 
-from datasource_semantic_migration.decisions import decision_patch, genie_requests, load_decisions
+from datasource_semantic_migration.action_items import entry_names, left_out_for_genie
+from datasource_semantic_migration.decisions import (
+    decision_patch,
+    decisions_for_genie,
+    field_formulas,
+    genie_requests,
+    kept_fields,
+    load_decisions,
+    respect_decisions,
+)
 from datasource_semantic_migration.metric_repair import (
     apply_metric_patch,
+    automatic_genie_findings,
     build_deterministic_patch,
     document_hash,
     normalized_name,
@@ -23,10 +33,25 @@ attempt_dir = Path(dbutils.widgets.get("attempt_dir"))
 from_decisions = dbutils.widgets.get("mode").strip() == "decisions"
 evaluation = json.loads((attempt_dir / "evaluation-summary.json").read_text(encoding="utf-8"))
 candidate = yaml.safe_load((attempt_dir / "candidate-before.yaml").read_text(encoding="utf-8")) or {}
+group_path = Path(dbutils.widgets.get("group_path").rstrip("/"))
+group_internal_path = group_path / "_internal"
+if not (group_internal_path / "group-manifest.json").is_file():
+    group_internal_path = group_path
+manifest = json.loads((group_internal_path / "group-manifest.json").read_text(encoding="utf-8"))
+datasource_ir_paths = [str(item["datasource_ir_path"]) for item in manifest.get("datasources") or [] if item.get("datasource_ir_path")]
+# People's decisions, in both modes: decisions carry into a rebuilt group, and repair follows them.
+decisions = load_decisions(group_path)
+formulas = field_formulas([json.loads(Path(path).read_text(encoding="utf-8")) for path in datasource_ir_paths if Path(path).is_file()])
+import_result_path = group_internal_path / "importbi-result.json"
+import_result = json.loads(import_result_path.read_text(encoding="utf-8")) if import_result_path.is_file() else {}
+# The import's reason for each field it left out, by name.
+import_reasons = {
+    normalized_name(name): str(entry.get("reason") or "")
+    for entry in import_result.get("items_not_translated") or [] for name in entry_names(entry)
+}
 
 stale = {}
 if from_decisions:
-    decisions = load_decisions(Path(dbutils.widgets.get("group_path").rstrip("/")))
     patch, stale = decision_patch(decisions, candidate)
     # The decisions as they were applied, so the last step records the outcome on exactly these.
     write_json_artifact(decisions, attempt_dir / "decisions-applied.json")
@@ -43,18 +68,44 @@ if from_decisions:
             card = scorecards.get(normalized_name(measure)) or {"source_name": measure, "target_name": measure, "failure_codes": []}
             genie_findings.append({
                 **card, "repair_route": "GENIE_PATCH", "decision_id": decision.get("id"),
-                "person_note": decision.get("note") or decision.get("label"),
+                # What the answer asked for (Build State Alias for …), and the person's own note.
+                "person_note": " ".join(filter(None, [(decision.get("operation") or {}).get("request"), decision.get("note")]))
+                or decision.get("label"),
             })
     needs_genie = bool(genie_findings)
     genie_summary = (
-        f"Genie Code drafts a fix for {len(genie_findings)} measure(s) a person asked about; the draft is saved for "
-        "review, not deployed." if needs_genie else "Genie not used: no person asked for a draft."
+        f"Genie Code suggests fixes for {len(genie_findings)} field(s) a person asked about; they are saved for "
+        "review, not deployed." if needs_genie else "Genie Code not used: nobody asked for a suggested fix."
     )
 else:
+    # The one automatic attempt: the code's safe rewrites, then Genie Code on every open issue a Metric View change
+    # could settle, so people review only what is left, with Genie Code's note. A field a person decided to keep or
+    # leave out is not repaired, by the code or by Genie Code.
+    evaluation = respect_decisions(evaluation, decisions)
     patch = build_deterministic_patch(evaluation, candidate)
-    genie_findings = [item for item in evaluation["blocking_findings"] if item.get("repair_route") == "GENIE_PATCH"]
-    needs_genie = evaluation["needs_genie"]
-    genie_summary = (evaluation.get("genie_decision") or {}).get("summary", "")
+    genie_findings = automatic_genie_findings(evaluation.get("scorecards") or [], evaluation.get("blocking_findings") or [])
+    known = {normalized_name(card.get(key)) for card in evaluation.get("scorecards") or [] for key in ("source_name", "target_name")}
+    kept = kept_fields(decisions)
+    # Fields the import left out that are not measures (a dimension such as State Alias): Genie Code may build them.
+    for entry in import_result.get("items_not_translated") or []:
+        if not left_out_for_genie(entry):
+            continue
+        for name in entry_names(entry):
+            if normalized_name(name) in known or " ".join(name.split()).casefold() in kept:
+                continue
+            known.add(normalized_name(name))
+            genie_findings.append({
+                "source_name": name, "target_name": None, "failure_codes": ["LEFT_OUT_BY_IMPORT"],
+                "repair_route": "GENIE_PATCH",
+                "ask": ("The import left it out with a reason. Build it only if a Metric View can hold it without "
+                        "changing any number; otherwise say why in your note."),
+            })
+    needs_genie = bool(genie_findings)
+    names = ", ".join(str(item.get("source_name")) for item in genie_findings[:3]) + (", …" if len(genie_findings) > 3 else "")
+    genie_summary = (
+        f"Genie Code asked about {len(genie_findings)} field(s): {names}." if needs_genie
+        else (evaluation.get("genie_decision") or {}).get("summary", "Genie Code not needed.")
+    )
 patched_candidate = apply_metric_patch(candidate, patch)
 write_json_artifact({**patch, "stale_decisions": stale}, attempt_dir / "deterministic-patch.json")
 (attempt_dir / "candidate-deterministic.yaml").write_text(
@@ -69,9 +120,31 @@ genie_request = {
     "evaluation_path": str(attempt_dir / "evaluation-summary.json"),
     "genie_patch_path": str(attempt_dir / "genie-patch.json"),
     "genie_candidate_path": str(attempt_dir / "candidate-genie.yaml"),
-    "findings": genie_findings,
+    # Each finding with its Tableau formula, when the datasource defines one.
+    "findings": [
+        {
+            **item,
+            **({"source_formula": formula} if (formula := formulas.get(
+                " ".join(str(item.get("source_name") or item.get("target_name") or "").split()).casefold()
+            )) else {}),
+            **({"import_reason": reason} if (reason := import_reasons.get(normalized_name(item.get("source_name")))) else {}),
+        }
+        for item in genie_findings
+    ],
+    # What Genie Code reads besides the candidate: people's decisions on this group, which it follows, the Tableau
+    # definitions, the Metric View's own measure definitions, the approved mapping, and the Databricks tables.
+    "decisions": decisions_for_genie(decisions),
+    "source_metric_ir_path": str(attempt_dir / "source-metric-ir.json"),
+    "target_metric_ir_path": str(attempt_dir / "target-metric-ir.json"),
+    "datasource_ir_paths": datasource_ir_paths,
+    "mapping_path": str(group_path / "mapping.yaml"),
+    "importbi_result_path": str(import_result_path),
+    "target_profile_path": str(group_internal_path / "target-profile.json"),
     # Why each finding was sent to Genie instead of the deterministic patch.
-    "decision": {"use_genie": needs_genie, "summary": genie_summary} if from_decisions else evaluation.get("genie_decision"),
+    "decision": (
+        {"use_genie": needs_genie, "summary": genie_summary} if from_decisions
+        else {**(evaluation.get("genie_decision") or {}), "use_genie": needs_genie, "summary": genie_summary}
+    ),
 }
 write_json_artifact(genie_request, attempt_dir / "genie-request.json")
 changed = document_hash(candidate) != document_hash(patched_candidate)

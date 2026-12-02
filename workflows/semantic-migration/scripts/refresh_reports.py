@@ -7,6 +7,9 @@ reports/ is rewritten. Files are read and written in the Volume through the Data
 Genie is used.
 
     uv run python scripts/refresh_reports.py --profile DEFAULT --run-folder /Volumes/<c>/<s>/<v>/runs/<run>
+
+With --preview-dir, nothing is written to the Volume: the reports go to that local folder under their Volume paths
+(<dir>/Volumes/...), for the local App to show (REPORT_PREVIEW_DIR) before the code is deployed.
 """
 
 from __future__ import annotations
@@ -21,9 +24,10 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from datasource_semantic_migration.metric_repair import number_coverage  # noqa: E402
+from datasource_semantic_migration.parity import with_number_formats  # noqa: E402
 from datasource_semantic_migration.reporting import (  # noqa: E402
     build_group_review,
+    current_repair_inputs,
     build_repair_review,
     build_workflow_review,
     render_repair_html,
@@ -46,7 +50,12 @@ def read_yaml(profile: str, path: str) -> dict | None:
     return (yaml.safe_load(result.stdout) or {}) if result.returncode == 0 else None
 
 
-def write_text(profile: str, path: str, text: str) -> None:
+def write_text(profile: str, path: str, text: str, preview_dir: Path | None = None) -> None:
+    if preview_dir:
+        local = preview_dir / path.lstrip("/")
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(text, encoding="utf-8")
+        return
     with tempfile.NamedTemporaryFile("w", suffix=Path(path).suffix, delete=False, encoding="utf-8") as handle:
         handle.write(text)
     result = cli(profile, "fs", "cp", handle.name, f"dbfs:{path}", "--overwrite")
@@ -59,7 +68,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--profile", required=True)
     parser.add_argument("--run-folder", required=True, help="/Volumes/.../runs/<run folder>")
+    parser.add_argument("--preview-dir", type=Path, help="Write the reports to this local folder, not the Volume.")
     args = parser.parse_args()
+    preview = args.preview_dir.resolve() if args.preview_dir else None
     run = args.run_folder.rstrip("/")
     listing = cli(args.profile, "fs", "ls", f"dbfs:{run}/groups")
     if listing.returncode:
@@ -76,7 +87,7 @@ def main() -> None:
             continue
         workflow_run_id = manifest.get("workflow_run_id") or workflow_run_id
         report = manifest.get("report_path") or f"{run}/reports/groups/{manifest['group_id']}"
-        parity = read_json(args.profile, f"{internal}/parity/parity-results.json")
+        parity = with_number_formats(read_json(args.profile, f"{internal}/parity/parity-results.json"))
         evaluation = read_json(args.profile, f"{internal}/evaluation.json") or {}
         attempt_dir = (evaluation.get("repair") or {}).get("attempt_dir")
         scorecard_evaluation = read_json(args.profile, f"{attempt_dir}/evaluation-after.json") if attempt_dir else None
@@ -102,31 +113,36 @@ def main() -> None:
                 found for item in manifest.get("datasources") or []
                 if (found := read_json(args.profile, str(item.get("datasource_ir_path") or "")))
             ],
+            target_profile=read_json(args.profile, f"{internal}/target-profile.json"),
         )
-        write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n")
+        write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n", preview)
         write_text(args.profile, f"{report}/migration-review.html", render_workflow_html(
             {"workspace_url": workspace_url, **build_workflow_review(workflow_run_id=manifest.get("workflow_run_id"), groups=[review])}
-        ))
+        ), preview)
         reviews.append(review)
         actions = review.get("action_groups") or {}
         line = f"{group}: review {actions.get('review_count')}, blocking {actions.get('blocking_count')}"
         # 2. The repair report, when a repair ran.
         summary = read_json(args.profile, f"{internal}/repair/latest.json")
         if summary:
-            if parity:
-                summary["coverage_after"] = {**summary.get("coverage_after", {}), **number_coverage(parity)}
-            repair = build_repair_review(summary=summary, evaluation=scorecard_evaluation or {}, source=source_label(manifest))
-            write_text(args.profile, f"{report}/repair-review.json", json.dumps(repair, indent=2, sort_keys=True, default=str) + "\n")
-            write_text(args.profile, f"{report}/repair-review.html", render_repair_html(repair))
+            summary, current_evaluation = current_repair_inputs(
+                summary, scorecard_evaluation, parity, read_json(args.profile, f"{group_path}/decisions.json")
+            )
+            repair = build_repair_review(
+                summary=summary, evaluation=current_evaluation, source=source_label(manifest),
+                breakdown=review.get("measure_breakdown"),
+            )
+            write_text(args.profile, f"{report}/repair-review.json", json.dumps(repair, indent=2, sort_keys=True, default=str) + "\n", preview)
+            write_text(args.profile, f"{report}/repair-review.html", render_repair_html(repair), preview)
             gate = next((item for item in repair["coverage_gates"] if item.get("metric") == "number_parity"), None)
             line += f"; Number Parity {gate['after_formula'] + ' · ' + gate['status'] if gate else 'not available'}"
         print(line)
     # 3. The run index.
     if reviews:
         index = build_workflow_review(workflow_run_id=workflow_run_id, groups=sorted(reviews, key=lambda item: str(item.get("group_id"))))
-        write_text(args.profile, f"{run}/reports/index.json", json.dumps(index, indent=2, sort_keys=True, default=str) + "\n")
-        write_text(args.profile, f"{run}/reports/index.html", render_workflow_html({"workspace_url": workspace_url, **index}))
-        print(f"run index: {len(reviews)} group(s)")
+        write_text(args.profile, f"{run}/reports/index.json", json.dumps(index, indent=2, sort_keys=True, default=str) + "\n", preview)
+        write_text(args.profile, f"{run}/reports/index.html", render_workflow_html({"workspace_url": workspace_url, **index}), preview)
+        print(f"run index: {len(reviews)} group(s)" + (f"; written to {preview}, not the Volume" if preview else ""))
 
 
 if __name__ == "__main__":

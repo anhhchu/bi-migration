@@ -224,7 +224,8 @@ resources:
               group_path: '{{tasks.prepare_candidate_context.values.group_path}}'
               repair_series_id: ''
               attempt: '1'
-              max_attempts: '3'
+              # One try right after the build: later fixes come from people's decisions (Repair and recheck).
+              max_attempts: '1'
               requested_by: ''
       environments:
         - environment_key: workflow
@@ -312,7 +313,7 @@ resources:
         - name: attempt
           default: '1'
         - name: max_attempts
-          default: '3'
+          default: '1'
         - name: requested_by
           default: ''
         # decisions: apply people's decisions (groups/<group>/decisions.json) instead of automatic repair.

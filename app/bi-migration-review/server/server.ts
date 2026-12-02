@@ -1,6 +1,7 @@
 import { createApp, files, getExecutionContext, jobs, server } from '@databricks/appkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { stringify as stringifyYaml } from 'yaml';
@@ -12,6 +13,7 @@ import {
   applyMappingEdit,
   MAPPING_CHANGES_FILE,
   MAPPING_FILE_NAME,
+  MappingConflictError,
   mappingEditSchema,
   missingColumns,
   parseMappingChanges,
@@ -513,8 +515,26 @@ await createApp({
   ],
   onPluginsReady(appkit) {
     appkit.server.extend((app) => {
+      // Local development only: REPORT_PREVIEW_DIR holds reports built with local code (same /Volumes/... paths
+      // under it). A file found there is read instead of the Volume's, so new reports can be seen before deploying.
+      const previewDir =
+        process.env.NODE_ENV === 'development' ? process.env.REPORT_PREVIEW_DIR?.replace(/\/$/, '') : undefined;
+      const withPreview = <T extends { read: (filePath: string) => Promise<string> }>(handle: T): T =>
+        previewDir
+          ? new Proxy(handle, {
+              get: (target, property) => {
+                if (property === 'read')
+                  return (filePath: string) =>
+                    readFile(`${previewDir}${filePath}`, 'utf8').catch(() => target.read(filePath));
+                const value = Reflect.get(target, property) as unknown;
+                return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+              },
+            })
+          : handle;
       const volumeHandle = (request: Request) =>
-        process.env.NODE_ENV === 'development' ? appkit.files('files') : appkit.files('files').asUser(request);
+        process.env.NODE_ENV === 'development'
+          ? withPreview(appkit.files('files'))
+          : appkit.files('files').asUser(request);
       const resolveSemanticRunPath = async (request: Request, root: string, runId: string) => {
         const entries = await volumeHandle(request).list(`${root}/runs`);
         const matches = entries
@@ -990,26 +1010,45 @@ await createApp({
               `${groupFolder}/_internal/group-manifest.json`
             ),
           ]);
-          // The BI tables of the group's datasources, for adding a table the mapping does not have yet.
-          type Relation = { relation_type?: string; name?: string; children?: Relation[] };
-          const tableNames = (relations: Relation[] = []): string[] =>
-            relations.flatMap((relation) => [
-              ...(relation.relation_type === 'table' && relation.name ? [relation.name] : []),
-              ...tableNames(relation.children),
-            ]);
+          // The BI tables of the group's datasources and their columns: the mapping form lists each BI column
+          // beside the Databricks table's columns, and offers the tables the mapping does not have yet.
+          // The parser lists every relation at the top level (children are relation IDs).
+          type Relation = {
+            relation_type?: string;
+            name?: string;
+            columns?: Array<{ name?: string; datatype?: string }>;
+          };
+          const tableRelations = (relations: unknown[] = []): Relation[] =>
+            relations.filter(
+              (relation): relation is Relation =>
+                typeof relation === 'object' &&
+                relation !== null &&
+                (relation as Relation).relation_type === 'table' &&
+                Boolean((relation as Relation).name)
+            );
           const sourceTables = (
             await Promise.all(
               (groupManifest?.datasources ?? []).map(async (datasource) => {
                 const ir = datasource.datasource_ir_path
                   ? await readJson<{ datasource_name?: string; relations?: Relation[] }>(datasource.datasource_ir_path)
                   : null;
-                return tableNames(ir?.relations).map((table) => ({
+                return tableRelations(ir?.relations).map((relation) => ({
                   datasource: ir?.datasource_name ?? datasource.datasource_name ?? '',
-                  table,
+                  table: relation.name ?? '',
+                  columns: (relation.columns ?? []).flatMap((column) =>
+                    column.name ? [{ name: column.name, datatype: column.datatype ?? '' }] : []
+                  ),
                 }));
               })
             )
-          ).flat();
+          )
+            .flat()
+            // A group can hold several copies of a datasource (two workbooks embed it): list each table once.
+            .filter(
+              (source, index, all) =>
+                all.findIndex((other) => other.datasource === source.datasource && other.table === source.table) ===
+                index
+            );
           const group = groupsIndex?.groups?.find((item) => item.group_id === parsed.data.groupId);
           if (!group) {
             response.status(404).json({ error: 'Semantic group was not found in this run.' });
@@ -1048,6 +1087,19 @@ await createApp({
         runId: z.string().regex(/^\d+$/),
         groupId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
       });
+      // Start a Job for a semantic group. A Job the App is not configured with (a local .env without its ID) or a
+      // start that fails comes back as a message, never as an error that stops the server.
+      const startJob = async (
+        job: 'semantic_report_refresh' | 'semantic_group' | 'semantic_repair',
+        jobParameters: Record<string, string>
+      ): Promise<{ runId?: number; error?: string }> => {
+        try {
+          const result = await appkit.jobs(job).runNow({ job_parameters: jobParameters });
+          return result.ok && result.data.run_id ? { runId: result.data.run_id } : { error: 'The Job did not start.' };
+        } catch (error) {
+          return { error: error instanceof Error ? error.message : String(error) };
+        }
+      };
       const signedInUser = (request: Request) =>
         request.header('x-forwarded-email') || request.header('x-forwarded-user') || '';
 
@@ -1081,16 +1133,15 @@ await createApp({
           });
           await volume.upload(decisionsPath, `${JSON.stringify(updated, null, 2)}\n`, { overwrite: true });
           // The App shows the decision at once; this rebuilds the saved reports (counts, gate, HTML) to match.
-          const refresh = await appkit
-            .jobs('semantic_report_refresh')
-            .runNow({ job_parameters: { group_path: `${runPath}/groups/${params.data.groupId}` } })
-            .catch(() => null);
+          // The decision is saved even when the refresh cannot start; the next refresh or run counts it.
+          const refresh = await startJob('semantic_report_refresh', {
+            group_path: `${runPath}/groups/${params.data.groupId}`,
+          });
           response.json({
             decisions: updated,
-            reportRefreshRunUrl:
-              refresh?.ok && refresh.data.run_id
-                ? workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH, refresh.data.run_id)
-                : null,
+            reportRefreshRunUrl: refresh.runId
+              ? workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH, refresh.runId)
+              : null,
           });
         } catch (error) {
           response.status(403).json({
@@ -1145,7 +1196,21 @@ await createApp({
           );
           const groupFolder = `${runPath}/groups/${params.data.groupId}`;
           const current = parseYaml(await volume.read(`${groupFolder}/${MAPPING_FILE_NAME}`)) as GroupMapping;
-          const { mapping, before, after } = applyMappingEdit(current, edit.data);
+          let applied: ReturnType<typeof applyMappingEdit>;
+          try {
+            applied = applyMappingEdit(current, edit.data);
+          } catch (error) {
+            if (!(error instanceof MappingConflictError)) throw error;
+            response.status(409).json({ error: error.message });
+            return;
+          }
+          const { mapping, before, after } = applied;
+          if (before && isDeepStrictEqual(before, after)) {
+            response.status(400).json({
+              error: 'Nothing changed: the mapping already reads these columns. Pick a different column, then save.',
+            });
+            return;
+          }
           const changes = parseMappingChanges(
             await volume.read(`${groupFolder}/${MAPPING_CHANGES_FILE}`).catch(() => null)
           );
@@ -1156,6 +1221,7 @@ await createApp({
             before,
             after,
             note: edit.data.note,
+            ...(edit.data.item_id ? { item_id: edit.data.item_id } : {}),
             changed_by: signedInUser(request) || 'unknown user',
             changed_at: new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00'),
           });
@@ -1205,14 +1271,46 @@ await createApp({
           response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
           return;
         }
-        const jobResult = await appkit.jobs('semantic_group').runNow({ job_parameters: jobParameters });
-        if (!jobResult.ok || !jobResult.data.run_id) {
-          response.status(502).json({ error: 'The semantic group Job could not be started.' });
+        const group = await startJob('semantic_group', jobParameters);
+        if (!group.runId) {
+          response.status(502).json({ error: 'The semantic group Job could not be started.', detail: group.error });
           return;
         }
         response.status(202).json({
-          runId: jobResult.data.run_id,
-          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, jobResult.data.run_id),
+          runId: group.runId,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, group.runId),
+        });
+      });
+
+      // Build one group's reports again from its saved files, with the deployed report code: for a report an older
+      // workflow version wrote. The report refresh Job reads files and writes reports only (no SQL, no Genie Code).
+      app.post('/api/semantic-runs/:runId/groups/:groupId/refresh-report', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        if (!params.success) {
+          response.status(400).json({ error: 'A valid run folder and semantic group are required.' });
+          return;
+        }
+        let groupPath: string;
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          groupPath = `${runPath}/groups/${params.data.groupId}`;
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
+          return;
+        }
+        const refresh = await startJob('semantic_report_refresh', { group_path: groupPath });
+        if (!refresh.runId) {
+          response.status(502).json({ error: 'The report refresh Job could not be started.', detail: refresh.error });
+          return;
+        }
+        response.status(202).json({
+          runId: refresh.runId,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPORT_REFRESH, refresh.runId),
         });
       });
 
@@ -1248,16 +1346,18 @@ await createApp({
           response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
           return;
         }
-        const jobResult = await appkit.jobs('semantic_repair').runNow({
-          job_parameters: { group_path: groupPath, mode: 'decisions', requested_by: signedInUser(request) },
+        const repair = await startJob('semantic_repair', {
+          group_path: groupPath,
+          mode: 'decisions',
+          requested_by: signedInUser(request),
         });
-        if (!jobResult.ok || !jobResult.data.run_id) {
-          response.status(502).json({ error: 'The semantic repair Job could not be started.' });
+        if (!repair.runId) {
+          response.status(502).json({ error: 'The semantic repair Job could not be started.', detail: repair.error });
           return;
         }
         response.status(202).json({
-          runId: jobResult.data.run_id,
-          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, jobResult.data.run_id),
+          runId: repair.runId,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, repair.runId),
         });
       });
 

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyMappingEdit, mappingEditSchema, missingColumns, type GroupMapping } from './mapping';
+import {
+  applyMappingEdit,
+  MappingConflictError,
+  mappingEditSchema,
+  missingColumns,
+  type GroupMapping,
+} from './mapping';
 
 const mapping: GroupMapping = {
   version: '1.0',
@@ -62,5 +68,47 @@ describe('mapping edits', () => {
       columns: { P: 'patients' },
     });
     expect(missingColumns(edit, ['Date', 'doctors_on_shift'])).toEqual(['patients']);
+  });
+
+  // Superstore: hand-written entries name no datasource, and Orders maps to two Databricks tables.
+  const twoEntries: GroupMapping = {
+    version: '1.0',
+    table_mappings: [
+      {
+        unit_conversions: [{ source_field: 'Sales', target_expression: 'net_amount_cents / 100.0' }],
+        source: { system: 'tableau_hyper', table: 'Orders' },
+        target: { table: 'main.sales.order_lines', business_keys: ['sales_line_id'] },
+      },
+      { source: { system: 'tableau_hyper', table: 'Orders' }, target: { table: 'main.sales.customers' } },
+    ],
+  };
+
+  it('changes the entry the form opened, when the entry names no datasource', () => {
+    const edit = mappingEditSchema.parse({
+      datasource: '',
+      table: 'Orders',
+      entry_index: 1,
+      original_target: 'main.sales.customers',
+      target_table: 'main.sales.customers_v2',
+      columns: { 'Customer ID': 'customer_key' },
+    });
+    const { mapping: updated, before, after } = applyMappingEdit(twoEntries, edit);
+    expect(before?.target.table).toBe('main.sales.customers');
+    expect(after.source).toEqual({ system: 'tableau_hyper', table: 'Orders' }); // No empty datasource is added.
+    expect(updated.table_mappings?.map((entry) => entry.target.table)).toEqual([
+      'main.sales.order_lines',
+      'main.sales.customers_v2',
+    ]);
+    expect(updated.table_mappings?.[0].unit_conversions).toEqual(twoEntries.table_mappings?.[0].unit_conversions);
+  });
+
+  it('refuses an edit for an entry that changed, or that does not say which of two entries it is for', () => {
+    const base = { table: 'Orders', target_table: 'main.sales.x' };
+    const stale = mappingEditSchema.parse({ ...base, entry_index: 0, original_target: 'main.sales.customers' });
+    expect(() => applyMappingEdit(twoEntries, stale)).toThrow(MappingConflictError);
+    const unclear = mappingEditSchema.parse(base);
+    expect(() => applyMappingEdit(twoEntries, unclear)).toThrow(/2 entries for Orders/);
+    const gone = mappingEditSchema.parse({ ...base, entry_index: 5 });
+    expect(() => applyMappingEdit(twoEntries, gone)).toThrow(MappingConflictError);
   });
 });

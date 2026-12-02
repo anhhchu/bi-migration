@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from html import escape
 import json
 import re
 from pathlib import Path
 from typing import Any
 
+from .column_reads import column_reads, column_tables
+from .sql_format import format_sql
+from .measure_details import GATE_BUCKETS, STAGE_BUCKETS, bucket_refs, measure_breakdown, render_measure_details
+
 from .decisions import removed_by_decision
-from .metric_repair import with_removals
+from .metric_repair import current_evaluation, number_coverage
 from .action_items import (
     hidden_unused_fields,
     build_action_groups,
     entry_field_count,
     entry_names,
-    is_display_only,
+    approximation_kind,
     plain_language,
     reconcile_import_exclusions,
 )
@@ -21,6 +26,11 @@ from .gate import build_gate
 from .source_systems import fill_source, source_label, source_system_of
 from .report_html import render_workflow_html  # noqa: F401  (re-exported for notebooks)
 from .proposal_handoff import build_handoff
+
+# The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
+# changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
+# older version. Reports before versions existed count as version 1.
+REPORT_VERSION = 4
 
 
 def build_grouping_review(
@@ -166,6 +176,12 @@ def _group_datasource_irs(group: dict[str, Any]) -> list[dict[str, Any]]:
     return irs
 
 
+def _group_target_profile(group: dict[str, Any]) -> dict[str, Any] | None:
+    """The group's target profile (each mapped table's columns), when it can be read here (in a Job)."""
+    path = Path(str(group.get("internal_path") or "")) / "target-profile.json"
+    return json.loads(path.read_text(encoding="utf-8")) if group.get("internal_path") and path.is_file() else None
+
+
 def build_group_review(
     *,
     group: dict[str, Any],
@@ -177,12 +193,17 @@ def build_group_review(
     parity: dict[str, Any] | None = None,
     decisions: dict[str, Any] | None = None,
     datasource_irs: list[dict[str, Any]] | None = None,
+    target_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
     people's decisions on its action items (groups/<group>/decisions.json). datasource_irs are the group's parsed
-    datasources; read from the group manifest when not given (Jobs), so hidden unused fields are handled."""
+    datasources; read from the group manifest when not given (Jobs), so hidden unused fields are handled.
+    target_profile (the mapped tables' columns) is read from the group's internal folder when not given; with the
+    datasources and the Metric View it says which Databricks column each BI column reads."""
     if datasource_irs is None:
         datasource_irs = _group_datasource_irs(group)
+    if target_profile is None:
+        target_profile = _group_target_profile(group)
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -273,7 +294,7 @@ def build_group_review(
             f"group_path={group['group_path']}. Repair redeploys the Metric View and re-checks it."
         )
         actions.append(aggregation_action)
-    value_approximations = [item for item in approximations if not is_display_only(item)]
+    value_approximations = [item for item in approximations if approximation_kind(item) in {"shown", "built"}]
     if value_approximations:
         actions.append(
             _action(
@@ -285,6 +306,11 @@ def build_group_review(
                 [item.get("name", "Unnamed approximation") for item in value_approximations],
             )
         )
+    # Which Databricks column each BI column reads, as Genie Code built the Metric View; the App's table mapping form
+    # starts from it, and a left-out item about one of those columns goes to the table mapping.
+    reads = column_reads(metric_view, datasource_irs, target_profile)
+    # The Databricks table of each column the Metric View reads: a mapping item names the table to change.
+    tables_of_columns = column_tables(metric_view, target_profile)
     # Measures the import left out on purpose (with a reason) are not missing-measure failures.
     scorecard_evaluation = reconcile_import_exclusions(scorecard_evaluation, business_untranslated)
     action_groups = build_action_groups(
@@ -304,6 +330,8 @@ def build_group_review(
         metric_view=metric_view,
         decisions=decisions,
         hidden_fields=hidden_unused_fields(datasource_irs),
+        column_reads=reads,
+        column_tables=tables_of_columns,
     )
     # Dashboard-only items are not part of the model, so they do not lower semantic coverage.
     human_untranslated = action_groups.pop("_needs_people")
@@ -324,8 +352,9 @@ def build_group_review(
         names = {" ".join(str(finding.get(key) or "").split()).casefold() for key in ("source_name", "target_name")} - {""}
         return bool(names & open_names)
 
-    # Measures people removed after the evaluation ran are left out on purpose: coverage and gates are recounted.
-    gate_evaluation = with_removals(scorecard_evaluation, removed_by_decision(decisions), parity) if scorecard_evaluation else None
+    # Measures people removed after the evaluation ran are left out on purpose, and a measure the latest number check
+    # matches is not a value mismatch, whatever the evaluation said then; coverage and gates follow today's rules.
+    gate_evaluation = current_evaluation(scorecard_evaluation, parity, removed_by_decision(decisions))
     if gate_evaluation:
         gate_evaluation = {
             **gate_evaluation,
@@ -364,10 +393,24 @@ def build_group_review(
         gate["status"], "READY"
     )
     headline = gate["headline"]
+    # The measures behind every count: each release-gate stage opens into the measures it counts and why.
+    breakdown = measure_breakdown(
+        ((gate_evaluation or scorecard_evaluation or evaluation) or {}).get("scorecards") or [],
+        parity=parity,
+        reasons={name: str(entry.get("reason") or "") for entry in untranslated for name in entry_names(entry)},
+        source=source,
+        parameters=(metric_view or {}).get("parameters"),
+    )
+    for stage in gate["stages"]:
+        if stage["key"] in STAGE_BUCKETS and breakdown:
+            stage["details"] = bucket_refs(STAGE_BUCKETS[stage["key"]], breakdown)
     group_path = group["group_path"]
     internal_path = group.get("internal_path") or f"{group_path}/_internal"
     report_path = group.get("report_path")
-    return {
+    return _display_sql({
+        "report_version": REPORT_VERSION,
+        # When the report was built: the App shows mapping changes saved since as waiting for a rebuild.
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "group_id": group["group_id"],
         "display_name": group.get("display_name"),
         "source_system": source_system_of(group),
@@ -399,7 +442,9 @@ def build_group_review(
         "approximations": approximations,
         "recommended_actions": actions,
         "gate": gate,
+        "measure_breakdown": breakdown,
         "action_groups": action_groups,
+        "column_reads": reads,
         "notes": agent_result.get("notes", []),
         "repair": repair,
         "report_path": report_path,
@@ -413,7 +458,7 @@ def build_group_review(
             "final_result": f"{internal_path}/final-result.json",
             "repair_latest": f"{internal_path}/repair/latest.json",
         },
-    }
+    })
 
 
 def build_workflow_review(*, workflow_run_id: str, groups: list[dict[str, Any]]) -> dict[str, Any]:
@@ -561,38 +606,35 @@ COVERAGE_GATE_GUIDE = {
     "translation_coverage": {
         "label": "Translation Coverage",
         "numerator": "translated_metric_count",
-        "denominator": "source_business_metric_count",
+        "denominator": "translatable_metric_count",
         "threshold": "overall_metric_translation_coverage",
-        "definition": "{source} measures that exist in the Metric View.",
+        "definition": "{source} measures that are in the Metric View. Measures left out on purpose don't count.",
     },
     "governed_disposition_coverage": {
         "label": "Governed Disposition Coverage",
         "numerator": "governed_metric_count",
         "denominator": "source_business_metric_count",
         "threshold": "governed_disposition_coverage",
-        "definition": "Measures either translated or left out on purpose with a stated reason.",
+        "definition": "Every {source} measure is in the Metric View or left out with a reason.",
     },
     "evidence_coverage": {
         "label": "Evidence Coverage",
         "numerator": "evidenced_metric_count",
         "denominator": "evidence_candidate_count",
         "threshold": "retained_metric_evidence_coverage",
-        "definition": "Measures that passed the structure checks (aggregation, grain, references). Not numbers: see Number Parity.",
+        "definition": "Measures in the Metric View that pass the checks.",
     },
     "measure_queryability": {
         "label": "Measure Queryability",
         "numerator": "query_pass_count",
         "denominator": "query_candidate_count",
         "threshold": "measure_queryability",
-        "definition": "Measures whose query ran without error.",
+        "definition": "Measures whose query runs.",
     },
 }
 NUMBER_PARITY_GATE = {
     "label": "Number Parity",
-    "definition": (
-        "Measures whose numbers match {source} on the {source} extract's data. Fails if any measure gives a different "
-        "number; measures that could not be compared are counted separately, with the reason in Number checks."
-    ),
+    "definition": "Measures whose numbers match {source}.",
 }
 
 
@@ -605,9 +647,7 @@ def _number_parity_gate(before: dict[str, Any], after: dict[str, Any], source: s
     def formula(coverage: dict[str, Any]) -> str:
         compared = int(coverage.get("number_compared_count", 0))
         not_compared = int(coverage.get("number_not_compared_count", 0))
-        rounding = int(coverage.get("number_rounding_count", 0))
         text = f"{int(coverage.get('number_matched_count', 0))}/{compared} matched" if compared else "none compared"
-        text += f" ({rounding} with rounding differences)" if rounding else ""
         return text + (f", {not_compared} not compared" if not_compared else "")
 
     run = bool(after.get("number_check_run")) and int(after.get("number_compared_count", 0)) > 0
@@ -697,13 +737,83 @@ def _scorecard_explanation(scorecard: dict[str, Any], source: str) -> dict[str, 
     }
 
 
-def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], source: str = "Tableau") -> dict[str, Any]:
-    """source is the display name of the BI tool the Metric View was migrated from."""
-    before = summary.get("coverage_before", {})
-    after = summary.get("coverage_after", {})
+def _format_field(holder: Any, key: str) -> None:
+    if isinstance(holder, dict) and isinstance(holder.get(key), str) and holder[key].strip():
+        holder[key] = format_sql(holder[key])
+
+
+def _display_sql(review: dict[str, Any]) -> dict[str, Any]:
+    """The report with the SQL it shows laid out to read (line breaks and indentation only). Only what is shown is
+    laid out; the edits options make (operation before and after) keep the Metric View's text exactly."""
+    action_groups = review.get("action_groups") or {}
+    items = [item for group in action_groups.get("groups") or [] for item in group.get("items") or []]
+    for item in [*items, *(action_groups.get("decided") or [])]:
+        _format_field(item, "expression")
+        _format_field(item.get("suggested_edit"), "current")
+        _format_field(item.get("suggested_edit"), "suggested")
+        for block in item.get("sql") or []:
+            _format_field(block, "sql")
+    for bucket in review.get("measure_breakdown") or []:
+        for item in bucket.get("items") or []:
+            _format_field(item, "expression")
+    for card in [*(review.get("scorecards") or []), *(review.get("blocking_findings") or [])]:
+        _format_field(card.get("query_detail"), "sql")
+        _format_field(card.get("target"), "expr")
+    return review
+
+
+def current_repair_inputs(
+    summary: dict[str, Any],
+    scorecard_evaluation: dict[str, Any] | None,
+    parity: dict[str, Any] | None,
+    decisions: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A saved repair summary and evaluation as of now, for rebuilding the repair report, counted as the release gate
+    counts them: a measure the latest number check matches passes, a measure a person removed is left out on purpose,
+    and the coverage gates are recounted with them."""
+    evaluation = current_evaluation(scorecard_evaluation, parity, removed_by_decision(decisions)) or {}
+    after = dict(summary.get("coverage_after") or {})
+    if evaluation is not scorecard_evaluation and evaluation.get("coverage"):
+        after.update(evaluation["coverage"])
+    if parity:
+        after.update(number_coverage(parity))
+    return {**summary, "coverage_after": after}, evaluation
+
+
+def _with_translatable(coverage: dict[str, Any]) -> dict[str, Any]:
+    """Coverage with translation counted over the measures a Metric View can hold, also for a summary written before
+    measures left out on purpose stopped counting against translation."""
+    if not coverage or "translatable_metric_count" in coverage or "source_business_metric_count" not in coverage:
+        return coverage
+    translatable = int(coverage["source_business_metric_count"]) - int(coverage.get("excluded_metric_count", 0))
+    translated = int(coverage.get("translated_metric_count", 0))
+    return {
+        **coverage,
+        "translatable_metric_count": translatable,
+        "translation_coverage": translated / translatable if translatable else 1.0,
+    }
+
+
+def build_repair_review(
+    *,
+    summary: dict[str, Any],
+    evaluation: dict[str, Any],
+    source: str = "Tableau",
+    breakdown: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """source is the display name of the BI tool the Metric View was migrated from. breakdown is the group review's
+    measure_breakdown (with the number check and the import's reasons); without it, one is made from the scorecards."""
+    before = _with_translatable(summary.get("coverage_before", {}))
+    after = _with_translatable(summary.get("coverage_after", {}))
     policy = summary.get("policy") or evaluation.get("policy") or {}
     scorecards = [_scorecard_explanation(item, source) for item in evaluation.get("scorecards", [])]
+    if breakdown is None:
+        breakdown = measure_breakdown(evaluation.get("scorecards") or [], source=source)
     gates = _coverage_gate_details(before, after, policy, source)
+    # Each gate opens into the measures it counts, is short by, and leaves out on purpose.
+    for gate in gates:
+        if gate["metric"] in GATE_BUCKETS and breakdown:
+            gate["details"] = bucket_refs(GATE_BUCKETS[gate["metric"]], breakdown)
     failed_gates = [item for item in gates if item.get("status") == "FAIL"]
     blocking_findings = [_scorecard_explanation(item, source) for item in evaluation.get("blocking_findings", [])]
     not_run = [item for item in scorecards if item["query_detail"]["status"] == "NOT_RUN"]
@@ -711,6 +821,14 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
     query_failed = [item for item in scorecards if item["query_detail"]["status"] == "FAIL"]
     status = str(summary.get("status"))
     readiness = str(summary.get("readiness"))
+    # Every gate passes now and nothing blocks: the Metric View is ready, whatever the repair run concluded when it
+    # stopped (a later number check, a person's decision, or today's comparison rule settled what was left).
+    settled = (
+        bool(gates) and not failed_gates and not blocking_findings and not evaluation.get("relationship_blockers")
+        and not summary.get("rolled_back")
+    )
+    if settled:
+        status, readiness = "READY", "READY"
     decision_reasons = [
         f"{item['label']} is {item['after']:.1%}; target is {item['threshold']:.1%}. "
         f"Resolve {item['gap_count']} additional metric(s)."
@@ -719,7 +837,7 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
     if evaluation.get("relationship_blockers"):
         decision_reasons.append(f"{len(evaluation['relationship_blockers'])} unsafe relationship check(s) remain blocked.")
     progress = summary.get("progress") or {}
-    if status == "NO_PROGRESS":
+    if status == "NO_PROGRESS" and not settled:
         decision_reasons.insert(
             0,
             str(
@@ -727,14 +845,14 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
                 or "The repair changed the candidate but did not improve coverage or remove a blocker, so retry stopped."
             ),
         )
-    if summary.get("stop_reason"):
+    if summary.get("stop_reason") and not settled:
         decision_reasons.insert(0, f"Automatic repair stopped: {summary['stop_reason']}")
     if summary.get("mode") == "decisions":
         applied = len(summary.get("decisions_applied") or [])
         drafts = len(summary.get("genie_drafts") or [])
         decision_reasons.insert(0, (
-            f"Applied {applied} edit(s) from people's decisions, exactly as written; nothing was repaired automatically."
-            + (f" Genie Code drafted a fix for {drafts} decision(s); the drafts wait for review in the App." if drafts else "")
+            f"Applied {applied} edit(s) from people's decisions."
+            + (f" Genie Code suggested {drafts} fix(es); review them in the App." if drafts else "")
         ))
     if summary.get("rolled_back"):
         decision_reasons.insert(
@@ -742,9 +860,10 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
             f"Candidate changes were rolled back ({summary.get('rollback_reason') or 'unspecified reason'}).",
         )
     if not decision_reasons:
-        decision_reasons.append("All configured semantic repair gates passed.")
-    return {
+        decision_reasons.append("All repair gates pass.")
+    return _display_sql({
         "schema_version": "1.0",
+        "report_version": REPORT_VERSION,
         "workflow_run_id": summary.get("workflow_run_id"),
         "group_id": summary.get("group_id"),
         "repair_series_id": summary.get("repair_series_id"),
@@ -752,6 +871,7 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
         "status": status,
         "readiness": readiness,
         "headline": (
+            "All repair gates pass; no measure needs a fix." if settled else
             f"Repair finished as {status}: {len(failed_gates)} coverage gate(s) failed, "
             f"{len(blocking_findings)} metric(s) require action, and {len(query_failed)} query test(s) failed."
         ),
@@ -764,6 +884,7 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
         "progress": progress,
         "decision_reasons": decision_reasons,
         "coverage_gates": gates,
+        "measure_breakdown": breakdown,
         "genie_decision": summary.get("genie_decision") or evaluation.get("genie_decision"),
         "blocking_findings": blocking_findings,
         "relationship_blockers": evaluation.get("relationship_blockers", []),
@@ -788,7 +909,7 @@ def build_repair_review(*, summary: dict[str, Any], evaluation: dict[str, Any], 
             "metric_scorecards": f"{summary.get('attempt_dir')}/metric-scorecards.json",
         },
         "next_run_id": summary.get("next_run_id"),
-    }
+    })
 
 
 def render_repair_html(review: dict[str, Any]) -> str:
@@ -804,6 +925,10 @@ def render_repair_html(review: dict[str, Any]) -> str:
             f"<td>{escape(item['after_formula'])}<br>{item['after']:.1%}</td>"
             f"<td>{item['threshold']:.1%}</td><td class='{result_class}'>{escape(result_label)}</td></tr>"
         )
+        # The measures behind the numbers, under the row.
+        details = render_measure_details(item.get("details"), review.get("measure_breakdown"))
+        if details:
+            coverage_parts.append(f"<tr class='measure-details-row'><td colspan='5'>{details}</td></tr>")
     coverage_rows = "".join(coverage_parts)
     decision_rows = "".join(f"<li>{escape(item)}</li>" for item in review["decision_reasons"])
     genie = review.get("genie_decision") or {}
@@ -837,7 +962,8 @@ def render_repair_html(review: dict[str, Any]) -> str:
     for item in review["scorecards"]:
         query_sql = item["query_detail"].get("sql")
         sql_details = (
-            f"<details><summary>SQL</summary><code>{escape(query_sql)}</code></details>" if query_sql else ""
+            f"<details><summary>SQL</summary><pre class='sql'><code>{escape(query_sql)}</code></pre></details>"
+            if query_sql else ""
         )
         scorecard_parts.append(
             f"<tr><td>{escape(item.get('source_name', '—'))}</td><td>{escape(item.get('target_name') or '—')}</td>"
@@ -865,7 +991,9 @@ def render_repair_html(review: dict[str, Any]) -> str:
         "section{background:white;border:1px solid #dce0e2;border-radius:8px;padding:20px;margin-top:18px}"
         "h1{font-size:30px}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #e7e9ea;padding:9px;text-align:left;vertical-align:top}"
         "th{background:#f7f8f9}.badge{color:#b52815;font-weight:700}.pass{color:#237804;font-weight:700}.fail{color:#b52815;font-weight:700}.warn{color:#ad6800;font-weight:700}"
-        "small{color:#5d6b70}code{overflow-wrap:anywhere}details{margin-top:6px}</style></head><body><main>"
+        "small{color:#5d6b70}code{overflow-wrap:anywhere}details{margin-top:6px}"
+        "pre.sql{margin:4px 0;padding:8px 10px;background:#f7f8f9;border-radius:6px;overflow:auto;max-height:28rem}"
+        "pre.sql code{white-space:pre;overflow-wrap:normal;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}</style></head><body><main>"
         f"<p>Semantic group: {escape(str(review['group_id']))}</p><h1>Metric View repair review</h1>"
         f"<p class='badge'>{escape(str(review['status']))}</p><p>{escape(review['headline'])}</p>"
         f"<section><h2>Decision</h2><ul>{decision_rows}</ul></section>"

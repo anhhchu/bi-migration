@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from datasource_semantic_migration.parity import (
     bind_columns,
     branch_literals,
@@ -217,8 +219,24 @@ def test_dates_and_text_are_compared_by_equality_not_treated_as_empty():
     results = compare_results(plans, candidate, reference, grouped_by="Card")
     assert results["Maximum Date"]["status"] == "EXACT"
     assert results["Trend"]["status"] == "EXACT"
-    assert results["Label"]["status"] == "MISMATCH"
-    assert results["Label"]["differences"] == [{"group": "credit", "candidate": "$0.0", "reference": "$0"}]
+    # The same number written differently in a text ('$0.0' and '$0') is the same value.
+    assert results["Label"]["status"] == "EXACT" and results["Label"]["differences"] == []
+
+
+@pytest.mark.parametrize(("candidate", "reference", "same"), [
+    ("accounting for 23% of late orders.", "accounting for 23.0% of late orders.", True),
+    ("Margin 0.3274", "Margin 0.327443", True),  # Shown with fewer decimals.
+    ("23.04%", "23%", True),
+    ("$1", "$2", False),
+    ("23%", "23.6%", False),  # 23.6 shown with no decimals is 24.
+    ("23% of late orders", "23% of all orders", False),
+    ("Increase", "Decrease", False),
+    ("1 and 2", "1", False),
+])
+def test_text_with_the_same_numbers_written_differently_matches(candidate, reference, same):
+    from datasource_semantic_migration.parity import same_numbers_in_text
+
+    assert same_numbers_in_text(candidate, reference) is same
 
 
 UNION_SOURCE = """SELECT * FROM (
@@ -495,7 +513,10 @@ def test_the_shadow_keeps_the_joins_and_leaves_out_what_reads_a_missing_column()
 
 
 def test_a_shadow_keeps_only_joins_that_read_an_extract_view():
-    from datasource_semantic_migration.parity import shadow_metric_view, shadow_with_joins
+    from datasource_semantic_migration.parity import (
+        shadow_metric_view,
+        shadow_with_joins,
+    )
 
     view, _ = shadow_with_joins(HOSPITAL_VIEW, {"daily_utilization": "`c`.`s`.`shadow_j`"}, {"daily_utilization": []})
     kept = shadow_metric_view(view, "SELECT * FROM c.s.extract_k_0", ["`c`.`s`.`shadow_j`"])
@@ -521,3 +542,51 @@ def test_tables_are_replaced_by_name_outside_quoted_text():
     assert replace_tables(sql, {"main.er.er_visits": "`c`.`s`.`v`"}) == (
         "SELECT * FROM `c`.`s`.`v` e CROSS JOIN (SELECT 1 FROM `c`.`s`.`v`) h WHERE x = 'main.er.er_visits'"
     )
+
+
+def test_a_saved_number_check_is_read_with_todays_rule_for_numbers_written_differently():
+    from datasource_semantic_migration.metric_repair import number_coverage
+    from datasource_semantic_migration.parity import with_number_formats
+
+    written = {"group": "total", "candidate": "carrier delays, 23% of late orders.", "reference": "carrier delays, 23.0% of late orders."}
+    parity = {"summary": {"status": "MISMATCH", "FAILED_VALUE": 2}, "outcomes": [
+        {"measure": "Driver Text", "status": "FAILED_VALUE", "reference_sql": "x", "checks": [
+            {"status": "MISMATCH", "grouped_by": None, "differences": [written], "difference_count": 1, "values": [written]},
+            {"status": "EXACT", "grouped_by": "Region", "differences": [], "difference_count": 0, "values": []},
+        ]},
+        # A real difference stays one.
+        {"measure": "Sales", "status": "FAILED_VALUE", "checks": [
+            {"status": "MISMATCH", "differences": [{"group": "total", "candidate": 1, "reference": 2}], "difference_count": 1}]},
+        # More differences than recorded: cannot be told, so left as it is.
+        {"measure": "Label", "status": "FAILED_VALUE", "checks": [
+            {"status": "MISMATCH", "differences": [{"group": "a", "candidate": "1.0", "reference": "1"}], "difference_count": 9}]},
+    ]}
+    rechecked = with_number_formats(parity)
+    driver, sales, label = rechecked["outcomes"]
+    assert driver["status"] == "PASS_EXACT" and driver["reference_sql"] == "x"
+    assert (sales["status"], label["status"]) == ("FAILED_VALUE", "FAILED_VALUE")
+    assert rechecked["summary"]["FAILED_VALUE"] == 2 and rechecked["summary"]["PASS_EXACT"] == 1
+    coverage = number_coverage(rechecked)
+    assert (coverage["number_matched_count"], coverage["number_rounding_count"], coverage["number_mismatch_count"]) == (1, 0, 2)
+    assert with_number_formats({"outcomes": []}) == {"outcomes": []} and with_number_formats(None) is None
+
+
+def test_a_measure_the_latest_number_check_matches_is_no_longer_a_value_failure():
+    from datasource_semantic_migration.metric_repair import with_number_check
+
+    card = {"source_name": "Driver Text", "target_name": "Driver Text", "status": "FAILED_VALUE",
+            "failure_codes": ["VALUE_MISMATCH"], "repair_route": "HUMAN_DECISION", "queryability": "PASS"}
+    still_wrong = {"source_name": "Sales", "target_name": "Sales", "status": "FAILED_VALUE",
+                   "failure_codes": ["VALUE_MISMATCH"], "queryability": "PASS"}
+    evaluation = {"scorecards": [card, still_wrong], "blocking_findings": [card, still_wrong], "relationship_blockers": []}
+    parity = {"outcomes": [
+        {"measure": "Driver Text", "status": "PASS_EXACT", "checks": []},
+        {"measure": "Sales", "status": "FAILED_VALUE", "checks": []},
+    ]}
+    current = with_number_check(evaluation, parity)
+    assert [item["status"] for item in current["scorecards"]] == ["PASS_EXACT", "FAILED_VALUE"]
+    assert current["scorecards"][0]["failure_codes"] == [] and current["scorecards"][0]["repair_route"] == "NONE"
+    assert [item["source_name"] for item in current["blocking_findings"]] == ["Sales"]
+    assert current["coverage"]["number_matched_count"] == 1
+    # Nothing to change: the same evaluation back.
+    assert with_number_check(evaluation, {"outcomes": []}) is evaluation

@@ -21,10 +21,16 @@ export const operationSchema = z.discriminatedUnion('op', [
     after: expression,
   }),
   z.object({ op: z.literal('add_measure'), measure: name, after: expression }),
+  z.object({ op: z.literal('add_dimension'), name, after: expression }),
   z.object({ op: z.literal('remove_field'), name, before: z.string().max(20000).optional() }),
   z.object({ op: z.literal('rename_measure'), measure: name, after_name: name }),
   z.object({ op: z.literal('set_filter'), before: z.string().max(20000), after: z.string().trim().max(20000) }),
-  z.object({ op: z.literal('genie_draft'), measures: z.array(z.string().max(300)).max(50) }),
+  z.object({
+    op: z.literal('genie_draft'),
+    measures: z.array(z.string().max(300)).max(50),
+    // What the answer asks Genie Code to draft (Build State Alias for the values ... holds).
+    request: z.string().max(4000).optional(),
+  }),
 ]);
 
 export const decisionInputSchema = z
@@ -39,17 +45,19 @@ export const decisionInputSchema = z
     // Work the person does outside the workflow: the item stays open until a later run no longer reports it.
     outside: z.boolean().default(false),
   })
-  .refine((decision) => decision.operation?.op !== 'genie_draft' || decision.note.length > 0, {
-    message: 'Say what Genie Code should fix in the note.',
-    path: ['note'],
-  });
+  // A draft says what to do: the answer's own request (Build State Alias for ...), or the person's note.
+  .refine(
+    (decision) =>
+      decision.operation?.op !== 'genie_draft' || decision.note.length > 0 || Boolean(decision.operation.request),
+    { message: 'Say what Genie Code should fix in the note.', path: ['note'] }
+  );
 
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
 export type Decision = DecisionInput & {
   id: string;
   decided_by: string;
   decided_at: string;
-  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY';
+  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
   draft?: { measures?: Array<{ measure: string; before: string | null; after: string }>; other_changes?: string[] };
 };
 export type DecisionsDocument = { schema_version: string; decisions: Decision[] };
@@ -83,9 +91,33 @@ export function latestDecisions(document: DecisionsDocument): Map<string, Decisi
   return latest;
 }
 
-/** Whether "Repair and recheck" has anything to do: an edit to apply or a Genie Code draft to request. */
+const EDIT_OPS = new Set([
+  'set_measure_expression',
+  'add_measure',
+  'add_dimension',
+  'remove_field',
+  'rename_measure',
+  'set_filter',
+]);
+
+/** The applied edit a later decision on the same item replaces (a changed or undone decision), which Repair and
+ * recheck reverts first; as decisions.superseded_edit in the workflow. */
+export function supersededEdit(document: DecisionsDocument, decision: Decision): Decision | null {
+  const earlier = document.decisions
+    .slice(0, document.decisions.indexOf(decision))
+    .filter((entry) => entry.item_id === decision.item_id);
+  for (const entry of earlier.reverse()) {
+    if (entry.status === 'REVERTED') return null;
+    if (entry.status === 'APPLIED' && entry.operation && EDIT_OPS.has(entry.operation.op)) return entry;
+  }
+  return null;
+}
+
+/** Whether "Repair and recheck" has anything to do: an edit to apply, a Genie Code draft to request, or an applied
+ * edit to revert because its decision was changed or undone. */
 export function hasWorkForRepair(document: DecisionsDocument): boolean {
   return [...latestDecisions(document).values()].some(
-    (decision) => decision.status === 'DECIDED' && decision.operation !== null
+    (decision) =>
+      decision.status === 'DECIDED' && (decision.operation !== null || supersededEdit(document, decision) !== null)
   );
 }

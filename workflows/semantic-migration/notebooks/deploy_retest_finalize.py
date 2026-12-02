@@ -64,7 +64,7 @@ if not (group_internal_path / "group-manifest.json").is_file():
 attempt_dir = Path(dbutils.widgets.get("attempt_dir"))
 repair_series_id = dbutils.widgets.get("repair_series_id").strip()
 attempt = int(dbutils.widgets.get("attempt") or "1")
-max_attempts = int(dbutils.widgets.get("max_attempts") or "3")
+max_attempts = int(dbutils.widgets.get("max_attempts") or "1")
 repair_job_id = int(dbutils.widgets.get("repair_job_id") or "0")
 requested_by = dbutils.widgets.get("requested_by").strip()
 # decisions: people's decisions were applied as written; Genie Code output is a draft for them, never deployed.
@@ -251,6 +251,12 @@ if final_number_check is not None:
     write_json_artifact(final_number_check, group_internal_path / "parity" / "parity-results.json")
 
 next_run_id = None
+# Whether Genie Code was asked: the request says, after people's decisions held back the measures they kept.
+genie_request_path = attempt_dir / "genie-request.json"
+genie_was_needed = (
+    (json.loads(genie_request_path.read_text(encoding="utf-8")).get("decision") or {}).get("use_genie", initial_evaluation["needs_genie"])
+    if genie_request_path.is_file() else initial_evaluation["needs_genie"]
+)
 decision = next_attempt_decision(initial_evaluation, evaluation, genie_ran=genie_patch is not None)
 stop_reason = None
 if from_decisions:
@@ -260,7 +266,7 @@ elif evaluation["readiness"] == "READY":
     status = "READY"
 elif genie_patch and genie_patch["status"] == "UNRESOLVABLE":
     status = "UNRESOLVABLE_AUTOMATICALLY"
-elif initial_evaluation["needs_genie"] and genie_patch is None:
+elif genie_was_needed and genie_patch is None:
     status = "GENIE_OUTPUT_MISSING"
 elif evaluation["readiness"] in {"BLOCKED_EVIDENCE", "REGRESSION_REJECTED"}:
     status = evaluation["readiness"]
@@ -314,12 +320,15 @@ summary = {
     "attempt_dir": str(attempt_dir),
 }
 if from_decisions:
-    applied_ids = [str(operation.get("decision_id")) for operation in applied_patch.get("operations", [])]
+    applied_ids = list(dict.fromkeys(str(operation.get("decision_id")) for operation in applied_patch.get("operations", [])))
+    # Applied edits a changed or undone decision replaced, which this run put back.
+    reverted_ids = [str(operation["reverts"]) for operation in applied_patch.get("operations", []) if operation.get("reverts")]
     current_decisions = load_decisions(group_path)  # Re-read: people may have decided more while this ran.
     save_decisions(group_path, record_outcome(
         current_decisions,
         applied=applied_ids if not rolled_back else [],
         rolled_back=applied_ids if rolled_back else [],
+        reverted=reverted_ids if not rolled_back else [],
         stale=applied_patch.get("stale_decisions") or {},
         drafts=drafts,
         run={"repair_series_id": repair_series_id, "attempt_dir": str(attempt_dir), "requested_by": requested_by,
@@ -328,6 +337,17 @@ if from_decisions:
     summary["mode"] = "decisions"
     summary["decisions_applied"] = applied_ids if not rolled_back else []
     summary["genie_drafts"] = sorted(drafts)
+# What Genie Code said about each field it was asked about in the automatic run: shown on the review items still
+# open, as evidence. A Repair and recheck keeps the automatic run's notes (its own go to each suggested fix).
+previous_evaluation_path = group_internal_path / "evaluation.json"
+previous_repair = (
+    json.loads(previous_evaluation_path.read_text(encoding="utf-8")).get("repair") or {}
+    if previous_evaluation_path.is_file() else {}
+)
+summary["genie_notes"] = (
+    list(previous_repair.get("genie_notes") or []) if from_decisions
+    else [note for note in (genie_patch or {}).get("field_notes") or [] if isinstance(note, dict) and note.get("field")]
+)
 write_json_artifact(summary, attempt_dir / "summary.json")
 write_json_artifact(summary, group_internal_path / "repair" / "latest.json")
 if changed and not rolled_back:
@@ -379,7 +399,9 @@ write_json_artifact(group_review, report_path / "migration-review.json")
     render_workflow_html({"workspace_url": WORKSPACE_URL, **build_workflow_review(workflow_run_id=manifest["workflow_run_id"], groups=[group_review])}),
     encoding="utf-8",
 )
-repair_review = build_repair_review(summary=summary, evaluation=evaluation, source=source_label(manifest))
+repair_review = build_repair_review(
+    summary=summary, evaluation=evaluation, source=source_label(manifest), breakdown=group_review.get("measure_breakdown")
+)
 write_json_artifact(repair_review, report_path / "repair-review.json")
 (report_path / "repair-review.html").write_text(render_repair_html(repair_review), encoding="utf-8")
 

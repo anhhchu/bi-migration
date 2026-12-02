@@ -14,12 +14,12 @@ import yaml
 
 from .artifacts import write_json_artifact
 from .decisions import load_decisions
-from .metric_repair import number_coverage
 from .parity import load_parity
 from .reporting import (
     build_group_review,
     build_repair_review,
     build_workflow_review,
+    current_repair_inputs,
     render_repair_html,
     render_workflow_html,
 )
@@ -74,9 +74,11 @@ def rebuild_group_reports(group_path: str | Path, workspace_url: str | None = No
     )
     summary = _json(internal / "repair" / "latest.json")
     if summary:
-        if parity:
-            summary["coverage_after"] = {**summary.get("coverage_after", {}), **number_coverage(parity)}
-        repair = build_repair_review(summary=summary, evaluation=scorecard_evaluation or {}, source=source_label(manifest))
+        summary, current_evaluation = current_repair_inputs(summary, scorecard_evaluation, parity, load_decisions(group_path))
+        repair = build_repair_review(
+            summary=summary, evaluation=current_evaluation, source=source_label(manifest),
+            breakdown=review.get("measure_breakdown"),
+        )
         write_json_artifact(repair, report_path / "repair-review.json")
         (report_path / "repair-review.html").write_text(render_repair_html(repair), encoding="utf-8")
     reports_root = run_root / "reports"

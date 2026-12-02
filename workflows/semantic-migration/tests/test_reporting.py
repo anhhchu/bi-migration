@@ -235,7 +235,7 @@ def test_default_sum_aggregation_is_handled_automatically():
 
     # SUM matches Tableau's default; the MEASURE()-based label inherits its aggregation. Neither needs a person.
     assert not any(item["action_id"] == "confirm_aggregations" for item in review["recommended_actions"])
-    assert "Aggregated explicitly" in automatic["Current Value"]
+    assert "Totals with SUM" in automatic["Current Value"]
     assert "% MOM Value Color" not in automatic
     assert "Handled automatically" in html and "Why a person is needed" in html
     assert review["gate"]["stages"][3]["key"] == "parity"
@@ -338,7 +338,7 @@ def test_semantic_coverage_counts_each_field_in_a_grouped_entry():
     assert review["coverage"]["business_items_not_translated"] == 3
     assert review["coverage"]["semantic_coverage_percent"] == 40.0
     translation = next(stage for stage in review["gate"]["stages"] if stage["key"] == "translation")
-    assert "3 item(s) not migrated" in translation["summary"]
+    assert "3 left out need a decision" in translation["summary"]
 
 
 def test_repair_report_shows_the_genie_decision():
@@ -372,7 +372,8 @@ def test_number_parity_gate_counts_matches_and_shows_what_was_not_compared():
     rounding = {**coverage, "number_rounding_count": 2}
     review = build_repair_review(summary={**summary, "coverage_after": rounding}, evaluation={"scorecards": [], "blocking_findings": []})
     gate = next(item for item in review["coverage_gates"] if item["metric"] == "number_parity")
-    assert gate["after_formula"] == "11/11 matched (2 with rounding differences), 15 not compared"
+    # A match within rounding is a match: the line does not tell them apart.
+    assert gate["after_formula"] == "11/11 matched, 15 not compared"
     assert "match Tableau" in gate["definition"]
 
     mismatch = {**coverage, "number_matched_count": 10, "number_mismatch_count": 1, "number_parity": 10 / 11}
@@ -413,10 +414,12 @@ def test_design_stage_counts_only_design_items_and_the_report_shows_options_and_
     )
     design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
     # The missing grain is a design item; the filter and the average are choices reported under Translation.
-    assert design["status"] == "WARN" and design["next_step"] == "Review: Change the table mapping."
+    assert design["status"] == "WARN" and design["next_step"] == "Review the datasource and table mapping."
     html = render_workflow_html(build_workflow_review(workflow_run_id="1", groups=[review]))
     assert "Suggested expression" in html and "SUM(days_to_ship)" in html
-    assert "<ol class='options'>" in html and "Keep the average" in html
+    # Each item asks its question; each answer says what it does.
+    assert "<ol class='options'>" in html and "Fix it, keep it, or remove it?" in html and "Keep it as it is" in html
+    assert "Repair and recheck changes the Metric View, then checks the numbers again." in html
 
 
 def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_decisions():
@@ -441,4 +444,4 @@ def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_d
     design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
     # The removed measure is left out on purpose too, so nothing blocks and every acceptance check is met.
     assert design["status"] != "FAIL", design
-    assert design["summary"] == "3 of 5 measure(s) pass, 2 left out on purpose; 0 need a fix; 0 unsafe join(s)."
+    assert design["summary"] == "All 3 measures in the Metric View pass the checks."

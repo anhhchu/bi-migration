@@ -17,7 +17,13 @@ Decision status:
 * ROLLED_BACK: the edit broke a measure that matched before, so the previous Metric View was restored;
 * STALE: the edit no longer fits the Metric View as written (it changed since, or the new name is taken), with
   the reason;
-* DRAFT_READY: Genie Code drafted a fix, waiting for a person to use it (or not).
+* DRAFT_READY: Genie Code drafted a fix, waiting for a person to use it (or not);
+* REVERTED: a later decision on the item replaced this applied edit, and Repair and recheck put the Metric View
+  back as it was before it.
+
+A person can change a decision or undo it (option "undo") at any time. A changed or undone decision on an edit that
+was applied waits for "Repair and recheck", which first reverts that edit (from what it replaced, or the field as
+the repair run's Metric View held it before removing it), then applies the new decision's edit, if any.
 """
 
 from __future__ import annotations
@@ -31,10 +37,12 @@ from typing import Any
 
 DECISIONS_FILE = "decisions.json"
 # Edits a decision can make to a Metric View, applied by metric_repair.apply_metric_patch.
-EDIT_OPS = {"set_measure_expression", "add_measure", "remove_field", "rename_measure", "set_filter"}
+EDIT_OPS = {"set_measure_expression", "add_measure", "add_dimension", "remove_field", "rename_measure", "set_filter"}
 # A request for Genie Code to draft a fix; never deployed without a person using the draft.
 GENIE_DRAFT = "genie_draft"
 OPEN_STATUSES = {"DECIDED"}
+# The option of a decision that withdraws the item's previous one: the item opens again.
+UNDO = "undo"
 
 
 def item_id(kind: str, names: list[str]) -> str:
@@ -84,9 +92,15 @@ def decision_for(item: dict[str, Any], decided: dict[tuple[str, str], dict[str, 
     return first if all(entry is first for entry in found) else None
 
 
+def is_undo(decision: dict[str, Any]) -> bool:
+    return decision.get("option_id") == UNDO
+
+
 def resolves_item(decision: dict[str, Any]) -> bool:
     """Whether a decision settles its item: accepted as it is, or an edit that was applied. Work outside the workflow
-    does not: the item stays open until a later run no longer reports it."""
+    does not: the item stays open until a later run no longer reports it. Nor does an undo: the item opens again."""
+    if is_undo(decision):
+        return False
     if decision.get("status") == "APPLIED":
         return True
     return decision.get("status") == "DECIDED" and not decision.get("operation") and not decision.get("outside")
@@ -173,20 +187,84 @@ def carry_forward(group_path: str | Path) -> dict[str, Any] | None:
     return document
 
 
+def _item_key(decision: dict[str, Any]) -> str:
+    """The item a decision answers; a decision without one stands alone."""
+    return str(decision.get("item_id") or f"#{decision.get('id')}")
+
+
+def latest_by_item(document: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The latest decision for each item, in the order they were made: a changed decision replaces the earlier one."""
+    latest: dict[str, dict[str, Any]] = {}
+    for decision in (document or {}).get("decisions", []):
+        latest.pop(_item_key(decision), None)
+        latest[_item_key(decision)] = decision
+    return list(latest.values())
+
+
+def superseded_edit(document: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any] | None:
+    """The applied edit a later decision on the same item replaces, which Repair and recheck reverts first."""
+    earlier = []
+    for entry in document.get("decisions", []):
+        if entry is decision:
+            break
+        if _item_key(entry) == _item_key(decision):
+            earlier.append(entry)
+    for entry in reversed(earlier):
+        if entry.get("status") == "REVERTED":
+            return None
+        if entry.get("status") == "APPLIED" and (entry.get("operation") or {}).get("op") in EDIT_OPS:
+            return entry
+    return None
+
+
 def pending_edits(document: dict[str, Any]) -> list[dict[str, Any]]:
-    """Decisions whose Metric View edit waits for "Repair and recheck"."""
+    """Latest decisions that wait for "Repair and recheck": an edit not applied yet, or a change or undo of an edit
+    that was applied (which Repair and recheck reverts)."""
     return [
-        decision for decision in document.get("decisions", [])
-        if decision.get("status") in OPEN_STATUSES and (decision.get("operation") or {}).get("op") in EDIT_OPS
+        decision for decision in latest_by_item(document)
+        if decision.get("status") in OPEN_STATUSES
+        and ((decision.get("operation") or {}).get("op") in EDIT_OPS or superseded_edit(document, decision))
     ]
 
 
 def genie_requests(document: dict[str, Any]) -> list[dict[str, Any]]:
-    """Decisions asking Genie Code to draft a fix."""
+    """Latest decisions asking Genie Code to draft a fix."""
     return [
-        decision for decision in document.get("decisions", [])
+        decision for decision in latest_by_item(document)
         if decision.get("status") in OPEN_STATUSES and (decision.get("operation") or {}).get("op") == GENIE_DRAFT
     ]
+
+
+def inverse_operation(decision: dict[str, Any]) -> dict[str, Any]:
+    """The edit that puts back what an applied decision changed; ValueError when it cannot be told.
+
+    A removed field comes back as the repair run's Metric View held it before removing it (candidate-before.yaml
+    in the run's attempt folder), with its display name, format, and comment.
+    """
+    operation = decision.get("operation") or {}
+    op = operation.get("op")
+    if op == "set_measure_expression":
+        return {"op": op, "measure": operation.get("measure"), "before": operation.get("after"), "after": operation.get("before")}
+    if op == "set_filter":
+        return {"op": op, "before": operation.get("after") or "", "after": operation.get("before") or ""}
+    if op == "rename_measure":
+        return {"op": op, "measure": operation.get("after_name"), "after_name": operation.get("measure")}
+    if op == "add_measure":
+        return {"op": "remove_field", "name": operation.get("measure"), "before": operation.get("after")}
+    if op == "add_dimension":
+        return {"op": "remove_field", "name": operation.get("name"), "before": operation.get("after")}
+    if op == "remove_field":
+        import yaml
+
+        attempt = (decision.get("applied_by_run") or {}).get("attempt_dir")
+        before = Path(str(attempt)) / "candidate-before.yaml" if attempt else None
+        snapshot = yaml.safe_load(before.read_text(encoding="utf-8")) if before and before.is_file() else None
+        for section in ("measures", "dimensions"):
+            for position, item in enumerate((snapshot or {}).get(section) or []):
+                if isinstance(item, dict) and item.get("name") == operation.get("name"):
+                    return {"op": "restore_field", "section": section, "item": item, "position": position}
+        raise ValueError(f"The Metric View from before {operation.get('name')} was removed is not kept, so it cannot be put back")
+    raise ValueError(f"An edit of kind {op} cannot be reverted")
 
 
 def decision_patch(document: dict[str, Any], metric_view: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
@@ -201,13 +279,19 @@ def decision_patch(document: dict[str, Any], metric_view: dict[str, Any]) -> tup
     operations: list[dict[str, Any]] = []
     stale: dict[str, str] = {}
     for decision in pending_edits(document):
-        operation = {**decision["operation"], "decision_id": decision.get("id")}
+        # A changed or undone decision first puts back the applied edit it replaces, then makes its own edit.
+        steps = []
         try:
-            working = apply_metric_patch(working, {"operations": [operation]})
+            replaced = superseded_edit(document, decision)
+            if replaced:
+                steps.append({**inverse_operation(replaced), "decision_id": decision.get("id"), "reverts": replaced.get("id")})
+            if (decision.get("operation") or {}).get("op") in EDIT_OPS:
+                steps.append({**decision["operation"], "decision_id": decision.get("id")})
+            working = apply_metric_patch(working, {"operations": steps})
         except ValueError as error:
             stale[str(decision.get("id"))] = str(error)
             continue
-        operations.append(operation)
+        operations.extend(steps)
     return {
         "schema_version": "1.0",
         "patch_id": document_hash({"candidate": document_hash(metric_view), "operations": operations})[:24],
@@ -228,23 +312,32 @@ def intended_changes(patch: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
 
 
 def draft_changes(base: dict[str, Any], draft: dict[str, Any]) -> dict[str, Any]:
-    """What a Genie Code draft changes: per-measure expressions a person can take one by one, and anything else.
+    """What a Genie Code draft changes: per-field edits a person can take one by one, and anything else.
 
-    Only measure expressions are offered as edits. A changed source, join, filter, or dimension changes every
-    measure, so it is listed for the person to read but never applied from a draft.
+    Measure expressions and new dimensions are offered as edits (a new dimension, such as a field the import left
+    out, changes no measure; it carries section "dimensions"). A changed source, join, filter, or existing dimension
+    changes every measure, so it is listed for the person to read but never applied from a draft.
     """
-    before = {str(item.get("name")): str(item.get("expr", "")).strip() for item in base.get("measures", [])}
-    after = {str(item.get("name")): str(item.get("expr", "")).strip() for item in draft.get("measures", [])}
+    def expressions(document: dict[str, Any], section: str) -> dict[str, str]:
+        return {str(item.get("name")): str(item.get("expr", "")).strip() for item in document.get(section) or [] if isinstance(item, dict)}
+
+    before, after = expressions(base, "measures"), expressions(draft, "measures")
     measures = [
         {"measure": name, "before": before.get(name), "after": expression}
         for name, expression in after.items()
         if before.get(name) != expression
     ]
+    old_dimensions, new_dimensions = expressions(base, "dimensions"), expressions(draft, "dimensions")
+    added = [
+        {"measure": name, "before": None, "after": expression, "section": "dimensions"}
+        for name, expression in new_dimensions.items() if name not in old_dimensions
+    ]
+    changed_dimensions = any(new_dimensions.get(name) != expression for name, expression in old_dimensions.items())
     other = [
         key for key in sorted(set(base) | set(draft))
-        if key != "measures" and base.get(key) != draft.get(key)
-    ]
-    return {"measures": measures, "other_changes": other}
+        if key not in {"measures", "dimensions"} and base.get(key) != draft.get(key)
+    ] + (["dimensions"] if changed_dimensions else [])
+    return {"measures": measures + added, "other_changes": sorted(other)}
 
 
 def record_outcome(
@@ -255,13 +348,17 @@ def record_outcome(
     stale: dict[str, str],
     drafts: dict[str, dict[str, Any]],
     run: dict[str, Any],
+    reverted: list[str] = (),
 ) -> dict[str, Any]:
-    """The decisions document with this repair run's outcome on each decision it acted on."""
+    """The decisions document with this repair run's outcome on each decision it acted on. reverted are applied
+    edits a later decision replaced, which this run put back."""
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     updated = copy.deepcopy(document)
     for decision in updated.get("decisions", []):
         identifier = decision.get("id")
-        if identifier in applied:
+        if identifier in reverted:
+            decision.update(status="REVERTED", reverted_at=now, reverted_by_run=run)
+        elif identifier in applied:
             decision.update(status="APPLIED", applied_at=now, applied_by_run=run)
         elif identifier in rolled_back:
             decision.update(status="ROLLED_BACK", applied_at=now, applied_by_run=run)
@@ -270,3 +367,60 @@ def record_outcome(
         elif identifier in drafts:
             decision.update(status="DRAFT_READY", draft=drafts[identifier], applied_at=now, applied_by_run=run)
     return updated
+
+
+def decisions_for_genie(document: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """People's decisions on the group's review items, as Genie Code reads them in a repair request: the fields, the
+    answer, the person's note, the edit when there is one, and where it stands. An undone decision is left out: its
+    item is open again."""
+    rules = []
+    for decision in latest_by_item(document):
+        if is_undo(decision) or decision.get("status") == "REVERTED":
+            continue
+        rules.append({
+            "fields": list(decision.get("names") or []),
+            "item_kind": decision.get("kind"),
+            "answer": decision.get("label"),
+            "note": decision.get("note") or "",
+            "status": decision.get("status"),
+            **({"edit": decision["operation"]} if decision.get("operation") else {}),
+        })
+    return rules
+
+
+def kept_fields(document: dict[str, Any] | None) -> set[str]:
+    """Fields (name keys) a person settled without an edit: kept as they are, left out, or accepted unchecked."""
+    return {
+        _name_key(name)
+        for decision in latest_by_item(document)
+        if not is_undo(decision) and decision.get("status") == "DECIDED"
+        and not decision.get("operation") and not decision.get("outside")
+        for name in decision.get("names") or []
+    }
+
+
+def respect_decisions(evaluation: dict[str, Any], document: dict[str, Any] | None) -> dict[str, Any]:
+    """The evaluation with every field a person settled routed to no repair: neither the code's rewrites nor Genie
+    Code change a measure a person decided to keep (decisions carry over into a rebuilt group)."""
+    kept = kept_fields(document)
+    if not kept:
+        return evaluation
+
+    def settled(card: dict[str, Any]) -> dict[str, Any]:
+        names = {_name_key(card.get("source_name")), _name_key(card.get("target_name"))} - {""}
+        return {**card, "repair_route": "NONE", "kept_by_person": True} if names & kept else card
+
+    return {
+        **evaluation,
+        "scorecards": [settled(card) for card in evaluation.get("scorecards") or []],
+        "blocking_findings": [settled(card) for card in evaluation.get("blocking_findings") or []],
+    }
+
+
+def field_formulas(datasource_irs: list[dict[str, Any]]) -> dict[str, str]:
+    """Each Tableau calculation's formula by name key, from the group's datasource definitions."""
+    return {
+        _name_key(calculation.get("name")): str(calculation["formula"])
+        for ir in datasource_irs for calculation in ir.get("calculations") or []
+        if calculation.get("name") and calculation.get("formula")
+    }

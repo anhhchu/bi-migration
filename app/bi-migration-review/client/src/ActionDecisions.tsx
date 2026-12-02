@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
 import { ExternalLink, Wrench } from 'lucide-react';
+import { SqlBlock } from './SqlBlock';
 import {
   DECISION_STATUS_TEXT,
   decisionFor,
   draftDecision,
   isComplete,
+  isUndo,
   pendingForRepair,
+  supersededEdit,
+  undoDecision,
   type DecidableItem,
   type Decision,
   type DecisionInput,
@@ -35,10 +39,13 @@ export function ItemDecision({
   item,
   latest,
   context,
+  onMap,
 }: {
   item: DecidableItem;
   latest: Decision | undefined;
   context: DecisionContext;
+  /** Opens Table mapping where the item is about: a "map" answer is made there, not saved as a decision. */
+  onMap?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [optionId, setOptionId] = useState<string | null>(null);
@@ -47,7 +54,10 @@ export function ItemDecision({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const options = item.options ?? [];
-  if (!options.length) return null;
+  if (!options.length && !latest) return null;
+  // An applied edit this decision replaces: the next Repair and recheck puts it back first.
+  const reverts = latest && latest.status === 'DECIDED' ? supersededEdit(context.decisions, latest) : null;
+  const canUndo = Boolean(latest) && !isUndo(latest) && latest?.status !== 'REVERTED';
   // Work outside the workflow, also for a decision saved before its option was known as such.
   const outside = Boolean(
     latest?.outside || options.some((option) => option.outside && option.id === latest?.option_id)
@@ -85,9 +95,10 @@ export function ItemDecision({
     <div className="action-decision">
       {latest ? (
         <p className={`action-decision__saved action-decision__saved--${latest.status.toLowerCase()}`}>
-          <strong>Decided:</strong> {latest.label}
-          {latest.operation?.op === 'set_measure_expression' || latest.operation?.op === 'add_measure' ? (
-            <code className="action-expression">{text(latest.operation.after)}</code>
+          <strong>{isUndo(latest) ? 'Undone:' : 'Decided:'}</strong>{' '}
+          {isUndo(latest) ? latest.label.replace(/^Undo: /, '') : latest.label}
+          {['set_measure_expression', 'add_measure', 'add_dimension'].includes(latest.operation?.op ?? '') ? (
+            <code className="action-expression">{text(latest.operation?.after)}</code>
           ) : null}
           <small>
             {latest.decided_by} · {latest.decided_at.slice(0, 10)} ·{' '}
@@ -97,6 +108,8 @@ export function ItemDecision({
             {latest.carried_from ? ` · carried from run ${latest.carried_from}` : ''}
             {latest.not_applied_reason ? ` · Why: ${latest.not_applied_reason}` : ''}
             {latest.note ? ` · Note: ${latest.note}` : ''}
+            {reverts ? ` · Repair and recheck first puts back what "${reverts.label}" changed` : ''}
+            {isUndo(latest) && !reverts && latest.status === 'DECIDED' ? ' · the item is open again' : ''}
           </small>
         </p>
       ) : null}
@@ -106,11 +119,15 @@ export function ItemDecision({
           className="action-decision__form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (option && isComplete(option, input)) void save(decisionFor(item, option, input, note));
+            if (option?.action === 'map') {
+              setOpen(false);
+              onMap?.();
+            } else if (option && isComplete(option, input)) void save(decisionFor(item, option, input, note));
           }}
         >
           <fieldset>
-            <legend>Decide</legend>
+            {/* The item shows its question above; screen readers hear it with the answers. */}
+            <legend className={item.question ? 'sr-only' : undefined}>{item.question ?? 'Decide'}</legend>
             {options.map((candidate) => (
               <label key={candidate.id}>
                 <input
@@ -119,7 +136,10 @@ export function ItemDecision({
                   checked={candidate.id === optionId}
                   onChange={() => choose(candidate.id)}
                 />
-                {candidate.label}
+                <span>
+                  {candidate.label}
+                  {candidate.effect ? <small className="action-decision__effect">{candidate.effect}</small> : null}
+                </span>
               </label>
             ))}
           </fieldset>
@@ -133,7 +153,7 @@ export function ItemDecision({
               )}
             </label>
           ) : null}
-          {option && option.needs !== 'note' ? (
+          {option && option.needs !== 'note' && option.action !== 'map' ? (
             <label className="action-decision__input">
               Note (optional)
               <input value={note} onChange={(event) => setNote(event.target.value)} />
@@ -141,24 +161,53 @@ export function ItemDecision({
           ) : null}
           {error ? <p className="action-decision__error">{error}</p> : null}
           <div className="action-decision__buttons">
-            <Button type="submit" size="sm" disabled={!isComplete(option, input) || saving}>
-              {saving ? 'Saving…' : 'Save decision'}
-            </Button>
+            {option?.action === 'map' ? (
+              <Button type="submit" size="sm" disabled={!onMap}>
+                Open Table mapping
+              </Button>
+            ) : (
+              <Button type="submit" size="sm" disabled={!isComplete(option, input) || saving}>
+                {saving ? 'Saving…' : 'Save decision'}
+              </Button>
+            )}
             <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
           </div>
         </form>
       ) : (
-        <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
-          {latest ? 'Change decision' : 'Decide'}
-        </Button>
+        <div className="action-decision__buttons">
+          {options.length ? (
+            <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+              {latest && !isUndo(latest) ? 'Change decision' : 'Decide'}
+            </Button>
+          ) : null}
+          {canUndo && latest ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => void save(undoDecision(item, latest))}
+            >
+              {saving ? 'Saving…' : 'Undo'}
+            </Button>
+          ) : null}
+        </div>
       )}
+      {error && !open ? <p className="action-decision__error">{error}</p> : null}
     </div>
   );
 }
 
-/** A Genie Code draft: each measure change can be used on its own; other changes are only shown. */
+/** What Genie Code did with a request, in plain words (its patch status). */
+const SUGGESTION_STATUS: Record<string, string> = {
+  APPLIED: 'Genie Code suggests this fix',
+  NOOP: 'Genie Code found nothing to change',
+  UNRESOLVABLE: "Genie Code couldn't suggest a fix",
+};
+
+/** Genie Code's suggested fix (a draft): each field change can be used on its own; other changes are only shown. */
 function DraftReview({
   item,
   decision,
@@ -171,14 +220,16 @@ function DraftReview({
   const draft = decision.draft ?? {};
   return (
     <div className="action-draft">
-      <strong>Genie Code draft ({draft.status ?? 'unknown'})</strong>
+      <strong>{SUGGESTION_STATUS[draft.status ?? ''] ?? 'Genie Code suggested a fix'}</strong>
       {draft.notes ? <p>{draft.notes}</p> : null}
-      {(draft.measures ?? []).length === 0 ? <p>The draft changes no measure.</p> : null}
+      {(draft.measures ?? []).length === 0 && draft.status === 'APPLIED' ? (
+        <p>It changes nothing you can use here.</p>
+      ) : null}
       {(draft.measures ?? []).map((change) => (
         <div key={change.measure} className="action-draft__change">
           <span>{change.measure}</span>
-          <code className="action-expression">{change.before ?? '(new measure)'}</code>
-          <code className="action-expression">{change.after}</code>
+          <SqlBlock sql={change.before ?? (change.section === 'dimensions' ? '(new dimension)' : '(new measure)')} />
+          <SqlBlock sql={change.after} />
           <Button type="button" size="sm" variant="outline" onClick={() => void onUse(draftDecision(item, change))}>
             Use this
           </Button>
@@ -186,21 +237,22 @@ function DraftReview({
       ))}
       {(draft.other_changes ?? []).length ? (
         <p className="action-decision__error">
-          The draft also changes {draft.other_changes?.join(', ')}. Those changes affect every measure, so they are not
-          offered here; make them in metric-view.yaml yourself if you want them.
+          It also changes {draft.other_changes?.join(', ')}, which affects every measure, so that part is not offered
+          here.
         </p>
       ) : null}
     </div>
   );
 }
 
-/** "Repair and recheck": shown when a saved decision changes the Metric View or asks Genie Code for a draft. */
+/** "Repair and recheck": always shown under Human review; it runs when a saved decision changes the Metric View, asks
+ * Genie Code for a draft, or changes or undoes an edit that was applied. */
 export function RecheckBar({ context }: { context: DecisionContext }) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ runUrl?: string | null; error?: string } | null>(null);
   const pending = pendingForRepair(context.decisions);
-  if (!pending.length && !result) return null;
   const drafts = pending.filter((decision) => decision.operation?.op === 'genie_draft').length;
+  const reverts = pending.filter((decision) => supersededEdit(context.decisions, decision)).length;
   const start = async () => {
     setRunning(true);
     setResult(null);
@@ -214,12 +266,16 @@ export function RecheckBar({ context }: { context: DecisionContext }) {
   };
   return (
     <div className="action-recheck">
-      <p>
-        {pending.length - drafts} edit(s) to apply exactly as decided
-        {drafts ? ` and ${drafts} Genie Code draft request(s); drafts are shown here, not deployed` : ''}. Repair and
-        recheck deploys the edits, compares the numbers again, and restores the previous Metric View if a measure that
-        matched before stops matching.
-      </p>
+      {pending.length ? (
+        <p>
+          {pending.length} decision(s) to apply
+          {reverts ? ` (${reverts} first undo an earlier edit)` : ''}. Repair and recheck applies them and compares the
+          numbers again.
+          {drafts ? ` Genie Code suggests ${drafts} fix(es); you review them here before anything changes.` : ''}
+        </p>
+      ) : (
+        <p>Nothing to apply yet. Decisions that change the Metric View are applied here.</p>
+      )}
       <Button type="button" size="sm" onClick={() => void start()} disabled={running || !pending.length}>
         <Wrench className="size-4" aria-hidden="true" />
         {running ? 'Starting…' : 'Repair and recheck'}

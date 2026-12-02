@@ -70,13 +70,20 @@ def _read(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+_PLAIN_COLUMN = re.compile(r"\s*`?([A-Za-z_]\w*)`?\s*")
+
+
 def column_mappings(group_mapping: dict[str, Any]) -> dict[str, str]:
-    """Optional column mappings: table entries may carry `columns: {Tableau field: Databricks column}`."""
-    return {
-        str(tableau): str(databricks)
-        for entry in (group_mapping or {}).get("table_mappings", [])
-        for tableau, databricks in (entry.get("columns") or {}).items()
-    }
+    """Column mappings: table entries may carry `columns: {Tableau field: Databricks column}`, and a unit conversion
+    whose expression is just a column (On-Time % -> on_time_pct) pairs those two the same way."""
+    mappings = {}
+    for entry in (group_mapping or {}).get("table_mappings", []):
+        for conversion in entry.get("unit_conversions") or []:
+            plain = _PLAIN_COLUMN.fullmatch(str(conversion.get("target_expression") or ""))
+            if plain and conversion.get("source_field"):
+                mappings[str(conversion["source_field"])] = plain.group(1)
+        mappings.update({str(tableau): str(databricks) for tableau, databricks in (entry.get("columns") or {}).items()})
+    return mappings
 
 
 def locate_extracts(manifest: dict[str, Any], inventory: dict[str, Any]) -> list[dict[str, Any]]:

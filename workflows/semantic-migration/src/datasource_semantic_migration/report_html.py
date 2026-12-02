@@ -11,6 +11,8 @@ from html import escape
 from typing import Any
 
 from .action_items import plain_language
+from .measure_details import render_measure_details
+from .sql_format import sql_html
 from .source_systems import source_label
 
 STATUS_STYLE = {
@@ -74,6 +76,7 @@ p{margin:0}code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overfl
 .category.danger h4{color:var(--danger)}.category.warning h4{color:var(--warning)}.category.info h4{color:var(--info)}
 .category-head .count{display:inline-block;margin-left:6px;padding:0 7px;border-radius:999px;background:var(--muted-bg);color:var(--muted);font-size:12px}
 .why{color:var(--muted);font-size:13px;margin-top:4px}
+.help{color:var(--muted);cursor:help;text-decoration:none;border:0;margin-left:4px}
 .items{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:10px}
 .items li{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:4px}
 .item-head{display:flex;justify-content:space-between;gap:12px;align-items:center}
@@ -81,6 +84,8 @@ p{margin:0}code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overfl
 .detail{color:#33454b;font-size:13px}
 .names{display:flex;flex-wrap:wrap;gap:4px}.names span{background:var(--muted-bg);border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:12px}
 .items code{display:block;background:var(--muted-bg);border-radius:6px;padding:6px 8px}
+pre.sql{margin:4px 0;padding:0;overflow:auto;max-height:28rem}pre.sql code{white-space:pre;overflow-wrap:normal}
+details.sql summary{cursor:pointer;color:#5d6b70;font-size:12px;margin-top:4px}
 .todo{font-size:13px;color:#33454b}.todo b{color:var(--ink);font-weight:600}
 .options{margin:4px 0 0 18px;font-size:13px;color:#33454b}.decision{font-size:13px;background:#eef6ff;border-radius:6px;padding:6px 8px}.edit-label{font-size:12px;color:var(--muted);margin-top:4px}
 .none{color:var(--muted)}
@@ -125,13 +130,18 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def _help(text: str | None) -> str:
+    """An (i) that shows what a stage or gate asks when the pointer rests on it."""
+    return f"<abbr class='help' title='{escape(text, quote=True)}'>ⓘ</abbr>" if text else ""
+
+
 def _stage_strip(gate: dict[str, Any]) -> str:
     cells = []
     for stage in gate.get("stages", []):
         mark, tone = STAGE_STYLE.get(stage["status"], ("?", "muted"))
         cells.append(
             f"<div class='stage {tone}' title='{escape(stage['summary'], quote=True)}'>"
-            f"<span class='mark'>{mark}</span><span class='label'>{escape(stage['label'])}</span>"
+            f"<span class='mark'>{mark}</span><span class='label'>{escape(stage['label'])}{_help(stage.get('help'))}</span>"
             f"<span class='state'>{STAGE_TEXT.get(stage['status'], stage['status'])}</span></div>"
         )
     return f"<div class='stages'>{''.join(cells)}</div>"
@@ -163,11 +173,18 @@ def _action_items(action_groups: dict[str, Any] | None, legacy_actions: list[dic
                 else ""
             )
             + f"<p class='detail'>{escape(str(item['detail']))}</p>"
-            + (f"<code>{escape(str(item['expression']))}</code>" if item.get("expression") and not item.get("suggested_edit") else "")
+            + (sql_html(str(item["expression"])) if item.get("expression") and not item.get("suggested_edit") else "")
             + _suggested_edit_html(item.get("suggested_edit"))
-            + f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p>"
+            + "".join(sql_html(block.get("sql"), block.get("label")) for block in item.get("sql") or [])
+            + (f"<p class='todo'><b>{escape(str(item['question']))}</b></p>" if item.get("question")
+               else f"<p class='todo'><b>What to do:</b> {escape(str(item['what_to_do']))}</p>")
             + (
-                "<ol class='options'>" + "".join(f"<li>{escape(_option_label(option))}</li>" for option in item["options"]) + "</ol>"
+                "<ol class='options'>" + "".join(
+                    f"<li>{escape(_option_label(option))}"
+                    + (f"<br><small>{escape(str(option['effect']))}</small>" if isinstance(option, dict) and option.get("effect") else "")
+                    + "</li>"
+                    for option in item["options"]
+                ) + "</ol>"
                 if item.get("options")
                 else ""
             )
@@ -189,7 +206,7 @@ DECISION_TEXT = {
     "DECIDED": "waiting for Repair and recheck",
     "ROLLED_BACK": "not kept: it broke a measure whose numbers matched before",
     "STALE": "not applied: it does not fit the Metric View as it is; decide again",
-    "DRAFT_READY": "Genie Code drafted a fix; review it in the App",
+    "DRAFT_READY": "Genie Code suggested a fix; review it in the App",
 }
 
 
@@ -218,9 +235,8 @@ def _suggested_edit_html(edit: dict[str, Any] | None) -> str:
     """The current expression and the one to replace it with."""
     if not edit:
         return ""
-    return (
-        f"<p class='edit-label'>Current expression</p><code>{escape(str(edit.get('current') or '—'))}</code>"
-        f"<p class='edit-label'>Suggested expression</p><code>{escape(str(edit.get('suggested')))}</code>"
+    return sql_html(str(edit.get("current") or "—"), "Current expression") + sql_html(
+        str(edit.get("suggested")), "Suggested expression"
     )
 
 
@@ -267,10 +283,12 @@ def _group_html(group: dict[str, Any], workspace_url: str | None = None) -> str:
 
     stage_rows = [
         [
-            f"<strong>{escape(stage['label'])}</strong>",
+            f"<strong>{escape(stage['label'])}</strong>{_help(stage.get('help'))}",
             _pill(STAGE_TEXT.get(stage["status"], stage["status"]), STAGE_STYLE.get(stage["status"], ("", "muted"))[1]),
             escape(stage["summary"])
-            + (f"<br><span class='why'>Next: {escape(stage['next_step'])}</span>" if stage.get("next_step") and stage["status"] != "PASS" else ""),
+            + (f"<br><span class='why'>Next: {escape(stage['next_step'])}</span>" if stage.get("next_step") and stage["status"] != "PASS" else "")
+            # The measures behind the stage's numbers.
+            + render_measure_details(stage.get("details"), group.get("measure_breakdown")),
         ]
         for stage in gate.get("stages", [])
     ]

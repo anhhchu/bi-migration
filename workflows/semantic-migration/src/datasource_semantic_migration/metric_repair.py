@@ -470,6 +470,51 @@ def _coverage_and_gates(
     return coverage, blocking, gates
 
 
+def _readiness(gates: dict[str, bool], blocking: list[dict[str, Any]], relationship_blockers: list[dict[str, Any]]) -> str:
+    if all(gates.values()):
+        return "READY"
+    if relationship_blockers or any(item["status"] == "BLOCKED_UNRESOLVED_MAPPING" for item in blocking):
+        return "BLOCKED_EVIDENCE"
+    return "NEEDS_REPAIR"
+
+
+def recount(
+    evaluation: dict[str, Any], parity: dict[str, Any] | None, scorecards: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """The evaluation with coverage, blocking findings, gates, and readiness counted again from its scorecards (or
+    the scorecards given), with today's rules."""
+    scorecards = evaluation.get("scorecards") or [] if scorecards is None else scorecards
+    relationship_blockers = evaluation.get("relationship_blockers") or []
+    coverage, blocking, gates = _coverage_and_gates(
+        scorecards, relationship_blockers, {**DEFAULT_POLICY, **(evaluation.get("policy") or {})}, parity
+    )
+    return {**evaluation, "scorecards": scorecards, "blocking_findings": blocking, "coverage": coverage, "gates": gates,
+            "readiness": _readiness(gates, blocking, relationship_blockers)}
+
+
+def with_number_check(evaluation: dict[str, Any] | None, parity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The evaluation with the latest number check's verdict: a measure it marked as a value mismatch that the latest
+    check matches passes, and coverage, blocking findings, gates, and readiness follow. The evaluation may predate
+    the check, or today's comparison rule."""
+    outcomes = {normalized_name(item.get("measure")): item for item in (parity or {}).get("outcomes") or []}
+    if not evaluation or not evaluation.get("scorecards") or not outcomes:
+        return evaluation
+    scorecards, changed = [], False
+    for card in evaluation["scorecards"]:
+        outcome = outcomes.get(normalized_name(card.get("target_name") or card.get("source_name")))
+        if (
+            card.get("status") == "FAILED_VALUE" and "VALUE_MISMATCH" in (card.get("failure_codes") or [])
+            and outcome and outcome.get("status") in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}
+        ):
+            card = {
+                **card, "status": outcome["status"], "repair_route": "NONE", "number_check": outcome,
+                "failure_codes": [code for code in card.get("failure_codes") or [] if code != "VALUE_MISMATCH"],
+            }
+            changed = True
+        scorecards.append(card)
+    return recount(evaluation, parity, scorecards) if changed else evaluation
+
+
 def with_removals(
     evaluation: dict[str, Any], removed: Iterable[str], parity: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -485,12 +530,19 @@ def with_removals(
         else card
         for card in evaluation["scorecards"]
     ]
-    coverage, blocking, gates = _coverage_and_gates(
-        scorecards, evaluation.get("relationship_blockers") or [], {**DEFAULT_POLICY, **(evaluation.get("policy") or {})}, parity
-    )
-    readiness = "READY" if all(gates.values()) else evaluation.get("readiness")
-    return {**evaluation, "scorecards": scorecards, "blocking_findings": blocking, "coverage": coverage, "gates": gates,
-            "readiness": readiness}
+    return recount(evaluation, parity, scorecards)
+
+
+def current_evaluation(
+    evaluation: dict[str, Any] | None, parity: dict[str, Any] | None, removed: Iterable[str] = ()
+) -> dict[str, Any] | None:
+    """A saved evaluation as the reports count it now: with the latest number check's verdicts, the measures people
+    removed since, and coverage, gates, and readiness recounted with today's rules (an evaluation keeps the rules of
+    the run that wrote it, such as an older translation coverage)."""
+    if not evaluation or not evaluation.get("scorecards"):
+        return evaluation
+    current = with_removals(with_number_check(evaluation, parity), removed, parity)
+    return current if current is not evaluation else recount(evaluation, parity)
 
 
 def evaluate_candidate(
@@ -648,18 +700,9 @@ def evaluate_candidate(
         )
     coverage, blocking, gates = _coverage_and_gates(scorecards, relationship_blockers, policy, parity)
     deterministic_repairs = any(item["repair_route"] == "DETERMINISTIC_METRIC_PATCH" for item in blocking)
-    blocked_evidence = bool(relationship_blockers) or any(
-        item["status"] == "BLOCKED_UNRESOLVED_MAPPING" for item in blocking
-    )
-    # A mapping or relationship blocker stops the attempt anyway, so Genie output would be discarded.
     decision = genie_decision(scorecards, blocking, relationship_blockers)
     needs_genie = decision["use_genie"]
-    if all(gates.values()):
-        readiness = "READY"
-    elif blocked_evidence:
-        readiness = "BLOCKED_EVIDENCE"
-    else:
-        readiness = "NEEDS_REPAIR"
+    readiness = _readiness(gates, blocking, relationship_blockers)
     signature_basis = [
         {"metric_id": item["metric_id"], "status": item["status"], "failure_codes": item["failure_codes"]}
         for item in scorecards
@@ -805,10 +848,49 @@ def _why_genie(scorecard: dict[str, Any]) -> str:
     return "Its failure has no deterministic fix."
 
 
+def automatic_genie_findings(scorecards: list[dict[str, Any]], blocking: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the automatic repair asks Genie Code about: every open issue a Metric View change could settle, each
+    with what to do (`ask`), so people only review what Genie Code could not settle, with its note as evidence.
+
+    A failing measure with no safe rewrite: fix it. Numbers that differ from a complex reference (which the check may
+    have misread): read the source formula, fix the Metric View only where it does not follow it, and say which side
+    is right. A measure the import left out: build it if a Metric View can hold it without changing any number.
+    Never: what a person decided (routed NONE), a shape no Metric View can hold, or a measure that needs a mapping.
+    """
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for card in [*blocking, *scorecards]:
+        key = str(card.get("metric_id") or card.get("source_name") or "")
+        if not key or key in seen:
+            continue
+        route, status = card.get("repair_route"), card.get("status")
+        if card.get("kept_by_person") or route == "NONE":
+            continue  # A person decided on it.
+        if route == "GENIE_PATCH":
+            ask = f"Fix it. {_why_genie(card)}"
+        elif route == "HUMAN_DECISION" and "VALUE_MISMATCH" in (card.get("failure_codes") or []):
+            ask = (
+                f"Its numbers differ from the Tableau extract ({_first_difference(card)}), and the reference comes from "
+                "a complex formula that the check may have misread. Read the Tableau formula: fix the Metric View only "
+                "where it does not follow it, and say in your note which side is right."
+            )
+        elif status == "EXCLUDED_BY_IMPORT" and route == "HUMAN_DECISION":
+            ask = (
+                "The import left it out with a reason. Build it only if a Metric View can hold it without changing "
+                "any number; otherwise say why in your note."
+            )
+        else:
+            continue
+        seen.add(key)
+        found.append({**card, "repair_route": "GENIE_PATCH", "ask": ask})
+    return found
+
+
 def genie_decision(
     scorecards: list[dict[str, Any]], blocking: list[dict[str, Any]], relationship_blockers: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Whether to ask Genie for a repair, with the reason for every measure involved."""
+    """Whether the automatic repair asks Genie Code, with the reason for every measure involved. Genie Code gets every
+    open issue it could settle (automatic_genie_findings); a mapping problem holds back only the measures it is about."""
     def item(scorecard: dict[str, Any], why: str) -> dict[str, Any]:
         return {"measure": scorecard.get("source_name"), "failure_codes": scorecard.get("failure_codes", []), "why": why}
 
@@ -821,42 +903,26 @@ def genie_decision(
         )
         target = rewrite.get("target") or (scorecard.get("target") or {}).get("expr")
         deterministic.append(item(scorecard, f"Rewritten by the code: `{target}` → `{rewrite.get('suggested') or 'SUM(...)'}`."))
-    candidates = [item(scorecard, _why_genie(scorecard)) for scorecard in blocking if scorecard.get("repair_route") == "GENIE_PATCH"]
-    mapping_blockers = [scorecard for scorecard in blocking if scorecard.get("status") == "BLOCKED_UNRESOLVED_MAPPING"]
-    def waiting_reason(scorecard: dict[str, Any]) -> str:
-        if scorecard.get("status") == "EXCLUDED_BY_IMPORT":
-            return "Left out by the import with a reason; a person decides."
-        if "VALUE_MISMATCH" in scorecard.get("failure_codes", []):
-            return (
-                f"Its numbers differ from the Tableau extract ({_first_difference(scorecard)}), but the reference comes "
-                "from a complex formula (nested calculations, parameters, or dates), which the translation may get "
-                "wrong. A person compares both SQL expressions in the report and decides which side is right."
-            )
-        return "Needs a person's decision, not a repair."
-
-    waiting = [item(scorecard, waiting_reason(scorecard)) for scorecard in scorecards if scorecard.get("repair_route") == "HUMAN_DECISION"]
+    candidates = [item(card, card["ask"]) for card in automatic_genie_findings(scorecards, blocking)]
     blocked_by = [str(entry.get("name") or "relationship") for entry in relationship_blockers] + [
-        f"{scorecard.get('source_name')} (unmapped datasource)" for scorecard in mapping_blockers
+        f"{scorecard.get('source_name')} (unmapped datasource)"
+        for scorecard in blocking if scorecard.get("status") == "BLOCKED_UNRESOLVED_MAPPING"
     ]
-    if candidates and blocked_by:
-        use_genie = False
-        summary = (
-            f"Genie not used: {len(candidates)} measure(s) would need it, but {', '.join(blocked_by[:3])}"
-            f"{' and more' if len(blocked_by) > 3 else ''} must be fixed in the mapping first; this attempt stops anyway, "
-            "so Genie's patch would be discarded."
-        )
-    elif candidates:
-        use_genie = True
+    waiting = [
+        item(card, "Needs the table mapping first.") for card in blocking if card.get("status") == "BLOCKED_UNRESOLVED_MAPPING"
+    ]
+    if candidates:
         names = ", ".join(str(entry["measure"]) for entry in candidates[:3]) + (", …" if len(candidates) > 3 else "")
-        summary = f"Genie used for {len(candidates)} measure(s) that have no deterministic fix: {names}."
+        summary = f"Genie Code asked about {len(candidates)} measure(s): {names}." + (
+            f" {', '.join(blocked_by[:3])}{' and more' if len(blocked_by) > 3 else ''} wait for the table mapping."
+            if blocked_by else ""
+        )
     elif deterministic:
-        use_genie = False
-        summary = f"Genie not needed: the code rewrites all {len(deterministic)} fixable measure(s) itself."
+        summary = f"Genie Code not needed: the code rewrites all {len(deterministic)} fixable measure(s) itself."
     else:
-        use_genie = False
-        summary = "Genie not needed: no measure has a failure that repair can fix."
+        summary = "Genie Code not needed: no measure has an issue a Metric View change could settle."
     return {
-        "use_genie": use_genie,
+        "use_genie": bool(candidates),
         "summary": summary,
         "genie_items": candidates,
         "deterministic_items": deterministic,
@@ -984,8 +1050,9 @@ def apply_metric_patch(metric_view: dict[str, Any], patch: dict[str, Any]) -> di
     """Apply patch operations; any operation that does not match the Metric View as it is raises ValueError.
 
     set_measure_expression (measure, before, after) and, from people's decisions, remove_field (name, before
-    optional: a measure or dimension), rename_measure (measure, after_name), add_measure (measure, after), and
-    set_filter (before, after). before
+    optional: a measure or dimension), rename_measure (measure, after_name), add_measure (measure, after),
+    add_dimension (name, after),
+    set_filter (before, after), and restore_field (section, item, position: a removed field put back). before
     is the expression the patch expects to replace, so a patch written for an older Metric View is never applied.
     """
     updated = copy.deepcopy(metric_view)
@@ -1030,6 +1097,20 @@ def apply_metric_patch(metric_view: dict[str, Any], patch: dict[str, Any]) -> di
             if not name or name in taken or not str(operation.get("after") or "").strip():
                 raise ValueError(f"Patch cannot add measure {name!r}: no name or expression, or the name is used")
             updated.setdefault("measures", []).append({"name": name, "expr": str(operation["after"]).strip()})
+        elif op == "add_dimension":
+            name = str(operation.get("name") or "").strip()
+            taken = {str(item.get("name")) for key in ("measures", "dimensions") for item in updated.get(key) or []}
+            if not name or name in taken or not str(operation.get("after") or "").strip():
+                raise ValueError(f"Patch cannot add dimension {name!r}: no name or expression, or the name is used")
+            updated.setdefault("dimensions", []).append({"name": name, "expr": str(operation["after"]).strip()})
+        elif op == "restore_field":
+            section, item = operation.get("section"), operation.get("item") or {}
+            name = str(item.get("name") or "").strip()
+            taken = {str(field.get("name")) for key in ("measures", "dimensions") for field in updated.get(key) or []}
+            if section not in {"measures", "dimensions"} or not name or name in taken:
+                raise ValueError(f"Patch cannot put back {name!r}: it has no name, or the name is used")
+            fields = updated.setdefault(section, [])
+            fields.insert(min(int(operation.get("position", len(fields))), len(fields)), copy.deepcopy(item))
         elif op == "set_filter":
             if str(updated.get("filter") or "").strip() != str(operation.get("before") or "").strip():
                 raise ValueError("Patch precondition failed for the Metric View filter")

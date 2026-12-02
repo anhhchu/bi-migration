@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { DocsDialog, type AppDocument } from './DocsDialog';
 import { ItemDecision, RecheckBar, type DecisionContext } from './ActionDecisions';
 import {
   MappingEditor,
+  RebuildGroupButton,
   type MappingChange,
   type MappingContext,
   type MappingEdit,
+  type MappingRequest,
   type TableMapping,
 } from './MappingEditor';
+import { changesForItem, mappingChangeFor, type ColumnRead, type MappingFix } from './lib/mapping';
+import { MeasureDetails, MeasureDetailsToggle, type BucketRef, type MeasureBucket } from './MeasureDetails';
+import { isOutdatedReport, missingReportParts } from './lib/report-version';
+import { SqlBlock } from './SqlBlock';
 import {
   latestByItem,
   withSavedDecisions,
@@ -255,14 +261,20 @@ type GateStage = {
   status: 'PASS' | 'WARN' | 'FAIL' | 'NOT_RUN';
   summary: string;
   next_step?: string | null;
+  // What the stage asks, for the (i) beside its name (newer reports).
+  help?: string;
   measures?: Array<{ name: string; additivity: string; basis: string; expression: string }>;
   tables?: Array<{ table: string; grain?: string | null }>;
+  // The measures behind the stage's numbers, by bucket of the review's measure_breakdown.
+  details?: BucketRef[];
 };
 
 type ActionItem = {
   title: string;
   detail: string;
   what_to_do: string;
+  // What the person answers (newer reports); each option says what it does.
+  question?: string;
   blocking: boolean;
   expression?: string | null;
   names?: string[];
@@ -275,6 +287,12 @@ type ActionItem = {
   decision?: Decision | null;
   // For a Metric View edit: the current expression and the one to replace it with.
   suggested_edit?: { current: string; suggested: string } | null;
+  // For an item about the column a BI column reads: where to change it in the table mapping.
+  mapping_fix?: MappingFix | null;
+  // Settled by a person's decision: shown under its group with the decision, to change or undo.
+  settled?: boolean;
+  // SQL behind the item (the Metric View expression, the reference from the BI formula), laid out by the report.
+  sql?: Array<{ label: string; sql: string }>;
 };
 
 type ActionGroups = {
@@ -286,124 +304,229 @@ type ActionGroups = {
     blocking: boolean;
     items: ActionItem[];
   }>;
+  // Every group's label, owner, and why, in order (newer reports): a group whose items are all decided is shown too.
+  categories?: Array<{ category: string; label: string; owner: string; why_human: string }>;
   automatic: Array<{ title: string; detail: string; names?: string[] }>;
   dashboard_only?: Array<{ title: string; detail: string; names?: string[] }>;
-  // Items settled by people's decisions.
-  decided?: Array<{
-    id: string;
-    // None for a decision whose item the latest run no longer reports (an applied edit, work done outside).
-    category?: string | null;
-    title: string;
-    names?: string[];
-    detail: string;
-    decision: Decision;
-  }>;
+  // Items settled by people's decisions (newer reports keep the whole item).
+  decided?: Array<
+    Partial<ActionItem> & {
+      id: string;
+      // None for a decision whose item the latest run no longer reports (an applied edit, work done outside).
+      category?: string | null;
+      title: string;
+      names?: string[];
+      detail: string;
+      decision: Decision;
+    }
+  >;
   blocking_count: number;
   review_count: number;
 };
 
+/** Mapping changes saved for an action item, waiting for a rebuild, with the button that starts it. */
+function MappingChangeNote({
+  lines,
+  rebuild,
+}: {
+  lines: string[];
+  rebuild?: () => Promise<{ runUrl?: string | null }>;
+}) {
+  return (
+    <div className="action-mapping-fix">
+      <small>Saved in Table mapping: {lines.join('; ')}. Rebuild this group to apply it.</small>
+      {rebuild ? <RebuildGroupButton rebuild={rebuild} /> : null}
+    </div>
+  );
+}
+
 function ActionGroupsView({
   actionGroups,
   decisionContext,
+  onOpenMapping,
+  mappingChange,
+  mappingChanges = [],
+  reportGeneratedAt,
+  onRebuild,
+  part = 'review',
 }: {
   actionGroups: ActionGroups;
   decisionContext?: DecisionContext;
+  // Opens Table mapping for an item, on the table or column it is about (null: the list of tables).
+  onOpenMapping?: (fix: MappingFix | null, item: { id?: string; title: string; question?: string }) => void;
+  // Mapping changes saved for items since the report was built, and the rebuild that applies them.
+  mappingChanges?: MappingChange[];
+  reportGeneratedAt?: string;
+  onRebuild?: () => Promise<{ runUrl?: string | null }>;
+  // Human review (with Dashboard only and Handled automatically), or Sign-off, shown last on the page.
+  part?: 'review' | 'sign_off';
+  // The column a person chose for it in the mapping, when a rebuild has not applied it yet.
+  mappingChange?: (fix: MappingFix) => string | null;
 }) {
-  // Decisions saved since the report was built count at once; the report refresh Job catches the files up.
+  // Decisions saved since the report was built count at once; the report refresh Job catches the files up. Decided
+  // items stay under their group, with their decision.
+  const view = withSavedDecisions<ActionItem, ActionGroups>(actionGroups, decisionContext?.decisions);
   const latest = latestByItem(decisionContext?.decisions);
-  actionGroups = decisionContext ? withSavedDecisions(actionGroups, decisionContext.decisions) : actionGroups;
+  const review = view.groups.filter((group) => group.category !== 'sign_off');
+  const signOff = view.groups.filter((group) => group.category === 'sign_off');
+  const nameCount = (items: Array<{ names?: string[] }>) =>
+    items.reduce((total, item) => total + (item.names?.length ?? 1), 0);
+  const reviewItems = review.flatMap((group) => group.items);
+  const settledCount = nameCount(reviewItems.filter((item) => item.settled));
+  // Human review counts its own items; Certify for production is counted under Sign-off.
+  const openReview = reviewItems.filter((item) => !item.settled);
+  const blockingCount = openReview.filter((item) => item.blocking).length;
+  const reviewCount = openReview.length - blockingCount;
+
+  const itemView = (item: ActionItem) => (
+    <li key={item.id ?? item.title} className={item.settled ? 'action-item--settled' : undefined}>
+      <div className="action-group__title">
+        <span>{item.title}</span>
+        {item.blocking && !item.settled ? <StatusBadge status="BLOCKING" /> : null}
+      </div>
+      {(item.names?.length ?? 0) > 1 ? (
+        <div className="action-names">
+          {item.names?.map((name) => (
+            <span key={name}>{name}</span>
+          ))}
+        </div>
+      ) : null}
+      <p>{item.detail}</p>
+      {item.settled ? null : item.suggested_edit ? (
+        <div className="action-edit">
+          <SqlBlock label="Current expression" sql={item.suggested_edit.current || '—'} />
+          <SqlBlock label="Suggested expression" sql={item.suggested_edit.suggested} />
+        </div>
+      ) : item.expression ? (
+        <SqlBlock sql={item.expression} />
+      ) : null}
+      {item.settled
+        ? null
+        : item.sql?.map((block) => <SqlBlock key={block.label} label={block.label} sql={block.sql} />)}
+      {item.settled ? null : item.question ? (
+        <small className="action-question">{item.question}</small>
+      ) : (
+        <small>What to do: {item.what_to_do}</small>
+      )}
+      {item.settled
+        ? null
+        : (() => {
+            // Changes saved for this item since the report was built; else a change to the column it is about.
+            const saved = changesForItem(mappingChanges, item.id, reportGeneratedAt);
+            const column = item.mapping_fix ? mappingChange?.(item.mapping_fix) : null;
+            const lines = saved.length
+              ? saved
+              : column && item.mapping_fix
+                ? [`${item.mapping_fix.column} reads ${column}`]
+                : [];
+            return lines.length ? <MappingChangeNote lines={lines} rebuild={onRebuild} /> : null;
+          })()}
+      {/* Items from a report written before decisions existed have no id and plain-text options. */}
+      {decisionContext && item.id ? (
+        <ItemDecision
+          item={item}
+          latest={latest.get(item.id) ?? item.decision ?? undefined}
+          context={decisionContext}
+          onMap={onOpenMapping ? () => onOpenMapping(item.mapping_fix ?? null, item) : undefined}
+        />
+      ) : item.options?.length ? (
+        <ol className="action-options">
+          {(item.options as Array<DecisionOption | string>).map((option) => {
+            const label = typeof option === 'string' ? option : option.label;
+            return <li key={label}>{label}</li>;
+          })}
+        </ol>
+      ) : null}
+    </li>
+  );
+  const groupView = (group: (typeof view.groups)[number]) => {
+    const open = group.items.filter((item) => !item.settled);
+    const decided = group.items.filter((item) => item.settled);
+    return (
+      <section key={group.category} className={group.blocking ? 'action-group action-group--blocking' : 'action-group'}>
+        <header>
+          <h4>
+            {group.label}
+            <span className="action-group__count">{nameCount(open)}</span>
+            {decided.length ? <span className="action-group__decided">{nameCount(decided)} decided</span> : null}
+          </h4>
+          <span className="action-group__owner">{group.owner}</span>
+        </header>
+        <p className="action-group__why">
+          <strong>Who:</strong> {group.owner}. <strong>Why a person is needed:</strong> {group.why_human}
+        </p>
+        <ul>
+          {open.map(itemView)}
+          {decided.map(itemView)}
+        </ul>
+      </section>
+    );
+  };
+
+  if (part === 'sign_off') {
+    // The card is titled Sign-off: its items and who signs, without a second heading.
+    const items = signOff.flatMap((group) => group.items);
+    return items.length ? (
+      <div className="action-groups">
+        <p className="action-group__why">
+          <strong>Who:</strong> {signOff[0].owner}. {signOff[0].why_human}
+        </p>
+        <ul>{items.map(itemView)}</ul>
+      </div>
+    ) : null;
+  }
   return (
     <div className="action-groups">
-      <p className="action-groups__summary">
-        {actionGroups.blocking_count} blocking · {actionGroups.review_count} to review
-      </p>
-      {decisionContext ? <RecheckBar context={decisionContext} /> : null}
-      {actionGroups.groups.map((group) => (
-        <section
-          key={group.category}
-          className={group.blocking ? 'action-group action-group--blocking' : 'action-group'}
-        >
-          <header>
-            <h4>
-              {group.label}
-              <span className="action-group__count">
-                {group.items.reduce((total, item) => total + (item.names?.length ?? 1), 0)}
-              </span>
-            </h4>
-            <span className="action-group__owner">{group.owner}</span>
-          </header>
-          <p className="action-group__why">
-            <strong>Who:</strong> {group.owner}. <strong>Why a person is needed:</strong> {group.why_human}
-          </p>
-          <ul>
-            {group.items.map((item) => (
-              <li key={item.id ?? item.title}>
-                <div className="action-group__title">
-                  <span>{item.title}</span>
-                  {item.blocking ? <StatusBadge status="BLOCKING" /> : null}
-                </div>
-                {(item.names?.length ?? 0) > 1 ? (
-                  <div className="action-names">
-                    {item.names?.map((name) => (
-                      <span key={name}>{name}</span>
-                    ))}
+      <section className="human-review">
+        <header className="human-review__header">
+          <h4>Human review</h4>
+          <span>
+            {blockingCount} blocking · {reviewCount} to review
+            {settledCount ? ` · ${settledCount} decided` : ''}
+          </span>
+        </header>
+        {review.length ? review.map(groupView) : <p className="action-groups__summary">Nothing needs a person.</p>}
+        {view.decided.length ? (
+          <section className="action-group action-group--changes">
+            <header>
+              <h4>
+                Changes made by decisions
+                <span className="action-group__count">{nameCount(view.decided)}</span>
+              </h4>
+            </header>
+            <p className="action-group__why">
+              Changes your decisions made to the Metric View. Undo one to put it back on the next Repair and recheck.
+            </p>
+            <ul>
+              {view.decided.map((entry) => (
+                <li key={entry.id}>
+                  <div className="action-group__title">
+                    <span>{(entry.names ?? [entry.title]).join(', ')}</span>
                   </div>
-                ) : null}
-                <p>{item.detail}</p>
-                {item.suggested_edit ? (
-                  <div className="action-edit">
-                    <span>Current expression</span>
-                    <code className="action-expression">{item.suggested_edit.current || '—'}</code>
-                    <span>Suggested expression</span>
-                    <code className="action-expression">{item.suggested_edit.suggested}</code>
-                  </div>
-                ) : item.expression ? (
-                  <code className="action-expression">{item.expression}</code>
-                ) : null}
-                <small>What to do: {item.what_to_do}</small>
-                {/* Items from a report written before decisions existed have no id and plain-text options. */}
-                {decisionContext && item.id ? (
-                  <ItemDecision
-                    item={item}
-                    latest={latest.get(item.id) ?? item.decision ?? undefined}
-                    context={decisionContext}
-                  />
-                ) : item.options?.length ? (
-                  <ol className="action-options">
-                    {(item.options as Array<DecisionOption | string>).map((option) => {
-                      const label = typeof option === 'string' ? option : option.label;
-                      return <li key={label}>{label}</li>;
-                    })}
-                  </ol>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-      {actionGroups.decided?.length ? (
-        <details className="action-automatic">
-          <summary>
-            Decided · {actionGroups.decided.reduce((count, item) => count + (item.names?.length ?? 1), 0)} (settled by
-            people&apos;s decisions)
-          </summary>
-          <ul>
-            {actionGroups.decided.map((item) => (
-              <li key={item.id}>
-                <strong>{(item.names ?? [item.title]).join(', ')}</strong>: {item.decision.label} (
-                {item.decision.decided_by}, {item.decision.decided_at.slice(0, 10)})
-                {item.decision.note ? ` — ${item.decision.note}` : ''}
-                {item.category === null ? <small> {item.detail}</small> : null}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
+                  {entry.category === null ? <p>{entry.detail}</p> : null}
+                  {decisionContext ? (
+                    <ItemDecision
+                      item={{ id: entry.id, kind: entry.decision.kind, title: entry.title, names: entry.names }}
+                      latest={latest.get(entry.id) ?? entry.decision}
+                      context={decisionContext}
+                    />
+                  ) : (
+                    <small>
+                      {entry.decision.label} ({entry.decision.decided_by}, {entry.decision.decided_at.slice(0, 10)})
+                    </small>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+        {decisionContext ? <RecheckBar context={decisionContext} /> : null}
+      </section>
       {actionGroups.dashboard_only?.length ? (
         <details className="action-automatic">
           <summary>
-            Dashboard only · {actionGroups.dashboard_only.reduce((count, item) => count + (item.names?.length ?? 1), 0)}{' '}
-            (a Metric View cannot express these; rebuild them in the dashboard or accept them as not migrated)
+            Dashboard only · {nameCount(actionGroups.dashboard_only)} (a Metric View can&apos;t hold these; rebuild them
+            in the dashboard)
           </summary>
           <ul>
             {actionGroups.dashboard_only.map((item) => (
@@ -453,7 +576,51 @@ const GATE_STAGE_TEXT: Record<GateStage['status'], string> = {
   NOT_RUN: 'Not run',
 };
 
-function ReleaseGateCard({ gate }: { gate: ReleaseGate }) {
+/** A report an older workflow version wrote: says what is missing and rebuilds it once, on request. */
+function OutdatedReportNotice({
+  missing,
+  rebuild,
+}: {
+  missing: string[];
+  rebuild: () => Promise<{ runUrl?: string | null }>;
+}) {
+  const [state, setState] = useState<{ running?: boolean; runUrl?: string | null; error?: string } | null>(null);
+  const start = async () => {
+    setState({ running: true });
+    try {
+      setState(await rebuild());
+    } catch (error) {
+      setState({ error: error instanceof Error ? error.message : 'The report rebuild did not start.' });
+    }
+  };
+  return (
+    <div className="outdated-report" role="status">
+      <p>
+        <strong>This report is from an older version of the workflow.</strong>{' '}
+        {missing.length ? `Rebuild it to add ${missing.join('; ')}. ` : ''}Rebuilding only rewrites the report (no Genie
+        Code); reload the page when it finishes.
+      </p>
+      <div className="outdated-report__actions">
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => void start()}
+          disabled={state?.running || Boolean(state?.runUrl)}
+        >
+          {state?.running ? 'Starting…' : state?.runUrl ? 'Rebuild started' : 'Rebuild report'}
+        </Button>
+        {state?.runUrl ? (
+          <a href={state.runUrl} target="_blank" rel="noreferrer">
+            View Job run <ExternalLink aria-hidden="true" />
+          </a>
+        ) : null}
+        {state?.error ? <span className="action-decision__error">{state.error}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+function ReleaseGateCard({ gate, breakdown }: { gate: ReleaseGate; breakdown?: MeasureBucket[] }) {
   const contract = gate.stages.find((stage) => stage.key === 'contract');
   return (
     <Card className="workspace-card release-gate-card">
@@ -474,11 +641,15 @@ function ReleaseGateCard({ gate }: { gate: ReleaseGate }) {
               <span className="gate-stage__marker" aria-hidden="true" />
               <div>
                 <div className="gate-stage__title">
-                  <strong>{stage.label}</strong>
+                  <span className="gate-stage__name">
+                    <strong>{stage.label}</strong>
+                    {stage.help ? <InfoTooltip label={stage.label} content={stage.help} /> : null}
+                  </span>
                   <span className="gate-stage__status">{GATE_STAGE_TEXT[stage.status]}</span>
                 </div>
                 <p>{stage.summary}</p>
                 {stage.next_step && stage.status !== 'PASS' ? <small>Next: {stage.next_step}</small> : null}
+                <MeasureDetailsToggle refs={stage.details} breakdown={breakdown} />
               </div>
             </li>
           ))}
@@ -527,7 +698,7 @@ type SemanticGroupReview = {
   // The group's table mapping, its recorded changes, and the BI tables of its datasources.
   mapping?: { table_mappings?: TableMapping[] } | null;
   mappingChanges?: MappingChange[];
-  sourceTables?: Array<{ datasource: string; table: string }>;
+  sourceTables?: Array<{ datasource: string; table: string; columns?: Array<{ name: string; datatype: string }> }>;
   sourceSummary?: {
     grouping_rationale?: string;
     datasource_count?: number;
@@ -540,7 +711,15 @@ type SemanticGroupReview = {
     }>;
   } | null;
   migrationReview?: {
+    // The report shape the workflow wrote (lib/report-version.ts); older reports lack newer parts.
+    report_version?: number;
+    // When the report was built: mapping changes saved since wait for a rebuild.
+    generated_at?: string;
     status?: string;
+    // Every source measure by what happened to it, so each count opens into its measures.
+    measure_breakdown?: MeasureBucket[];
+    // Which Databricks column each BI column reads, as Genie Code built the Metric View.
+    column_reads?: ColumnRead[];
     readiness?: string;
     headline?: string;
     gate?: ReleaseGate;
@@ -581,7 +760,10 @@ type SemanticGroupReview = {
       threshold?: number;
       passed?: boolean;
       gap_count?: number;
+      // The measures behind the gate's numbers, by bucket of measure_breakdown.
+      details?: BucketRef[];
     }>;
+    measure_breakdown?: MeasureBucket[];
     blocking_findings?: Array<{
       source_name?: string;
       status?: string;
@@ -1905,10 +2087,33 @@ function SemanticRunBrowser({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ root }),
             });
-            const payload = (await response.json()) as { runUrl?: string | null; error?: string };
-            if (!response.ok) throw new Error(payload.error ?? 'Repair and recheck did not start.');
+            const payload = (await response.json()) as { runUrl?: string | null; error?: string; detail?: string };
+            if (!response.ok) {
+              throw new Error(
+                [payload.error, payload.detail].filter(Boolean).join(' ') || 'Repair and recheck did not start.'
+              );
+            }
             return { runUrl: payload.runUrl };
           },
+        }
+      : undefined;
+
+  // A report an older workflow version wrote: the report refresh Job rewrites it from the saved files.
+  const rebuildReport =
+    selectedRunId && selectedGroupId && root
+      ? async () => {
+          const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/refresh-report`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ root }),
+          });
+          const payload = (await response.json()) as { runUrl?: string | null; error?: string; detail?: string };
+          if (!response.ok) {
+            throw new Error(
+              [payload.error, payload.detail].filter(Boolean).join(' ') || 'The report rebuild did not start.'
+            );
+          }
+          return { runUrl: payload.runUrl };
         }
       : undefined;
 
@@ -1919,6 +2124,7 @@ function SemanticRunBrowser({
           mapping: groupReview.mapping ?? null,
           changes: groupReview.mappingChanges ?? [],
           sourceTables: groupReview.sourceTables ?? [],
+          columnReads: groupReview.migrationReview?.column_reads ?? [],
           save: async (edit: MappingEdit) => {
             const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/mapping`, {
               method: 'POST',
@@ -1945,8 +2151,12 @@ function SemanticRunBrowser({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ root }),
             });
-            const payload = (await response.json()) as { runUrl?: string | null; error?: string };
-            if (!response.ok) throw new Error(payload.error ?? 'The rebuild did not start.');
+            const payload = (await response.json()) as { runUrl?: string | null; error?: string; detail?: string };
+            if (!response.ok) {
+              throw new Error(
+                [payload.error, payload.detail].filter(Boolean).join(' ') || 'The rebuild did not start.'
+              );
+            }
             return { runUrl: payload.runUrl };
           },
         }
@@ -2242,6 +2452,7 @@ function SemanticRunBrowser({
                 inProgress={groupDisplayStatus(groupReview.group, selectedRun?.status) === 'MIGRATION_IN_PROGRESS'}
                 decisionContext={stage === 3 && !awaitingApproval ? decisionContext : undefined}
                 mappingContext={stage === 3 && !awaitingApproval ? mappingContext : undefined}
+                onRebuildReport={stage === 3 && !awaitingApproval ? rebuildReport : undefined}
               />
             ) : null}
             {!loadingGroup && !groupReview && selectedRun && selectedRun.groups.length === 0 ? (
@@ -2324,6 +2535,7 @@ function SemanticGroupReviewPanel({
   inProgress = false,
   decisionContext,
   mappingContext,
+  onRebuildReport,
 }: {
   review: SemanticGroupReview;
   awaitingApproval?: boolean;
@@ -2331,10 +2543,23 @@ function SemanticGroupReviewPanel({
   inProgress?: boolean;
   decisionContext?: DecisionContext;
   mappingContext?: MappingContext;
+  // Runs the report refresh Job for this group (a report an older workflow version wrote).
+  onRebuildReport?: () => Promise<{ runUrl?: string | null }>;
 }) {
   const migration = review.migrationReview;
   const repair = review.repairReview;
+  // An action item's request to open the table mapping on a column.
+  // Table mapping in a window over the page, for the item a "Pick it in Table mapping" answer came from.
+  const [mappingWindow, setMappingWindow] = useState<{
+    request: MappingRequest | null;
+    item: { id?: string; title: string; question?: string };
+  } | null>(null);
+  const openMapping = (fix: MappingFix | null, item: { id?: string; title: string; question?: string }) =>
+    setMappingWindow({ request: fix?.table ? { ...fix, nonce: Date.now() } : null, item });
   const gates = repair?.coverage_gates ?? [];
+  // The coverage gate whose measures are open under its row.
+  const [openGate, setOpenGate] = useState<string | null>(null);
+  const gateBreakdown = repair?.measure_breakdown ?? migration?.measure_breakdown ?? [];
   const [openReport, setOpenReport] = useState<'migration' | 'repair' | null>(null);
   const reportHtml =
     openReport === 'migration' ? review.reports?.migrationReviewHtml : review.reports?.repairReviewHtml;
@@ -2388,7 +2613,12 @@ function SemanticGroupReviewPanel({
         </CardContent>
       </Card>
 
-      {showResults && migration?.gate ? <ReleaseGateCard gate={migration.gate} /> : null}
+      {showResults && onRebuildReport && isOutdatedReport(migration) ? (
+        <OutdatedReportNotice missing={missingReportParts(migration)} rebuild={onRebuildReport} />
+      ) : null}
+      {showResults && migration?.gate ? (
+        <ReleaseGateCard gate={migration.gate} breakdown={migration.measure_breakdown} />
+      ) : null}
 
       {!showResults ? null : (
         <>
@@ -2416,7 +2646,15 @@ function SemanticGroupReviewPanel({
                     <span>{migration.headline}</span>
                   </div>
                   {migration.action_groups ? (
-                    <ActionGroupsView actionGroups={migration.action_groups} decisionContext={decisionContext} />
+                    <ActionGroupsView
+                      actionGroups={migration.action_groups}
+                      decisionContext={decisionContext}
+                      onOpenMapping={mappingContext?.mapping ? openMapping : undefined}
+                      mappingChange={(fix) => mappingChangeFor(mappingContext?.mapping ?? null, fix)}
+                      mappingChanges={mappingContext?.changes}
+                      reportGeneratedAt={migration.generated_at}
+                      onRebuild={mappingContext?.rebuild}
+                    />
                   ) : (migration.recommended_actions ?? []).length ? (
                     <div className="review-action-list">
                       {migration.recommended_actions?.map((action) => (
@@ -2506,32 +2744,60 @@ function SemanticGroupReviewPanel({
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {gates.map((gate) => (
-                            <TableRow key={gate.metric ?? gate.key ?? gate.label}>
-                              <TableCell>
-                                <strong>{gate.label}</strong>
-                                <small>{gate.definition}</small>
-                              </TableCell>
-                              <TableCell>
-                                {gate.status === 'NOT_RUN' || gate.before === undefined
-                                  ? '—'
-                                  : `${(gate.before * 100).toFixed(1)}%`}
-                                {gate.before_formula ? <small>{gate.before_formula}</small> : null}
-                              </TableCell>
-                              <TableCell>
-                                {gate.status === 'NOT_RUN' || gate.after === undefined
-                                  ? '—'
-                                  : `${(gate.after * 100).toFixed(1)}%`}
-                                {gate.after_formula ? <small>{gate.after_formula}</small> : null}
-                              </TableCell>
-                              <TableCell>
-                                {gate.threshold !== undefined ? `${(gate.threshold * 100).toFixed(1)}%` : '—'}
-                              </TableCell>
-                              <TableCell>
-                                <Badge variant="outline">{gateResult(gate)}</Badge>
-                              </TableCell>
-                            </TableRow>
-                          ))}
+                          {gates.map((gate) => {
+                            const gateKey = gate.metric ?? gate.key ?? gate.label ?? '';
+                            const details = gate.details?.length && gateBreakdown.length ? gate.details : null;
+                            return (
+                              <Fragment key={gateKey}>
+                                <TableRow>
+                                  <TableCell>
+                                    <strong>
+                                      {gate.label}{' '}
+                                      {gate.definition ? (
+                                        <InfoTooltip label={gate.label ?? 'gate'} content={gate.definition} />
+                                      ) : null}
+                                    </strong>
+                                    {details ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        aria-expanded={openGate === gateKey}
+                                        onClick={() => setOpenGate(openGate === gateKey ? null : gateKey)}
+                                      >
+                                        {openGate === gateKey ? 'Hide measures' : 'Show measures'}
+                                      </Button>
+                                    ) : null}
+                                  </TableCell>
+                                  <TableCell>
+                                    {gate.status === 'NOT_RUN' || gate.before === undefined
+                                      ? '—'
+                                      : `${(gate.before * 100).toFixed(1)}%`}
+                                    {gate.before_formula ? <small>{gate.before_formula}</small> : null}
+                                  </TableCell>
+                                  <TableCell>
+                                    {gate.status === 'NOT_RUN' || gate.after === undefined
+                                      ? '—'
+                                      : `${(gate.after * 100).toFixed(1)}%`}
+                                    {gate.after_formula ? <small>{gate.after_formula}</small> : null}
+                                  </TableCell>
+                                  <TableCell>
+                                    {gate.threshold !== undefined ? `${(gate.threshold * 100).toFixed(1)}%` : '—'}
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge variant="outline">{gateResult(gate)}</Badge>
+                                  </TableCell>
+                                </TableRow>
+                                {details && openGate === gateKey ? (
+                                  <TableRow className="measure-details-row">
+                                    <TableCell colSpan={5}>
+                                      <MeasureDetails refs={details} breakdown={gateBreakdown} />
+                                    </TableCell>
+                                  </TableRow>
+                                ) : null}
+                              </Fragment>
+                            );
+                          })}
                         </TableBody>
                       </Table>
                     </div>
@@ -2548,9 +2814,7 @@ function SemanticGroupReviewPanel({
                           <strong>{finding.source_name ?? `Finding ${index + 1}`}</strong>
                           <p>{finding.status ? statusLabel(finding.status) : 'Needs review'}</p>
                           {finding.failure_details?.[0]?.meaning ? <p>{finding.failure_details[0].meaning}</p> : null}
-                          {finding.target?.expr ? (
-                            <code className="action-expression">{finding.target.expr}</code>
-                          ) : null}
+                          {finding.target?.expr ? <SqlBlock sql={finding.target.expr} /> : null}
                           {finding.query_detail?.status === 'FAIL' && finding.query_detail.reason ? (
                             <small className="action-query-error">Query error: {finding.query_detail.reason}</small>
                           ) : null}
@@ -2577,8 +2841,40 @@ function SemanticGroupReviewPanel({
             </CardContent>
           </Card>
           {mappingContext?.mapping ? <MappingEditor context={mappingContext} /> : null}
+          {/* Sign-off last: after the review items, the repair gates, and the table mapping. */}
+          {migration?.action_groups?.groups.some((group) => group.category === 'sign_off') ? (
+            <Card className="workspace-card">
+              <CardHeader>
+                <CardTitle>Sign-off</CardTitle>
+              </CardHeader>
+              <CardContent className="semantic-review-section">
+                <ActionGroupsView actionGroups={migration.action_groups} part="sign_off" />
+              </CardContent>
+            </Card>
+          ) : null}
         </>
       )}
+
+      {mappingContext?.mapping ? (
+        <Dialog open={mappingWindow !== null} onOpenChange={(open) => !open && setMappingWindow(null)}>
+          <DialogContent className="mapping-dialog">
+            <DialogHeader>
+              <DialogTitle>Table mapping · {mappingWindow?.item.title}</DialogTitle>
+              <DialogDescription>{mappingWindow?.item.question}</DialogDescription>
+            </DialogHeader>
+            {mappingWindow ? (
+              <MappingEditor
+                key={mappingWindow.request?.nonce ?? mappingWindow.item.id ?? mappingWindow.item.title}
+                context={mappingContext}
+                request={mappingWindow.request}
+                variant="dialog"
+                forItem={mappingWindow.item}
+                onSaved={() => setMappingWindow(null)}
+              />
+            ) : null}
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
       <Dialog open={openReport !== null} onOpenChange={(open) => !open && setOpenReport(null)}>
         <DialogContent className="semantic-report-dialog">

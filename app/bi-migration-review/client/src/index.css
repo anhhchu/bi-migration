@@ -2507,6 +2507,11 @@ button,
   justify-content: space-between;
   gap: var(--db-space-sm);
 }
+.gate-stage__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .gate-stage__status {
   color: var(--db-neutral-700);
   font-size: 0.75rem;
@@ -2629,11 +2634,25 @@ button,
   gap: 0.375rem;
   align-items: baseline;
 }
+/* What happens after an answer, under its label. */
+.action-decision__effect {
+  display: block;
+  color: var(--db-neutral-700);
+  font-size: 0.75rem;
+}
+.action-decision__form fieldset {
+  gap: 0.5rem;
+}
+/* The question an item asks. */
+.action-question {
+  font-weight: 600;
+}
 .action-decision__input {
   flex-direction: column;
   align-items: stretch !important;
 }
 .action-decision__input input,
+.action-decision__input select,
 .action-decision__input textarea {
   padding: 0.25rem 0.5rem;
   border: 0.0625rem solid var(--db-border);
@@ -2701,10 +2720,67 @@ button,
   align-items: center;
   font-size: 0.8125rem;
 }
-.mapping-editor__column {
+.mapping-editor__picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--db-space-xs);
+}
+.mapping-editor__keys {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem var(--db-space-sm);
+  max-height: 9rem;
+  overflow-y: auto;
+  font-family: var(--db-font-mono);
+  font-size: 0.75rem;
+}
+.mapping-editor__columns {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mapping-editor__column {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) auto minmax(12rem, 1fr) auto;
   gap: var(--db-space-xs);
   align-items: center;
+}
+.mapping-editor__column select {
+  padding: 0.25rem 0.5rem;
+  border: 0.0625rem solid var(--db-border);
+  border-radius: var(--db-radius-sm);
+  font-family: var(--db-font-mono);
+  font-size: 0.75rem;
+}
+.mapping-editor__column--mapped select,
+.mapping-editor__column--proposed select {
+  border-color: var(--db-blue-600);
+}
+.mapping-editor__column--unmatched select {
+  border-color: var(--db-warning);
+}
+.mapping-editor__column--focus {
+  padding: 0.25rem;
+  border-radius: var(--db-radius-sm);
+  background: color-mix(in srgb, var(--db-warning) 14%, white);
+  outline: 0.125rem solid var(--db-warning);
+}
+.action-mapping-fix {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  margin-block: 0.25rem;
+}
+.mapping-editor__field {
+  overflow-wrap: anywhere;
+}
+.mapping-editor__field small {
+  color: var(--db-neutral-700);
+}
+.mapping-editor__warn {
+  color: color-mix(in srgb, var(--db-warning) 55%, black);
 }
 .action-edit {
   display: grid;
@@ -2749,6 +2825,45 @@ button,
   background: var(--db-oat-medium);
   color: var(--db-neutral-700);
   font-size: 0.75rem;
+}
+.action-group__decided {
+  margin-inline-start: var(--db-space-xs);
+  color: var(--db-neutral-700);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+.human-review {
+  display: grid;
+  gap: var(--db-space-md);
+  padding: var(--db-space-md);
+  border: 0.0625rem solid var(--db-border);
+  border-radius: var(--db-radius-md);
+  background: var(--db-oat-light, #f9f7f4);
+}
+.human-review__header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-sm);
+  align-items: baseline;
+  justify-content: space-between;
+}
+.human-review__header h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+.human-review__header span {
+  color: var(--db-neutral-700);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.human-review .action-group {
+  background: white;
+}
+.action-item--settled {
+  opacity: 0.85;
+}
+.action-item--settled .action-group__title span {
+  color: var(--db-neutral-700);
 }
 .action-group__owner {
   color: var(--db-neutral-700);
@@ -3018,4 +3133,106 @@ button,
   .home-eval {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* The measures behind a count: one collapsible list per bucket. */
+.measure-details {
+  display: grid;
+  gap: 0.25rem;
+  margin-block-start: var(--db-space-xs);
+  font-size: 0.8125rem;
+}
+.measure-details__bucket summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.measure-details__bucket summary small {
+  color: var(--db-neutral-700);
+  font-weight: 400;
+}
+.measure-details__bucket--gap summary {
+  color: var(--db-lava-600);
+}
+.measure-details__bucket ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0.5rem;
+  padding-inline-start: 1.25rem;
+}
+.measure-details__values {
+  display: block;
+  color: var(--db-neutral-700);
+}
+.measure-details-toggle {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  margin-block-start: 0.25rem;
+}
+.measure-details-row td {
+  background: var(--db-oat-light);
+}
+
+/* A report an older workflow version wrote. */
+.outdated-report {
+  display: grid;
+  gap: var(--db-space-xs);
+  padding: var(--db-space-sm) var(--db-space-md);
+  border: 0.0625rem solid var(--db-warning);
+  border-radius: var(--db-radius-md);
+  background: color-mix(in srgb, var(--db-warning) 10%, white);
+  font-size: 0.8125rem;
+}
+.outdated-report p {
+  margin: 0;
+}
+.outdated-report__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-sm);
+  align-items: center;
+}
+
+/* SQL as code: the report's line breaks and indentation, scrolling instead of wrapping. */
+.sql-block {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  max-height: 28rem;
+  overflow: auto;
+  border-radius: var(--db-radius-sm);
+  background: var(--db-oat-light);
+  font-family: var(--db-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.sql-block code {
+  white-space: pre;
+}
+.sql-block__labelled {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+.sql-block__label,
+.sql-block__fold summary {
+  color: var(--db-neutral-700);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.sql-block__fold summary {
+  cursor: pointer;
+}
+
+/* Table mapping in a window, opened from an action item. */
+.mapping-dialog {
+  width: min(94vw, 60rem);
+  max-width: 60rem;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.rebuild-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--db-space-sm);
 }

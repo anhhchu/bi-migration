@@ -910,6 +910,34 @@ def _comparable(value: Any) -> Any:
     return number if number is not None else _plain(value)
 
 
+NUMBER_IN_TEXT = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _same_shown_number(left: str, right: str) -> bool:
+    """Whether two written numbers are the same number, one shown with fewer decimals (23 and 23.0 or 23.04; 0.3274
+    and 0.327443), or equal within the numbers' rounding tolerance."""
+    from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+
+    a, b = Decimal(left), Decimal(right)
+    if a == b or math.isclose(float(a), float(b), rel_tol=RELATIVE_TOLERANCE, abs_tol=1e-12):
+        return True
+    shorter, longer = (a, b) if -a.as_tuple().exponent <= -b.as_tuple().exponent else (b, a)
+    places = Decimal(1).scaleb(shorter.as_tuple().exponent)
+    return any(longer.quantize(places, rounding=mode) == shorter for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN))
+
+
+def same_numbers_in_text(candidate: Any, reference: Any) -> bool:
+    """Whether two different texts say the same thing with their numbers written differently: '23% of orders' and
+    '23.0% of orders', '0.3274' and '0.327443'. Every other character must be equal, and each number the same number
+    (shown with more or fewer decimals)."""
+    if not isinstance(candidate, str) or not isinstance(reference, str) or candidate == reference:
+        return False
+    if NUMBER_IN_TEXT.split(candidate) != NUMBER_IN_TEXT.split(reference):
+        return False
+    left, right = NUMBER_IN_TEXT.findall(candidate), NUMBER_IN_TEXT.findall(reference)
+    return len(left) == len(right) and all(_same_shown_number(a, b) for a, b in zip(left, right, strict=True))
+
+
 def values_match(candidate: Any, reference: Any, family: str) -> tuple[bool, bool]:
     """(matches, exactly) for one value pair; nulls and zero totals count as equal.
 
@@ -976,10 +1004,13 @@ def compare_results(
             candidate_value = candidate_by_group.get(group, {}).get(column)
             reference_value = reference_by_group.get(group, {}).get(column)
             matches, is_exact = values_match(candidate_value, reference_value, plan["family"])
-            exact = exact and is_exact
-            if matches and not is_exact:
-                largest = max(largest, relative_difference(candidate_value, reference_value) or 0.0)
             pair = {"group": group, "candidate": _plain(candidate_value), "reference": _plain(reference_value)}
+            if not matches and same_numbers_in_text(pair["candidate"], pair["reference"]):
+                # The same numbers, written differently in a text measure ('23%' and '23.0%'): the same value.
+                matches, is_exact = True, True
+            elif matches and not is_exact:
+                largest = max(largest, relative_difference(candidate_value, reference_value) or 0.0)
+            exact = exact and is_exact
             values.append(pair)
             if not matches:
                 differences.append(pair)
@@ -1030,17 +1061,58 @@ def measure_outcomes(plans: list[dict[str, Any]], comparisons: list[dict[str, di
         elif all(check["status"] == "EXACT" for check in checks):
             status, reason = "PASS_EXACT", None
         else:
-            largest = max((check.get("largest_rounding") or 0.0) for check in checks)
-            status, reason = "PASS_WITH_TOLERANCE", (
-                f"Matches except for a rounding difference of up to {largest:.2g} (relative), for example a ratio the "
-                "Metric View computes in DECIMAL, which Databricks rounds to 6 decimal places."
-            )
-            outcomes.append(
-                {"measure": name, "status": status, "reason": reason, "largest_rounding": largest, "checks": checks, **context}
-            )
+            outcomes.append({**_close_match(name, checks), **context})
             continue
         outcomes.append({"measure": name, "status": status, "reason": reason, "checks": checks, **context})
     return outcomes
+
+
+def _close_match(name: str, checks: list[dict[str, Any]]) -> dict[str, Any]:
+    """A match that is not exact: a rounding difference, for example a ratio computed in DECIMAL."""
+    largest = max((check.get("largest_rounding") or 0.0) for check in checks)
+    return {
+        "measure": name, "status": "PASS_WITH_TOLERANCE", "largest_rounding": largest, "checks": checks, "reason": (
+            f"Matches except for a rounding difference of up to {largest:.2g} (relative), for example a ratio the "
+            "Metric View computes in DECIMAL, which Databricks rounds to 6 decimal places."
+        ),
+    }
+
+
+def with_number_formats(parity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A saved number check with today's rule: a measure whose only differences are numbers a text writes
+    differently ('23%' and '23.0%') matches exactly. Read from the values the check recorded, without running it
+    again; a check that recorded fewer differences than it found is left as it is."""
+    if not parity or not parity.get("outcomes"):
+        return parity
+    outcomes, changed = [], False
+    for outcome in parity["outcomes"]:
+        checks = outcome.get("checks") or []
+        mismatches = [check for check in checks if check.get("status") == "MISMATCH"]
+        if outcome.get("status") != "FAILED_VALUE" or not mismatches or not all(
+            check.get("difference_count") == len(check.get("differences") or [])
+            and all(same_numbers_in_text(pair.get("candidate"), pair.get("reference")) for pair in check["differences"])
+            for check in mismatches
+        ):
+            outcomes.append(outcome)
+            continue
+        rechecked = [
+            {**check, "status": "EXACT" if not check.get("largest_rounding") else "WITHIN_TOLERANCE",
+             "differences": [], "difference_count": 0}
+            if check in mismatches else check
+            for check in checks
+        ]
+        context = {key: value for key, value in outcome.items() if key not in {"status", "reason", "checks", "measure"}}
+        if all(check["status"] == "EXACT" for check in rechecked if check["status"] != "EMPTY"):
+            outcomes.append({**context, "measure": outcome["measure"], "status": "PASS_EXACT", "reason": None, "checks": rechecked})
+        else:
+            outcomes.append({**_close_match(outcome["measure"], rechecked), **context})
+        changed = True
+    if not changed:
+        return parity
+    summary = parity.get("summary") or {}
+    return {**parity, "outcomes": outcomes, "summary": {
+        **summary, **parity_summary(outcomes, available=True, reason=summary.get("reason")),
+    }}
 
 
 def parity_summary(outcomes: list[dict[str, Any]], *, available: bool, reason: str | None = None) -> dict[str, Any]:
@@ -1063,4 +1135,4 @@ def parity_summary(outcomes: list[dict[str, Any]], *, available: bool, reason: s
 def load_parity(group_internal_path: str | Path) -> dict[str, Any] | None:
     """The group's latest number check result, if one ran."""
     path = Path(group_internal_path) / "parity" / "parity-results.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return with_number_formats(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None

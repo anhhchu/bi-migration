@@ -4,12 +4,14 @@ import pytest
 
 from datasource_semantic_migration.action_items import build_action_groups
 from datasource_semantic_migration.decisions import (
+    UNDO,
     decision_patch,
     draft_changes,
     genie_requests,
     intended_changes,
     load_decisions,
     record_outcome,
+    resolves_item,
     save_decisions,
 )
 from datasource_semantic_migration.metric_repair import apply_metric_patch
@@ -60,8 +62,8 @@ def decide(result, title, option_index, *, status="DECIDED", **operation_fields)
 
 def test_an_accepted_item_moves_to_decided_and_an_edit_waits_for_recheck():
     before = actions()
-    keep_returned = decide(before, "Returned", 0)
-    total_days = decide(before, "Days to Ship", 1)
+    keep_returned = decide(before, "Returned", 1)  # Keep it as it is.
+    total_days = decide(before, "Days to Ship", 0)  # Fix it: total it with SUM.
     after = actions({"decisions": [keep_returned, total_days]})
 
     assert [entry["title"] for entry in after["decided"]] == ["Returned"]
@@ -76,7 +78,7 @@ def test_an_accepted_item_moves_to_decided_and_an_edit_waits_for_recheck():
 
 def test_a_decision_is_found_again_by_kind_and_name_not_by_wording():
     first = actions()
-    decision = decide(first, "Returned", 0)
+    decision = decide(first, "Returned", 1)
     reworded = actions({"decisions": [decision]}, approximations=[{"name": "Returned", "kind": "value", "detail": "Other words."}])
     assert [entry["title"] for entry in reworded["decided"]] == ["Returned"]
     # The same name as another kind of item is a different item.
@@ -162,9 +164,9 @@ def test_the_repair_outcome_is_recorded_on_each_decision(tmp_path):
 def test_work_outside_the_workflow_keeps_the_item_open_until_a_run_no_longer_reports_it():
     untranslated = [{"name": "patients", "reason": "column that does not exist in the approved target table daily_utilization"}]
     before = actions(business_untranslated=untranslated)
-    outside = decide(before, "patients", 0)
-    assert item(before, "patients")["options"][0]["outside"] is True
-    outside["outside"] = True  # The App saves the option's outside flag with the decision.
+    # An answer earlier versions offered: a promise of work outside the workflow, saved with its outside flag.
+    outside = {**decide(before, "patients", 1), "option_id": "i-will-map-a-table-or-column-for-it-then-propose",
+               "label": "I will map a table or column for it, then propose again", "outside": True}
     waiting = actions({"decisions": [outside]}, business_untranslated=untranslated)
     assert item(waiting, "patients")["decision"]["outside"] and waiting["review_count"] == before["review_count"]
     # The next run no longer reports it (the person mapped the column): it is listed as done.
@@ -216,7 +218,8 @@ def test_decisions_carry_into_the_next_run_of_the_same_inputs(tmp_path):
 def test_a_decision_saved_before_its_option_was_outside_work_keeps_the_item_open():
     untranslated = [{"name": "patients", "reason": "column that does not exist in the approved target table daily_utilization"}]
     before = actions(business_untranslated=untranslated)
-    older = decide(before, "patients", 0)  # Saved without the outside flag, as earlier App versions did.
+    # Saved without the outside flag, as earlier App versions did.
+    older = {**decide(before, "patients", 1), "label": "I will map a table or column for it, then propose again"}
     assert "outside" not in older
     result = actions({"decisions": [older]}, business_untranslated=untranslated)
     assert item(result, "patients")["decision"]["outside"] is True and result["decided"] == []
@@ -260,3 +263,135 @@ def test_a_rebuild_reopens_applied_edits_and_keeps_accepted_decisions(tmp_path):
     assert statuses == [("max", "DECIDED"), ("keep", "DECIDED")] and reopen_after_rebuild(tmp_path) == 0
     mapping = {"table_mappings": [{"target": {"table": "c.s.b"}}, {"target": {"table": "c.s.a"}}, {"target": {"table": "c.s.a"}}]}
     assert mapping_target_tables(mapping) == ["c.s.a", "c.s.b"]
+
+
+def test_a_changed_decision_replaces_the_earlier_one_before_repair():
+    document = {"decisions": [
+        {"id": "a", "item_id": "x", "status": "DECIDED",
+         "operation": {"op": "set_measure_expression", "measure": "Sales", "before": "SUM(sales)", "after": "MAX(sales)"}},
+        {"id": "b", "item_id": "x", "status": "DECIDED", "operation": None},
+    ]}
+    patch, stale = decision_patch(document, VIEW)
+    # Only the latest decision counts: nothing was applied, so there is nothing to revert either.
+    assert patch["operations"] == [] and stale == {}
+
+
+def test_changing_or_undoing_an_applied_edit_reverts_it_first(tmp_path):
+    attempt = tmp_path / "attempt-01"
+    attempt.mkdir()
+    before = {**VIEW, "dimensions": [{"name": "Returned", "expr": "CASE WHEN returned THEN 'Yes' END", "display_name": "Returned?"}]}
+    (attempt / "candidate-before.yaml").write_text(json.dumps(before), encoding="utf-8")
+    applied_max = {"id": "a", "item_id": "x", "status": "APPLIED",
+                   "operation": {"op": "set_measure_expression", "measure": "Sales", "before": "SUM(sales)", "after": "MAX(sales)"}}
+    applied_removal = {"id": "c", "item_id": "y", "status": "APPLIED", "applied_by_run": {"attempt_dir": str(attempt)},
+                       "operation": {"op": "remove_field", "name": "Returned", "before": "CASE WHEN returned THEN 'Yes' END"}}
+    view = apply_metric_patch(VIEW, {"operations": [applied_max["operation"], applied_removal["operation"]]})
+    document = {"decisions": [
+        applied_max,
+        applied_removal,
+        # Sales changed to another edit; Returned's removal undone.
+        {"id": "b", "item_id": "x", "status": "DECIDED",
+         "operation": {"op": "set_measure_expression", "measure": "Sales", "before": "SUM(sales)", "after": "SUM(net_sales)"}},
+        {"id": "u", "item_id": "y", "status": "DECIDED", "option_id": UNDO, "operation": None},
+    ]}
+    patch, stale = decision_patch(document, view)
+    assert stale == {}
+    assert [(operation["op"], operation["decision_id"], operation.get("reverts")) for operation in patch["operations"]] == [
+        ("set_measure_expression", "b", "a"), ("set_measure_expression", "b", None), ("restore_field", "u", "c"),
+    ]
+    patched = apply_metric_patch(view, patch)
+    assert next(item for item in patched["measures"] if item["name"] == "Sales")["expr"] == "SUM(net_sales)"
+    # The removed field comes back as it was, with its display name.
+    assert patched["dimensions"] == before["dimensions"]
+
+    recorded = record_outcome(document, applied=["b", "u"], rolled_back=[], stale={}, drafts={}, run={}, reverted=["a", "c"])
+    assert [decision["status"] for decision in recorded["decisions"]] == ["REVERTED", "REVERTED", "APPLIED", "APPLIED"]
+    # A later decision on Sales replaces the edit applied last; on Returned, the removal is already reverted.
+    later = {**recorded, "decisions": [
+        *recorded["decisions"],
+        {"id": "d", "item_id": "x", "status": "DECIDED", "operation": None},
+        {"id": "e", "item_id": "y", "status": "DECIDED", "operation": None},
+    ]}
+    assert [(operation["decision_id"], operation.get("reverts")) for operation in decision_patch(later, patched)[0]["operations"]] == [
+        ("d", "b"),
+    ]
+    # An undo never settles its item: it opens again.
+    assert not resolves_item(recorded["decisions"][3]) and resolves_item(recorded["decisions"][2])
+
+
+def test_a_removal_whose_earlier_metric_view_was_not_kept_cannot_be_undone():
+    document = {"decisions": [
+        {"id": "c", "item_id": "y", "status": "APPLIED", "operation": {"op": "remove_field", "name": "Returned"}},
+        {"id": "u", "item_id": "y", "status": "DECIDED", "option_id": UNDO, "operation": None},
+    ]}
+    view = apply_metric_patch(VIEW, {"operations": [{"op": "remove_field", "name": "Returned"}]})
+    patch, stale = decision_patch(document, view)
+    assert patch["operations"] == [] and "cannot be put back" in stale["u"]
+
+
+def test_a_dimension_a_decision_adds_is_removed_by_undo():
+    from datasource_semantic_migration.decisions import inverse_operation
+    from datasource_semantic_migration.metric_repair import apply_metric_patch
+
+    view = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}], "dimensions": [{"name": "State", "expr": "c.state_code"}]}
+    added = {"op": "add_dimension", "name": "State Alias", "after": "c.state_code"}
+    changed = apply_metric_patch(view, {"operations": [added]})
+    assert changed["dimensions"][-1] == {"name": "State Alias", "expr": "c.state_code"}
+    assert apply_metric_patch(changed, {"operations": [inverse_operation({"operation": added})]}) == view
+    import pytest
+    with pytest.raises(ValueError):
+        apply_metric_patch(changed, {"operations": [added]})  # The name is used now.
+
+
+def test_a_draft_offers_a_new_dimension_but_not_a_changed_one():
+    from datasource_semantic_migration.decisions import draft_changes
+
+    base = {"measures": [{"name": "Sales", "expr": "SUM(sales)"}], "dimensions": [{"name": "State", "expr": "state_province"}]}
+    added = {**base, "dimensions": [*base["dimensions"], {"name": "State Alias", "expr": "state_province"}]}
+    assert draft_changes(base, added) == {
+        "measures": [{"measure": "State Alias", "before": None, "after": "state_province", "section": "dimensions"}],
+        "other_changes": [],
+    }
+    changed = {**base, "dimensions": [{"name": "State", "expr": "upper(state_province)"}]}
+    assert draft_changes(base, changed) == {"measures": [], "other_changes": ["dimensions"]}
+
+
+def test_genie_code_sees_every_latest_decision_and_repair_leaves_kept_fields_alone():
+    from datasource_semantic_migration.decisions import (
+        decisions_for_genie,
+        field_formulas,
+        kept_fields,
+        respect_decisions,
+    )
+
+    def decision(id_, names, label, status="DECIDED", operation=None, **extra):
+        return {"id": id_, "item_id": f"item-{names[0]}", "kind": "value_mismatch", "names": names, "label": label,
+                "status": status, "operation": operation, "note": "", **extra}
+
+    document = {"decisions": [
+        decision("a", ["Sales"], "Fix it", operation={"op": "genie_draft", "measures": ["Sales"]}),
+        decision("b", ["Sales"], "Keep it as it is"),  # Changed: the latest one counts.
+        decision("c", ["Margin"], "Remove it", status="APPLIED", operation={"op": "remove_field", "name": "Margin"}),
+        decision("d", ["Rank"], "No, leave it out"),
+        decision("e", ["Rank"], "Undo: No, leave it out", option_id="undo"),  # Undone: open again.
+        decision("f", ["Region"], "I will map it", outside=True),
+    ]}
+    assert [(rule["fields"], rule["answer"], rule["status"]) for rule in decisions_for_genie(document)] == [
+        (["Sales"], "Keep it as it is", "DECIDED"),
+        (["Margin"], "Remove it", "APPLIED"),
+        (["Region"], "I will map it", "DECIDED"),
+    ]
+    assert decisions_for_genie(document)[1]["edit"] == {"op": "remove_field", "name": "Margin"}
+    # Kept as it is: neither the code nor Genie Code repairs it. Work outside the workflow and undone items are not kept.
+    assert kept_fields(document) == {"sales"}
+    evaluation = {"needs_genie": True, "scorecards": [
+        {"source_name": "Sales", "target_name": "Sales", "repair_route": "GENIE_PATCH"},
+        {"source_name": "Profit", "target_name": "Profit", "repair_route": "GENIE_PATCH"},
+    ]}
+    evaluation["blocking_findings"] = list(evaluation["scorecards"])
+    respected = respect_decisions(evaluation, document)
+    assert [card["repair_route"] for card in respected["blocking_findings"]] == ["NONE", "GENIE_PATCH"]
+    assert respect_decisions(evaluation, {"decisions": []}) is evaluation
+    assert field_formulas([{"calculations": [{"name": "State Alias", "formula": "CASE [State] WHEN 'Alabama' THEN 'AL' END"}]}]) == {
+        "state alias": "CASE [State] WHEN 'Alabama' THEN 'AL' END"
+    }

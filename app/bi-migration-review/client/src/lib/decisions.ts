@@ -11,6 +11,10 @@ export type DecisionOption = {
   needs?: 'expression' | 'name' | 'filter' | 'note';
   /** Work the person does outside the workflow: the item stays open, waiting on them, until a run no longer has it. */
   outside?: boolean;
+  /** What the answer does: edit the Metric View, ask Genie Code for a draft, open Table mapping, or accept. */
+  action?: 'edit' | 'draft' | 'map' | 'accept';
+  /** One line saying what happens after this answer (newer reports). */
+  effect?: string;
 };
 
 export type Decision = {
@@ -24,11 +28,12 @@ export type Decision = {
   note: string;
   decided_by: string;
   decided_at: string;
-  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY';
+  status: 'DECIDED' | 'APPLIED' | 'ROLLED_BACK' | 'STALE' | 'DRAFT_READY' | 'REVERTED';
   draft?: {
     status?: string;
     notes?: string;
-    measures?: Array<{ measure: string; before: string | null; after: string }>;
+    /** Field changes a person can use one by one; section "dimensions" is a new dimension. */
+    measures?: Array<{ measure: string; before: string | null; after: string; section?: string }>;
     other_changes?: string[];
   };
   applied_by_run?: { rollback_reason?: string | null };
@@ -41,7 +46,34 @@ export type Decision = {
 
 export type DecisionsDocument = { schema_version: string; decisions: Decision[] };
 
-export type DecidableItem = { id?: string; kind?: string; title: string; names?: string[]; options?: DecisionOption[] };
+export type DecidableItem = {
+  id?: string;
+  kind?: string;
+  title: string;
+  names?: string[];
+  options?: DecisionOption[];
+  /** What the person answers (newer reports). */
+  question?: string;
+};
+
+/** The option of a decision that withdraws the item's previous one: the item opens again. */
+export const UNDO = 'undo';
+
+export const isUndo = (decision: Decision | undefined | null) => decision?.option_id === UNDO;
+
+/** The decision that undoes an item's latest one. An applied edit is reverted by the next Repair and recheck. */
+export function undoDecision(item: DecidableItem, latest: Decision): DecisionInput {
+  return {
+    item_id: item.id ?? latest.item_id,
+    kind: item.kind ?? latest.kind,
+    names: item.names?.length ? item.names : latest.names,
+    option_id: UNDO,
+    label: `Undo: ${latest.label}`,
+    operation: null,
+    note: '',
+    outside: false,
+  };
+}
 
 export type DecisionInput = Pick<
   Decision,
@@ -75,18 +107,20 @@ export function isComplete(option: DecisionOption | undefined, input: string): b
 /** The decision to save when a person uses one measure change from a Genie Code draft. */
 export function draftDecision(
   item: DecidableItem,
-  change: { measure: string; before: string | null; after: string }
+  change: { measure: string; before: string | null; after: string; section?: string }
 ): DecisionInput {
   return {
     item_id: item.id ?? item.title,
     kind: item.kind ?? 'item',
     names: item.names?.length ? item.names : [item.title],
     option_id: 'use-genie-draft',
-    label: `Use Genie Code's draft for ${change.measure}`,
+    label: `Use Genie Code's suggested fix for ${change.measure}`,
     operation:
-      change.before === null
-        ? { op: 'add_measure', measure: change.measure, after: change.after }
-        : { op: 'set_measure_expression', measure: change.measure, before: change.before, after: change.after },
+      change.section === 'dimensions'
+        ? { op: 'add_dimension', name: change.measure, after: change.after }
+        : change.before === null
+          ? { op: 'add_measure', measure: change.measure, after: change.after }
+          : { op: 'set_measure_expression', measure: change.measure, before: change.before, after: change.after },
     note: '',
   };
 }
@@ -98,10 +132,33 @@ export function latestByItem(document: DecisionsDocument | null | undefined): Ma
   return latest;
 }
 
-/** Decisions that "Repair and recheck" would act on: edits not applied yet, and Genie Code draft requests. */
+const EDIT_OPS = new Set([
+  'set_measure_expression',
+  'add_measure',
+  'add_dimension',
+  'remove_field',
+  'rename_measure',
+  'set_filter',
+]);
+
+/** The applied edit a later decision on the same item replaces (a changed or undone decision): Repair and recheck
+ * reverts it first. As decisions.superseded_edit in the workflow. */
+export function supersededEdit(document: DecisionsDocument | null | undefined, decision: Decision): Decision | null {
+  const decisions = document?.decisions ?? [];
+  const earlier = decisions.slice(0, decisions.indexOf(decision)).filter((entry) => entry.item_id === decision.item_id);
+  for (const entry of earlier.reverse()) {
+    if (entry.status === 'REVERTED') return null;
+    if (entry.status === 'APPLIED' && entry.operation && EDIT_OPS.has(entry.operation.op)) return entry;
+  }
+  return null;
+}
+
+/** Decisions that "Repair and recheck" would act on: edits not applied yet, Genie Code draft requests, and changed or
+ * undone decisions whose applied edit it reverts. */
 export function pendingForRepair(document: DecisionsDocument | null | undefined): Decision[] {
   return [...latestByItem(document).values()].filter(
-    (decision) => decision.status === 'DECIDED' && decision.operation !== null
+    (decision) =>
+      decision.status === 'DECIDED' && (decision.operation !== null || supersededEdit(document, decision) !== null)
   );
 }
 
@@ -110,62 +167,95 @@ export const DECISION_STATUS_TEXT: Record<Decision['status'], string> = {
   APPLIED: 'applied by Repair and recheck',
   ROLLED_BACK: 'not kept: it broke a measure whose numbers matched before',
   STALE: 'not applied: it does not fit the Metric View as it is; decide again',
-  DRAFT_READY: 'Genie Code drafted a fix; review it below',
+  DRAFT_READY: 'Genie Code suggested a fix; review it below',
+  REVERTED: 'replaced by a later decision; Repair and recheck put the Metric View back',
 };
 
 /** Whether a decision settles its item: accepted as it is, or an edit that was applied (as the workflow decides). */
 export function settles(decision: Decision): boolean {
+  if (isUndo(decision)) return false;
   return (
     decision.status === 'APPLIED' || (decision.status === 'DECIDED' && decision.operation === null && !decision.outside)
   );
 }
 
+type GroupInfo = { category: string; label: string; owner: string; why_human: string };
+
 type GroupsShape<Item> = {
-  groups: Array<{ blocking: boolean; items: Item[] }>;
-  decided?: Array<{ id: string; title: string; names?: string[]; detail: string; decision: Decision }>;
+  groups: Array<GroupInfo & { blocking: boolean; items: Item[] }>;
+  categories?: GroupInfo[];
+  decided?: Array<
+    Partial<Item> & {
+      id: string;
+      title: string;
+      names?: string[];
+      detail: string;
+      category?: string | null;
+      decision: Decision;
+    }
+  >;
   blocking_count: number;
   review_count: number;
 };
 
+/** The group an item from an older report belongs to now: the datasource group was folded into Decide. */
+const currentCategory = (category: string) => (category === 'source_datasource' ? 'decide' : category);
+
 /**
- * The report's action items with decisions saved since it was built: settled items move to `decided` and the counts
- * follow at once, as the next report rebuild will count them.
+ * The report's action items with decisions saved since it was built. A settled item stays under its group, marked
+ * settled with its decision (to change or undo it), and the counts follow at once, as the next report rebuild will
+ * count them. Items the report already lists as decided go back under their group the same way; `decided` keeps
+ * only decisions whose item the latest run no longer reports (an applied edit, work done outside).
  */
 export function withSavedDecisions<
-  Item extends DecidableItem & { blocking: boolean; detail: string },
+  Item extends DecidableItem & { blocking: boolean; detail: string; settled?: boolean; decision?: Decision | null },
   Groups extends GroupsShape<Item>,
 >(
   actionGroups: Groups,
   document: DecisionsDocument | null | undefined
-): Omit<Groups, 'decided'> & { decided: NonNullable<GroupsShape<Item>['decided']> } {
+): Omit<Groups, 'decided' | 'groups'> & {
+  groups: Array<GroupInfo & { blocking: boolean; items: Item[] }>;
+  decided: NonNullable<GroupsShape<Item>['decided']>;
+} {
   const latest = latestByItem(document);
-  const decided = [...(actionGroups.decided ?? [])];
-  const groups = actionGroups.groups
-    .map((group) => {
-      const items = group.items.filter((item) => {
-        const saved = item.id ? latest.get(item.id) : undefined;
+  const info = new Map<string, GroupInfo>();
+  for (const group of [...(actionGroups.categories ?? []), ...actionGroups.groups]) {
+    if (!info.has(currentCategory(group.category))) info.set(currentCategory(group.category), group);
+  }
+  const byCategory = new Map<string, Item[]>();
+  const add = (category: string, item: Item) =>
+    byCategory.set(currentCategory(category), [...(byCategory.get(currentCategory(category)) ?? []), item]);
+  for (const group of actionGroups.groups) for (const item of group.items) add(group.category, item);
+  const gone: NonNullable<GroupsShape<Item>['decided']> = [];
+  for (const entry of actionGroups.decided ?? []) {
+    if (entry.category && entry.title) add(entry.category, { ...(entry as unknown as Item), decision: entry.decision });
+    else gone.push(entry);
+  }
+  const order = [...info.keys()];
+  const groups = [...byCategory.entries()]
+    .sort(([left], [right]) => order.indexOf(left) - order.indexOf(right))
+    .map(([category, items]) => {
+      const marked = items.map((item) => {
+        const saved = (item.id ? latest.get(item.id) : undefined) ?? item.decision ?? undefined;
         // A decision saved before its option was known as work outside the workflow is that work too.
         const outside = item.options?.some((option) => option.outside && option.id === saved?.option_id);
         const decision = saved && outside ? { ...saved, outside: true } : saved;
-        if (!decision || !settles(decision)) return true;
-        decided.push({
-          id: item.id ?? item.title,
-          title: item.title,
-          names: item.names,
-          detail: item.detail,
-          decision,
-        });
-        return false;
+        return { ...item, decision: decision ?? null, settled: Boolean(decision && settles(decision)) };
       });
-      return { ...group, items, blocking: items.some((item) => item.blocking) };
-    })
-    .filter((group) => group.items.length > 0);
-  const items = groups.flatMap((group) => group.items);
+      const groupInfo = info.get(category) ?? { category, label: category, owner: '', why_human: '' };
+      return {
+        ...groupInfo,
+        category,
+        items: marked,
+        blocking: marked.some((item) => item.blocking && !item.settled),
+      };
+    });
+  const open = groups.flatMap((group) => group.items).filter((item) => !item.settled);
   return {
     ...actionGroups,
     groups,
-    decided,
-    blocking_count: items.filter((item) => item.blocking).length,
-    review_count: items.filter((item) => !item.blocking).length,
+    decided: gone.filter((entry) => !isUndo(latest.get(entry.id))),
+    blocking_count: open.filter((item) => item.blocking).length,
+    review_count: open.filter((item) => !item.blocking).length,
   };
 }

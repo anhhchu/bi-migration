@@ -25,9 +25,13 @@ export type GroupMapping = { table_mappings?: TableMapping[] } & Record<string, 
 const identifier = z.string().trim().min(1).max(300);
 
 export const mappingEditSchema = z.object({
-  // Which BI table the entry is for.
-  datasource: identifier,
+  // Which BI table the entry is for. Entries written by hand may not name their datasource.
+  datasource: z.string().trim().max(300).default(''),
   table: identifier,
+  // Which entry to change, when the mapping has it: its position and its Databricks table when the form opened.
+  // The same BI table can have several entries (Orders as order lines and as customers).
+  entry_index: z.number().int().min(0).optional(),
+  original_target: z.string().trim().max(500).optional(),
   // The Databricks table, as catalog.schema.table.
   target_table: z
     .string()
@@ -38,6 +42,8 @@ export const mappingEditSchema = z.object({
   // BI field -> Databricks column; replaces the entry's column mappings.
   columns: z.record(identifier, identifier).optional(),
   note: z.string().trim().max(2000).default(''),
+  // The review item the change answers, so the item shows it until a rebuild applies it.
+  item_id: z.string().trim().max(200).optional(),
 });
 export type MappingEdit = z.infer<typeof mappingEditSchema>;
 
@@ -50,10 +56,42 @@ export type MappingChange = {
   note: string;
   changed_by: string;
   changed_at: string;
+  item_id?: string;
 };
 
 const same = (left: string | undefined, right: string | undefined) =>
   (left ?? '').trim().toLowerCase() === (right ?? '').trim().toLowerCase();
+
+/** The mapping changed after the form opened, or the edit does not say which of several entries it is for. */
+export class MappingConflictError extends Error {}
+
+const sameTable = (entry: TableMapping, edit: MappingEdit) =>
+  same(entry.source?.table, edit.table) &&
+  (!edit.datasource || !entry.source?.datasource || same(entry.source.datasource, edit.datasource));
+
+/** Which entry the edit changes: -1 for a BI table the mapping does not have yet. */
+function entryIndex(entries: TableMapping[], edit: MappingEdit): number {
+  if (edit.entry_index !== undefined) {
+    const entry = entries[edit.entry_index];
+    if (
+      !entry ||
+      !sameTable(entry, edit) ||
+      (edit.original_target !== undefined && !same(entry.target?.table, edit.original_target))
+    ) {
+      throw new MappingConflictError(
+        'The mapping changed after you opened it. Reload the page and make the change again.'
+      );
+    }
+    return edit.entry_index;
+  }
+  const matches = entries.flatMap((entry, index) => (sameTable(entry, edit) ? [index] : []));
+  if (matches.length > 1) {
+    throw new MappingConflictError(
+      `The mapping has ${matches.length} entries for ${edit.table}; say which one to change.`
+    );
+  }
+  return matches[0] ?? -1;
+}
 
 /** The mapping with the edit applied, and the entry before and after; an edit for a new BI table adds an entry. */
 export function applyMappingEdit(
@@ -61,18 +99,18 @@ export function applyMappingEdit(
   edit: MappingEdit
 ): { mapping: GroupMapping; before: TableMapping | null; after: TableMapping } {
   const entries = [...(mapping.table_mappings ?? [])];
-  const index = entries.findIndex(
-    (entry) => same(entry.source?.datasource, edit.datasource) && same(entry.source?.table, edit.table)
-  );
+  const index = entryIndex(entries, edit);
   const before = index >= 0 ? structuredClone(entries[index]) : null;
   // A new entry takes the source system details of another table of the same datasource.
-  const sibling = entries.find((entry) => same(entry.source?.datasource, edit.datasource));
+  const sibling = edit.datasource
+    ? entries.find((entry) => same(entry.source?.datasource, edit.datasource))
+    : undefined;
   const base: TableMapping = before ?? {
     source: {
       ...(sibling
         ? { system: sibling.source.system, database: sibling.source.database, schema: sibling.source.schema }
         : {}),
-      datasource: edit.datasource,
+      ...(edit.datasource ? { datasource: edit.datasource } : {}),
       table: edit.table,
     },
     target: { temporal_model: 'none' },

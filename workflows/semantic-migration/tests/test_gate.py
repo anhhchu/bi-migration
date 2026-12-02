@@ -72,6 +72,26 @@ def test_blocking_measure_blocks_at_design_with_a_next_step():
     assert "Profit Ratio" in result["next_step"]
 
 
+def test_design_counts_only_the_measures_in_the_metric_view():
+    def card(name, status, in_view=True):
+        return {"source_name": name, "target_name": name if in_view else None, "status": status}
+
+    scorecards = [
+        card("Sales", "PASS_EXACT"), card("Profit", "FAILED_VALUE"), card("Ratio", "FAILED_SEMANTICS"),
+        card("Rank", "EXCLUDED_UNSUPPORTED", in_view=False), card("Lost", "FAILED_MISSING", in_view=False),
+    ]
+    design = lambda result: next(stage for stage in result["stages"] if stage["key"] == "design")  # noqa: E731
+    passing = gate(scorecard_evaluation={"scorecards": scorecards[:2] + scorecards[3:4], "blocking_findings": [], "relationship_blockers": []})
+    # Different numbers are Parity's; what was left out is Translation's.
+    assert design(passing)["summary"] == "All 2 measures in the Metric View pass the checks."
+    failing = gate(scorecard_evaluation={
+        "scorecards": scorecards, "blocking_findings": [scorecards[2], scorecards[4]], "relationship_blockers": [{}],
+    })
+    assert design(failing)["summary"].startswith(
+        "1 of 3 measures in the Metric View need a fix (Ratio). 1 missing from it (Lost). 1 unsafe join(s)."
+    )
+
+
 def test_missing_grain_and_review_actions_need_review():
     result = gate(
         group_mapping={"table_mappings": [{"target": {"table": "main.gold.orders"}}]},
@@ -108,7 +128,7 @@ def test_unmet_repair_gates_keep_the_gate_from_reporting_ready():
     design = next(stage for stage in result["stages"] if stage["key"] == "design")
     assert result["status"] == "NEEDS_REVIEW"
     assert design["status"] == "WARN"
-    assert "overall metric translation coverage" in design["summary"]
+    assert "Below target: measures in the Metric View" in design["summary"]
 
 
 def _parity(statuses, reason=None):
@@ -130,5 +150,12 @@ def test_parity_stage_reports_the_number_check():
     assert gate(parity=_parity(["PASS_EXACT"]))["status"] == "READY_FOR_SIGN_OFF"
     assert parity_stage(_parity(["PASS_EXACT", "NOT_COMPARABLE"]))["status"] == "WARN"
     failed = gate(parity=_parity(["PASS_EXACT", "FAILED_VALUE"]))
-    assert failed["status"] == "BLOCKED" and "differ from the Tableau extract" in failed["headline"] + str(failed["stages"])
+    assert failed["status"] == "BLOCKED" and "differ from Tableau" in failed["headline"] + str(failed["stages"])
     assert parity_stage(_parity([], reason="no extract"))["status"] == "NOT_RUN"
+
+
+def test_each_stage_says_what_it_asks():
+    stages = {stage["key"]: stage["help"] for stage in gate(source="Power BI")["stages"]}
+    assert set(stages) == {"translation", "contract", "design", "parity", "performance", "certify"}
+    assert stages["translation"] == "Did each Power BI measure make it into the Metric View?"
+    assert all(text.endswith("?") for text in stages.values())

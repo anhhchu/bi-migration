@@ -43,10 +43,12 @@
         "properties": {
           "name": {"type": "string", "minLength": 1},
           "kind": {
-            "enum": ["display", "value"],
-            "description": "display: only how the value is shown differs (format, symbols); value: the values look different (text from STR(), Yes/No). Missing counts as value."
+            "enum": ["name", "display", "value"],
+            "description": "name: only the name differs (a parameter name must be an identifier, a caption collides); display: only how the value is shown differs (format, symbols); value: the values look different (text from STR(), Yes/No). Missing counts as value."
           },
-          "detail": {"type": "string", "minLength": 1}
+          "detail": {"type": "string", "minLength": 1},
+          "difference": {"type": "string", "description": "What differs, in one plain sentence for a business reader, without code."},
+          "when_different": {"type": "string", "description": "When results differ from the source, in plain words, or 'never: only how it is shown'."}
         }
       }
     },

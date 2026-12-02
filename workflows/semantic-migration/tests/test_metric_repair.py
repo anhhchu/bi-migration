@@ -176,7 +176,7 @@ PROFILE = {"relationships": []}
 ORDERS = "SELECT * FROM main.gold.orders"
 
 
-def test_measure_left_out_by_import_waits_for_a_person_and_skips_genie():
+def test_measure_left_out_by_import_goes_to_genie_code_before_a_person():
     evaluation = evaluate_candidate(
         source_metric_irs=[{"measures": [measure("Sales"), measure("Rank")]}],
         metric_view={"source": ORDERS, "measures": [{"name": "Sales", "expr": "SUM(sales)"}]},
@@ -188,7 +188,9 @@ def test_measure_left_out_by_import_waits_for_a_person_and_skips_genie():
     rank = next(item for item in evaluation["scorecards"] if item["source_name"] == "Rank")
     assert rank["status"] == "EXCLUDED_BY_IMPORT"
     assert rank["repair_route"] == "HUMAN_DECISION"
-    assert evaluation["needs_genie"] is False
+    # Genie Code tries to build it in the one automatic attempt; a person sees what it could not do.
+    assert evaluation["needs_genie"] is True
+    assert "left it out" in evaluation["genie_decision"]["genie_items"][0]["why"]
     assert evaluation["blocking_findings"] == []
     # A measure left out on purpose counts against neither evidence nor translation coverage: the release gate's
     # Translation stage lists it for a person, and the translated count (1 of 2) still shows it.
@@ -199,7 +201,7 @@ def test_measure_left_out_by_import_waits_for_a_person_and_skips_genie():
     assert evaluation["excluded_measures"] == ["rank"]
 
 
-def test_genie_is_not_requested_when_a_mapping_blocker_stops_the_attempt():
+def test_a_mapping_problem_holds_back_only_the_measure_it_is_about():
     evaluation = evaluate_candidate(
         source_metric_irs=[
             {"measures": [measure("Gross Margin"), measure("Target", dependencies=[{"kind": "external_field"}])]}
@@ -209,7 +211,10 @@ def test_genie_is_not_requested_when_a_mapping_blocker_stops_the_attempt():
     )
 
     assert evaluation["readiness"] == "BLOCKED_EVIDENCE"
-    assert evaluation["needs_genie"] is False
+    # Target waits for the mapping; Gross Margin, missing from the Metric View, still goes to Genie Code.
+    assert evaluation["needs_genie"] is True
+    assert [entry["measure"] for entry in evaluation["genie_decision"]["genie_items"]] == ["Gross Margin"]
+    assert [entry["measure"] for entry in evaluation["genie_decision"]["waiting_for_people"]] == ["Target"]
 
 
 def test_missing_aggregate_on_a_non_column_expression_goes_to_genie():
@@ -474,7 +479,7 @@ def test_genie_decision_explains_each_measure_sent_to_genie():
 
     decision = evaluation["genie_decision"]
     assert decision["use_genie"] is True and evaluation["needs_genie"] is True
-    assert decision["summary"] == "Genie used for 2 measure(s) that have no deterministic fix: Gross Margin, Sales."
+    assert decision["summary"] == "Genie Code asked about 2 measure(s): Gross Margin, Sales."
     reasons = {entry["measure"]: entry["why"] for entry in decision["genie_items"]}
     assert "no measure" in reasons["Gross Margin"]
     assert "UNRESOLVED_COLUMN sales" in reasons["Sales"] and "more" not in reasons["Sales"]
@@ -487,8 +492,8 @@ def test_genie_decision_says_why_genie_is_not_used():
         metric_view={"source": ORDERS, "measures": []},
         target_profile=PROFILE,
     )["genie_decision"]
-    assert blocked["use_genie"] is False
-    assert "Target (unmapped datasource) must be fixed in the mapping first" in blocked["summary"]
+    assert blocked["use_genie"] is True
+    assert "Target (unmapped datasource) wait for the table mapping" in blocked["summary"]
 
     clean = evaluate_candidate(
         source_metric_irs=[{"measures": [measure("Sales")]}],
@@ -496,7 +501,7 @@ def test_genie_decision_says_why_genie_is_not_used():
         target_profile=PROFILE,
         query_results={"sales": {"status": "PASS"}},
     )["genie_decision"]
-    assert clean["summary"] == "Genie not needed: no measure has a failure that repair can fix."
+    assert clean["summary"] == "Genie Code not needed: no measure has an issue a Metric View change could settle."
 
 
 def test_any_sql_aggregate_satisfies_a_per_row_formula():
@@ -552,14 +557,15 @@ def test_a_rewrite_verified_by_numbers_is_applied_by_the_code():
     assert [item["after"] for item in patch["operations"]] == ["AVG(price)"]
 
 
-def test_trusted_mismatch_goes_to_genie_and_untrusted_to_a_person():
+def test_every_number_mismatch_goes_to_genie_code_with_what_to_check():
     trusted = _evaluate_with(_number_check("Price", "FAILED_VALUE", trusted=True), field_measure("Price", "SUM"), "SUM(price)")
     untrusted = _evaluate_with(_number_check("Price", "FAILED_VALUE", trusted=False), field_measure("Price", "SUM"), "SUM(price)")
 
     assert trusted["scorecards"][0]["repair_route"] == "GENIE_PATCH" and trusted["needs_genie"] is True
     assert "Metric View 10 vs extract 12 in total" in trusted["genie_decision"]["genie_items"][0]["why"]
-    assert untrusted["scorecards"][0]["repair_route"] == "HUMAN_DECISION" and untrusted["needs_genie"] is False
-    assert "complex formula" in untrusted["genie_decision"]["waiting_for_people"][0]["why"]
+    # A complex reference may itself be wrong: Genie Code checks the Tableau formula and says which side is right.
+    assert untrusted["scorecards"][0]["repair_route"] == "HUMAN_DECISION" and untrusted["needs_genie"] is True
+    assert "say in your note which side is right" in untrusted["genie_decision"]["genie_items"][0]["why"]
     assert untrusted["readiness"] != "READY"
 
 
@@ -716,3 +722,24 @@ def test_max_is_suggested_over_avg_when_both_reproduce_the_numbers():
     assert preferred_rewrite(["AVG(source.max_volume_by_hour)", "MAX(source.max_volume_by_hour)"]) == "MAX(source.max_volume_by_hour)"
     assert preferred_rewrite(["AVG(source.price)"]) == "AVG(source.price)"
     assert preferred_rewrite(["MIN(x)", "MAX(x)"]) == "MIN(x)"
+
+
+def test_a_saved_evaluation_is_counted_with_todays_rules():
+    from datasource_semantic_migration.metric_repair import current_evaluation
+
+    # Written when measures left out on purpose still counted against translation: 1/2, below target.
+    evaluation = {
+        "scorecards": [
+            {"source_name": "Sales", "target_name": "Sales", "status": "PASS_SEMANTIC_ONLY", "queryability": "PASS",
+             "failure_codes": []},
+            {"source_name": "Rank", "target_name": None, "status": "EXCLUDED_UNSUPPORTED", "queryability": "NOT_APPLICABLE",
+             "failure_codes": []},
+        ],
+        "blocking_findings": [], "relationship_blockers": [],
+        "coverage": {"translation_coverage": 0.5}, "gates": {"overall_metric_translation_coverage": False},
+        "readiness": "NEEDS_REPAIR",
+    }
+    current = current_evaluation(evaluation, None)
+    assert current["coverage"]["translation_coverage"] == 1.0
+    assert all(current["gates"].values()) and current["readiness"] == "READY"
+    assert current_evaluation(None, None) is None

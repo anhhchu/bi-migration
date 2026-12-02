@@ -5,6 +5,8 @@ import {
   isComplete,
   latestByItem,
   pendingForRepair,
+  supersededEdit,
+  undoDecision,
   withSavedDecisions,
   type Decision,
 } from './decisions';
@@ -55,10 +57,14 @@ describe('decisions', () => {
     expect(pendingForRepair(document)).toEqual([]);
   });
 
-  it('moves an item settled by a saved decision to decided and recounts', () => {
+  it('keeps an item settled by a saved decision under its group, marked settled, and recounts', () => {
     const groups = {
       groups: [
         {
+          category: 'decide',
+          label: 'Confirm differences from Tableau',
+          owner: 'Metric owner',
+          why_human: 'Business meaning',
           blocking: false,
           items: [
             { ...item, blocking: false, detail: 'Averaged' },
@@ -66,7 +72,46 @@ describe('decisions', () => {
           ],
         },
       ],
-      decided: [],
+      categories: [
+        { category: 'table_mapping', label: 'Change the table mapping', owner: 'Data owner', why_human: 'Data' },
+        {
+          category: 'decide',
+          label: 'Confirm differences from Tableau',
+          owner: 'Metric owner',
+          why_human: 'Business meaning',
+        },
+      ],
+      // Settled when the report was built: back under its group (an older report's datasource group is Decide now).
+      decided: [
+        {
+          id: 'empty-1',
+          category: 'source_datasource',
+          kind: 'not_compared',
+          title: 'Budget - actual',
+          detail: 'Empty',
+          blocking: false,
+          decision: {
+            id: 'n',
+            item_id: 'empty-1',
+            status: 'DECIDED',
+            operation: null,
+            label: 'Nothing to fix',
+          } as Decision,
+        },
+        // Its item is gone: an applied edit.
+        {
+          id: 'gone-1',
+          category: null,
+          title: 'Max Volume',
+          detail: 'Applied',
+          decision: {
+            id: 'g',
+            item_id: 'gone-1',
+            status: 'APPLIED',
+            operation: { op: 'set_measure_expression' },
+          } as Decision,
+        },
+      ],
       blocking_count: 0,
       review_count: 2,
     };
@@ -84,10 +129,48 @@ describe('decisions', () => {
       operation: { op: 'set_filter' },
     } as unknown as Decision;
     const result = withSavedDecisions(groups, { schema_version: '1.0', decisions: [keep, edit] });
+    // Only Region is open: an edit waits for Repair and recheck.
     expect(result.review_count).toBe(1);
-    expect(result.decided?.map((entry) => entry.title)).toEqual(['Days to Ship']);
-    // An edit waits for Repair and recheck, so its item stays.
-    expect(result.groups[0].items.map((entry) => entry.title)).toEqual(['Region']);
+    const decide = result.groups.find((group) => group.category === 'decide');
+    expect(decide?.items.map((entry) => [entry.title, entry.settled])).toEqual([
+      ['Days to Ship', true],
+      ['Region', false],
+      ['Budget - actual', true],
+    ]);
+    expect(decide?.items[1].decision?.id).toBe('e');
+    expect(result.decided.map((entry) => entry.title)).toEqual(['Max Volume']);
+  });
+
+  it('opens an item again when its decision is undone, and an undone applied edit waits for repair', () => {
+    const applied = {
+      id: 'a',
+      item_id: 'average-1',
+      status: 'APPLIED',
+      operation: { op: 'set_measure_expression' },
+      label: 'Use MAX',
+    } as unknown as Decision;
+    const undo = { ...undoDecision(item, applied), id: 'u', status: 'DECIDED' } as Decision;
+    expect(undo).toMatchObject({ option_id: 'undo', label: 'Undo: Use MAX', operation: null });
+    const document = { schema_version: '1.0', decisions: [applied, undo] };
+    expect(supersededEdit(document, undo)?.id).toBe('a');
+    expect(pendingForRepair(document).map((decision) => decision.id)).toEqual(['u']);
+    const groups = {
+      groups: [{ category: 'decide', label: 'Decide', owner: 'o', why_human: 'w', blocking: false, items: [] }],
+      decided: [
+        { id: 'average-1', category: 'decide', title: 'Days to Ship', detail: 'x', blocking: false, decision: applied },
+      ],
+      blocking_count: 0,
+      review_count: 0,
+    };
+    const result = withSavedDecisions(groups, document);
+    expect(result.groups[0].items[0]).toMatchObject({ title: 'Days to Ship', settled: false });
+    expect(result.review_count).toBe(1);
+    // Once Repair and recheck reverted it, nothing waits.
+    const reverted = {
+      ...document,
+      decisions: [{ ...applied, status: 'REVERTED' } as Decision, { ...undo, status: 'APPLIED' } as Decision],
+    };
+    expect(pendingForRepair(reverted)).toEqual([]);
   });
 
   it('keeps an item open while its work is done outside the workflow', () => {
@@ -95,10 +178,27 @@ describe('decisions', () => {
     expect(decisionFor(item, outside, '', '').outside).toBe(true);
     const waiting = { id: 'w', item_id: 'average-1', status: 'DECIDED', operation: null, outside: true } as Decision;
     const groups = {
-      groups: [{ blocking: false, items: [{ ...item, blocking: false, detail: 'x' }] }],
+      groups: [
+        {
+          category: 'decide',
+          label: 'Decide',
+          owner: 'o',
+          why_human: 'w',
+          blocking: false,
+          items: [{ ...item, blocking: false, detail: 'x' }],
+        },
+      ],
       blocking_count: 0,
       review_count: 1,
     };
     expect(withSavedDecisions(groups, { schema_version: '1.0', decisions: [waiting] }).review_count).toBe(1);
+  });
+
+  it('uses a new dimension from a Genie Code draft as an added dimension', () => {
+    const input = draftDecision(
+      { id: 'not-migrated-1', kind: 'not_migrated', title: 'State Alias', names: ['State Alias'] },
+      { measure: 'State Alias', before: null, after: 'state_province', section: 'dimensions' }
+    );
+    expect(input.operation).toEqual({ op: 'add_dimension', name: 'State Alias', after: 'state_province' });
   });
 });

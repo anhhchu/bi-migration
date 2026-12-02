@@ -38,7 +38,7 @@ def test_reports_written_before_options_carried_edits_still_render():
     from datasource_semantic_migration.report_html import _action_items
 
     older = {
-        "groups": [{"category": "decide", "label": "Decide how to handle", "owner": "Metric owner", "why_human": "x",
+        "groups": [{"category": "decide", "label": "Confirm differences from Tableau", "owner": "Metric owner", "why_human": "x",
                     "blocking": False, "items": [{"title": "Region filter", "detail": "d", "what_to_do": "Pick one.",
                                                   "blocking": False, "options": ["Add the filter", "No filter needed"]}]}],
         "automatic": [], "dashboard_only": [], "blocking_count": 0, "review_count": 1,

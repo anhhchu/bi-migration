@@ -47,4 +47,56 @@ describe('decisions', () => {
     expect(decisionInputSchema.safeParse(noNote).success).toBe(false);
     expect(decisionInputSchema.safeParse({ ...keepIt, operation: { op: 'drop_table' } }).success).toBe(false);
   });
+
+  it('has work for repair when a decision changes or undoes an edit that was applied', () => {
+    const applied = appendDecision(parseDecisions(null), decisionInputSchema.parse(keepIt), who('a'));
+    const document = {
+      ...applied,
+      decisions: [
+        {
+          ...applied.decisions[0],
+          status: 'APPLIED' as const,
+          operation: { op: 'set_filter', before: '', after: 'x' } as never,
+        },
+      ],
+    };
+    expect(hasWorkForRepair(document)).toBe(false);
+    const undo = decisionInputSchema.parse({ ...keepIt, option_id: 'undo', label: 'Undo: Keep it' });
+    const undone = appendDecision(document, undo, who('u'));
+    expect(hasWorkForRepair(undone)).toBe(true);
+    const reverted = {
+      ...undone,
+      decisions: [{ ...undone.decisions[0], status: 'REVERTED' as const }, undone.decisions[1]],
+    };
+    expect(hasWorkForRepair(reverted)).toBe(false);
+  });
+
+  it('accepts a decision that adds a dimension, and Repair and recheck applies it', () => {
+    const useColumn = decisionInputSchema.parse({
+      item_id: 'not-migrated-1',
+      kind: 'not_migrated',
+      names: ['State Alias'],
+      option_id: 'make-state-alias-read-state-code-the-column-alr',
+      label: 'Make State Alias read state_code: the column already holds its values',
+      operation: { op: 'add_dimension', name: 'State Alias', after: 'customer.state_code' },
+    });
+    const document = appendDecision(parseDecisions(null), useColumn, who('a'));
+    expect(hasWorkForRepair(document)).toBe(true);
+  });
+
+  it('keeps what a Genie Code draft is asked to do', () => {
+    const build = decisionInputSchema.parse({
+      item_id: 'not-migrated-2',
+      kind: 'not_migrated',
+      names: ['Order Diff'],
+      option_id: 'yes-build-it',
+      label: 'Yes, build it',
+      operation: { op: 'genie_draft', measures: ['Order Diff'], request: 'Build Order Diff in the Metric View.' },
+    });
+    expect(build.operation).toEqual({
+      op: 'genie_draft',
+      measures: ['Order Diff'],
+      request: 'Build Order Diff in the Metric View.',
+    });
+  });
 });
