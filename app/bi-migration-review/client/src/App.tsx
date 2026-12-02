@@ -16,6 +16,7 @@ import { isOutdatedReport, missingReportParts } from './lib/report-version';
 import { SqlBlock } from './SqlBlock';
 import {
   latestByItem,
+  listedOnReview,
   withSavedDecisions,
   type Decision,
   type DecisionOption,
@@ -520,7 +521,7 @@ function ActionGroupsView({
             </ul>
           </section>
         ) : null}
-        {decisionContext ? <RecheckBar context={decisionContext} /> : null}
+        {decisionContext ? <RecheckBar context={decisionContext} listed={listedOnReview(actionGroups)} /> : null}
       </section>
       {actionGroups.dashboard_only?.length ? (
         <details className="action-automatic">

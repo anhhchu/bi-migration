@@ -15,6 +15,7 @@ import {
   type Decision,
   type DecisionInput,
   type DecisionsDocument,
+  type Listed,
 } from '@/lib/decisions';
 
 /** What the action items need to record decisions: the saved decisions and how to save one or apply them. */
@@ -247,10 +248,11 @@ function DraftReview({
 
 /** "Repair and recheck": always shown under Human review; it runs when a saved decision changes the Metric View, asks
  * Genie Code for a draft, or changes or undoes an edit that was applied. */
-export function RecheckBar({ context }: { context: DecisionContext }) {
+export function RecheckBar({ context, listed }: { context: DecisionContext; listed: Listed }) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ runUrl?: string | null; error?: string } | null>(null);
-  const pending = pendingForRepair(context.decisions);
+  // Only decisions on items the report lists: Repair and recheck sets aside the others.
+  const pending = pendingForRepair(context.decisions, listed);
   const drafts = pending.filter((decision) => decision.operation?.op === 'genie_draft').length;
   const reverts = pending.filter((decision) => supersededEdit(context.decisions, decision)).length;
   const start = async () => {

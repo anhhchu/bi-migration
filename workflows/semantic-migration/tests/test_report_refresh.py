@@ -2,7 +2,7 @@ import json
 
 import yaml
 
-from datasource_semantic_migration.report_refresh import rebuild_group_reports
+from datasource_semantic_migration.report_refresh import current_group_review, rebuild_group_reports
 
 
 def test_a_saved_decision_reaches_the_rebuilt_reports_and_run_index(tmp_path):
@@ -16,7 +16,11 @@ def test_a_saved_decision_reaches_the_rebuilt_reports_and_run_index(tmp_path):
     }))
     (internal / "final-result.json").write_text(json.dumps({"status": "PARTIAL", "metric_view_fqn": "main.bi.orders"}))
     (group / "metric-view.yaml").write_text(yaml.safe_dump({"measures": [{"name": "Returned", "expr": "MAX(returned)"}]}))
+    # What Repair and recheck reads: the review as the App shows it, built without writing any report.
+    shown = current_group_review(group)
+    assert not (tmp_path / "runs" / "1--2026-12-01T00-00Z" / "reports").exists()
     before = rebuild_group_reports(group)
+    assert shown["action_groups"] == before["action_groups"]
     item = next(entry for g in before["action_groups"]["groups"] for entry in g["items"] if entry["title"] == "Returned")
 
     (group / "decisions.json").write_text(json.dumps({"schema_version": "1.0", "decisions": [{

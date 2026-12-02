@@ -34,9 +34,13 @@ def _yaml(path: Path) -> dict[str, Any] | None:
     return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else None
 
 
-def rebuild_group_reports(group_path: str | Path, workspace_url: str | None = None) -> dict[str, Any]:
-    """Rewrite the group's migration review and repair report, then the run index; returns the group review."""
-    group_path = Path(group_path)
+def current_group_review(group_path: str | Path) -> dict[str, Any]:
+    """The group's migration review as the App shows it now, from the files its runs saved; writes nothing."""
+    return _group_review(Path(group_path))[0]
+
+
+def _group_review(group_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The group review, and what rebuild_group_reports reuses: the manifest, report path, scorecards, and parity."""
     internal = group_path / "_internal"
     manifest = _json(internal / "group-manifest.json")
     if not manifest:
@@ -65,6 +69,18 @@ def rebuild_group_reports(group_path: str | Path, workspace_url: str | None = No
         parity=parity,
         decisions=load_decisions(group_path),
     )
+    return review, {
+        "manifest": manifest, "internal": internal, "run_root": run_root, "report_path": report_path,
+        "scorecard_evaluation": scorecard_evaluation, "parity": parity,
+    }
+
+
+def rebuild_group_reports(group_path: str | Path, workspace_url: str | None = None) -> dict[str, Any]:
+    """Rewrite the group's migration review and repair report, then the run index; returns the group review."""
+    group_path = Path(group_path)
+    review, inputs = _group_review(group_path)
+    manifest, internal, run_root = inputs["manifest"], inputs["internal"], inputs["run_root"]
+    report_path, scorecard_evaluation, parity = inputs["report_path"], inputs["scorecard_evaluation"], inputs["parity"]
     write_json_artifact(review, report_path / "migration-review.json")
     (report_path / "migration-review.html").write_text(
         render_workflow_html(

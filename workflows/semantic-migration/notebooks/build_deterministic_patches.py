@@ -13,7 +13,9 @@ from datasource_semantic_migration.decisions import (
     kept_fields,
     load_decisions,
     respect_decisions,
+    set_aside_unlisted,
 )
+from datasource_semantic_migration.report_refresh import current_group_review
 from datasource_semantic_migration.metric_repair import (
     apply_metric_patch,
     automatic_genie_findings,
@@ -51,7 +53,11 @@ import_reasons = {
 }
 
 stale = {}
+set_aside = []
 if from_decisions:
+    # Only what the App shows runs: a waiting decision whose item the review no longer lists (a rebuild replaced
+    # the item) is set aside. The review is built now, so it counts decisions saved since the report was written.
+    decisions, set_aside = set_aside_unlisted(decisions, current_group_review(group_path)["action_groups"])
     patch, stale = decision_patch(decisions, candidate)
     # The decisions as they were applied, so the last step records the outcome on exactly these.
     write_json_artifact(decisions, attempt_dir / "decisions-applied.json")
@@ -170,6 +176,7 @@ result = {
     "fixed_by_code": [f"{op.get('op')} {op.get('measure') or op.get('name') or ''}".strip() for op in patch["operations"]]
     if from_decisions else [f"{item['measure']}: {item['why']}" for item in decision.get("deterministic_items", [])],
     "stale_decisions": stale,
+    "set_aside_decisions": [f"{', '.join(item.get('names') or [])}: {item.get('label')}" for item in set_aside],
     "patch_path": str(attempt_dir / "deterministic-patch.json"),
 }
 print("\n=== Build Deterministic Patches ===")

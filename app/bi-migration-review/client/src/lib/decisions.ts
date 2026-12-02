@@ -153,12 +153,30 @@ export function supersededEdit(document: DecisionsDocument | null | undefined, d
   return null;
 }
 
+/** What a report lists: its items (open or decided) and the decisions it shows on them. */
+export type Listed = { items: Set<string>; decisions: Set<string> };
+
+/** The items and decisions a report's action groups list. */
+export function listedOnReview(actionGroups: {
+  groups: Array<{ items: Array<{ id?: string; decision?: Decision | null }> }>;
+  decided?: Array<{ id: string; decision: Decision }>;
+}): Listed {
+  const entries = [...actionGroups.groups.flatMap((group) => group.items), ...(actionGroups.decided ?? [])];
+  return {
+    items: new Set(entries.flatMap((entry) => (entry.id ? [entry.id] : []))),
+    decisions: new Set(entries.flatMap((entry) => (entry.decision?.id ? [entry.decision.id] : []))),
+  };
+}
+
 /** Decisions that "Repair and recheck" would act on: edits not applied yet, Genie Code draft requests, and changed or
- * undone decisions whose applied edit it reverts. */
-export function pendingForRepair(document: DecisionsDocument | null | undefined): Decision[] {
+ * undone decisions whose applied edit it reverts. With `listed`, only those whose item the report lists: Repair and
+ * recheck sets aside one whose item a rebuild replaced, as decisions.set_aside_unlisted in the workflow. */
+export function pendingForRepair(document: DecisionsDocument | null | undefined, listed?: Listed): Decision[] {
   return [...latestByItem(document).values()].filter(
     (decision) =>
-      decision.status === 'DECIDED' && (decision.operation !== null || supersededEdit(document, decision) !== null)
+      decision.status === 'DECIDED' &&
+      (decision.operation !== null || supersededEdit(document, decision) !== null) &&
+      (!listed || listed.items.has(decision.item_id) || listed.decisions.has(decision.id))
   );
 }
 

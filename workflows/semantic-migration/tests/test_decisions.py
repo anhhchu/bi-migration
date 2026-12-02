@@ -183,6 +183,43 @@ def test_an_applied_edit_whose_item_is_gone_stays_visible():
     ]
 
 
+def test_repair_sets_aside_a_waiting_decision_whose_item_is_no_longer_listed():
+    from datasource_semantic_migration.decisions import (
+        decisions_for_genie,
+        pending_edits,
+        set_aside_unlisted,
+    )
+
+    def gone(id_, kind, name, label, operation, **extra):
+        return {"id": id_, "item_id": f"{kind}-{name}", "kind": kind, "names": [name], "status": "DECIDED",
+                "label": label, "operation": operation, **extra}
+
+    total_days = decide(actions(), "Days to Ship", 0)  # An edit on an item the run still lists.
+    document = {"decisions": [
+        total_days,
+        # Applied once, reopened by a rebuild whose run no longer reports the item.
+        gone("g1", "not_compared", "Count of Customers", "Remove it", {"op": "remove_field", "name": "Count of Customers"},
+             reopened_by_rebuild=True),
+        # The rebuild replaced State Alias's item: its decisions, the earlier one included, wait on nothing listed.
+        gone("g2", "not_migrated", "State Alias", "Make it read state_code", {"op": "add_dimension", "name": "State Alias", "after": "state_code"}),
+        gone("g3", "not_migrated", "State Alias", "Adapt it", {"op": "genie_draft", "measures": ["State Alias"]}),
+        # Undoing an applied removal whose item is gone: the review lists it, so it runs and puts Margin back.
+        gone("a", "not_compared", "Margin", "Remove it", {"op": "remove_field", "name": "Margin"}, status="APPLIED"),
+        gone("u", "not_compared", "Margin", "Undo", None, option_id=UNDO),
+    ]}
+    working, set_aside = set_aside_unlisted(document, actions(document))
+
+    assert [decision["id"] for decision in set_aside] == ["g1", "g3"]
+    assert [decision["id"] for decision in pending_edits(working)] == ["d-Days to Ship", "u"]
+    assert genie_requests(working) == []
+    assert [rule["fields"] for rule in decisions_for_genie(working)] == [["Days to Ship"]]
+    # decisions.json is not changed: a later run that lists the item again runs the decision.
+    assert [decision["status"] for decision in document["decisions"]] == ["DECIDED"] * 4 + ["APPLIED", "DECIDED"]
+    # A decision the review shows on an item matched by name runs, whatever item id it was saved with.
+    earlier_id = {"decisions": [{**total_days, "item_id": "value_mismatch-from-an-earlier-run"}]}
+    assert set_aside_unlisted(earlier_id, actions(earlier_id))[1] == []
+
+
 def _run(root, folder, created, inputs="/Volumes/c/s/v/upload-test"):
     run = root / folder
     (run / "groups" / "orders").mkdir(parents=True)

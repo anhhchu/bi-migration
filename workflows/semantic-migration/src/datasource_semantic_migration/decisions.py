@@ -24,6 +24,9 @@ Decision status:
 A person can change a decision or undo it (option "undo") at any time. A changed or undone decision on an edit that
 was applied waits for "Repair and recheck", which first reverts that edit (from what it replaced, or the field as
 the repair run's Metric View held it before removing it), then applies the new decision's edit, if any.
+
+Repair and recheck runs only what the App shows: a waiting decision whose item the review no longer lists (a rebuild
+replaced the item) is set aside, not run (set_aside_unlisted).
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ EDIT_OPS = {"set_measure_expression", "add_measure", "add_dimension", "remove_fi
 # A request for Genie Code to draft a fix; never deployed without a person using the draft.
 GENIE_DRAFT = "genie_draft"
 OPEN_STATUSES = {"DECIDED"}
+# Only in the copy Repair and recheck works from: a waiting decision whose item the review no longer lists.
+SET_ASIDE = "SET_ASIDE"
 # The option of a decision that withdraws the item's previous one: the item opens again.
 UNDO = "undo"
 
@@ -235,6 +240,29 @@ def genie_requests(document: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def set_aside_unlisted(document: dict[str, Any], action_groups: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The decisions Repair and recheck works from, and the waiting ones it sets aside: an edit or Genie Code request
+    whose item the group's review (action_groups, built now) no longer lists, as when a rebuild replaced the item.
+
+    The App does not show such a decision, so it is not run and Genie Code does not follow it. A decision is listed
+    by its item's id, or when the review shows it on an item (matched by name). decisions.json is not changed: a
+    decision set aside runs again once a run lists its item again.
+    """
+    entries = [item for group in action_groups.get("groups") or [] for item in group.get("items") or []]
+    entries += list(action_groups.get("decided") or [])
+    items = {str(entry["id"]) for entry in entries if entry.get("id")}
+    shown = {str(entry["decision"]["id"]) for entry in entries if (entry.get("decision") or {}).get("id")}
+    working = copy.deepcopy(document)
+    waiting = {id(decision): decision for decision in pending_edits(working) + genie_requests(working)}.values()
+    set_aside = [
+        decision for decision in waiting
+        if str(decision.get("item_id")) not in items and str(decision.get("id")) not in shown
+    ]
+    for decision in set_aside:
+        decision["status"] = SET_ASIDE
+    return working, set_aside
+
+
 def inverse_operation(decision: dict[str, Any]) -> dict[str, Any]:
     """The edit that puts back what an applied decision changed; ValueError when it cannot be told.
 
@@ -372,10 +400,10 @@ def record_outcome(
 def decisions_for_genie(document: dict[str, Any] | None) -> list[dict[str, Any]]:
     """People's decisions on the group's review items, as Genie Code reads them in a repair request: the fields, the
     answer, the person's note, the edit when there is one, and where it stands. An undone decision is left out: its
-    item is open again."""
+    item is open again. So is one set aside: its item is no longer listed."""
     rules = []
     for decision in latest_by_item(document):
-        if is_undo(decision) or decision.get("status") == "REVERTED":
+        if is_undo(decision) or decision.get("status") in {"REVERTED", SET_ASIDE}:
             continue
         rules.append({
             "fields": list(decision.get("names") or []),

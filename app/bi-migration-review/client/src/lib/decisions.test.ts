@@ -4,6 +4,7 @@ import {
   draftDecision,
   isComplete,
   latestByItem,
+  listedOnReview,
   pendingForRepair,
   supersededEdit,
   undoDecision,
@@ -171,6 +172,39 @@ describe('decisions', () => {
       decisions: [{ ...applied, status: 'REVERTED' } as Decision, { ...undo, status: 'APPLIED' } as Decision],
     };
     expect(pendingForRepair(reverted)).toEqual([]);
+  });
+
+  it('counts for repair only decisions whose item the report lists', () => {
+    const waiting = (id: string, itemId: string) =>
+      ({ id, item_id: itemId, status: 'DECIDED', operation: { op: 'genie_draft' } }) as unknown as Decision;
+    const applied = { id: 'a', item_id: 'removed-1', status: 'APPLIED', operation: { op: 'remove_field' } };
+    const listed = listedOnReview({
+      groups: [
+        {
+          items: [
+            { id: 'average-1' },
+            // Shown on this item by name, though saved with the id of an earlier run's item.
+            { id: 'value-2', decision: waiting('renamed', 'value-old') },
+          ],
+        },
+      ],
+      // An applied edit whose item is gone: listed, so undoing it waits for repair.
+      decided: [{ id: 'removed-1', decision: applied as unknown as Decision }],
+    });
+    const undo = { ...undoDecision(item, applied as unknown as Decision), id: 'u', item_id: 'removed-1' } as Decision;
+    const document = {
+      schema_version: '1.0',
+      decisions: [
+        waiting('open', 'average-1'),
+        waiting('renamed', 'value-old'),
+        applied as unknown as Decision,
+        { ...undo, status: 'DECIDED' } as Decision,
+        // Its item was replaced by a rebuild: the report lists it nowhere.
+        waiting('gone', 'not-migrated-old'),
+      ],
+    };
+    expect(pendingForRepair(document, listed).map((decision) => decision.id)).toEqual(['open', 'renamed', 'u']);
+    expect(pendingForRepair(document)).toHaveLength(4);
   });
 
   it('keeps an item open while its work is done outside the workflow', () => {
