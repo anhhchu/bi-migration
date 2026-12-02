@@ -5,6 +5,7 @@ import {
   hasWorkForRepair,
   latestDecisions,
   parseDecisions,
+  repairRunsToShow,
   withStartedRun,
 } from './decisions';
 
@@ -125,5 +126,30 @@ describe('decisions', () => {
       requested_by: 'someone@example.com',
     });
     expect(withStartedRun(null, run).runs).toHaveLength(1);
+  });
+
+  it('shows each repair run once, newest first, with its Job run link', () => {
+    const reported = [
+      { attempt_dir: '/g/runs/2/attempt-01', job_run_id: '2', finished_at: '2026-12-02T07:00:00+00:00' },
+      { attempt_dir: '/g/runs/1/attempt-01', job_run_id: '1', finished_at: '2026-12-01T07:00:00+00:00' },
+    ];
+    const started = {
+      attempt_dir: '/g/runs/3/attempt-01',
+      job_run_id: '3',
+      status: 'STARTED',
+      started_at: '2026-12-03',
+    };
+    const urlFor = (runId: string) => `https://workspace/jobs/7/runs/${runId}`;
+    const shown = repairRunsToShow(reported, JSON.stringify({ runs: [started] }), urlFor);
+    expect(shown.map((run) => [run.job_run_id, run.job_url])).toEqual([
+      ['3', urlFor('3')],
+      ['2', urlFor('2')],
+      ['1', urlFor('1')],
+    ]);
+    // Once it finished, the started entry gives way to the outcome.
+    const done = { ...started, status: 'DECISIONS_APPLIED', finished_at: '2026-12-03T01:00:00+00:00' };
+    const later = repairRunsToShow([done, ...reported], JSON.stringify({ runs: [started] }), urlFor);
+    expect(later.filter((run) => run.job_run_id === '3')).toHaveLength(1);
+    expect(repairRunsToShow(undefined, 'not json', urlFor)).toEqual([]);
   });
 });

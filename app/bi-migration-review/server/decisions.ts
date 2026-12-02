@@ -156,3 +156,39 @@ export function withStartedRun(
     ],
   };
 }
+
+type RepairRun = Record<string, unknown> & {
+  attempt_dir?: string;
+  job_run_id?: string;
+  job_url?: string | null;
+  finished_at?: string;
+  started_at?: string;
+  status?: string;
+};
+
+/** The repair runs to show for a group, newest first: those its report lists and those history.json holds now (a
+ * run the App just started), once each, with a link to the Job run. */
+export function repairRunsToShow(
+  reported: unknown,
+  historyText: string | null,
+  urlFor: (runId: string) => string | null
+): RepairRun[] {
+  let live: RepairRun[] = [];
+  try {
+    live = historyText ? ((JSON.parse(historyText) as { runs?: RepairRun[] }).runs ?? []) : [];
+  } catch {
+    live = [];
+  }
+  const byAttempt = new Map<string, RepairRun>();
+  for (const run of [...(Array.isArray(reported) ? (reported as RepairRun[]) : []), ...live]) {
+    byAttempt.set(String(run.attempt_dir ?? run.job_run_id), run);
+  }
+  const runs = [...byAttempt.values()];
+  // A run the App started that has finished since is listed once, with its outcome.
+  const finished = new Set(runs.filter((run) => run.status !== 'STARTED').map((run) => run.job_run_id));
+  const when = (run: RepairRun) => String(run.finished_at ?? run.started_at ?? '');
+  return runs
+    .filter((run) => run.status !== 'STARTED' || !finished.has(run.job_run_id))
+    .map((run) => ({ ...run, job_url: run.job_url ?? (run.job_run_id ? urlFor(String(run.job_run_id)) : null) }))
+    .sort((left, right) => when(right).localeCompare(when(left)));
+}

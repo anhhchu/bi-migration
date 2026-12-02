@@ -307,7 +307,8 @@ type RepairRun = {
   mode: 'decisions' | 'automatic';
   requested_by?: string | null;
   rolled_back?: boolean;
-  summary: string;
+  status?: string;
+  summary?: string;
 };
 
 /** The repair runs on a group, newest first, one line each with a link to its Job run. */
@@ -325,7 +326,12 @@ function RepairHistory({ runs }: { runs: RepairRun[] }) {
                 ? `Repair and recheck${run.requested_by ? ` by ${run.requested_by}` : ''}`
                 : 'Automatic repair after a build'}
             </span>
-            <span>{run.summary}</span>
+            <span>
+              {run.summary ??
+                (run.status === 'STARTED'
+                  ? 'No result recorded yet: the run is still going, or it stopped before finishing.'
+                  : '')}
+            </span>
             {run.job_url ? (
               <a href={run.job_url} target="_blank" rel="noreferrer">
                 View Job run <ExternalLink aria-hidden="true" />

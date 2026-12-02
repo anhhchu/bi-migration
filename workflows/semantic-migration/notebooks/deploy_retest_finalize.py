@@ -37,7 +37,7 @@ from datasource_semantic_migration.reporting import (
     render_repair_html,
     render_workflow_html,
 )
-from datasource_semantic_migration.repair_history import history_entry, matched_count, record_run
+from datasource_semantic_migration.repair_history import history_entry, matched_count, record_run, requesters
 from datasource_semantic_migration.source_systems import source_label, source_system_of
 from datasource_semantic_migration.artifacts import write_json_artifact
 
@@ -393,7 +393,7 @@ record_run(group_internal_path, history_entry(
     summary, attempt_dir=str(attempt_dir), job_run_id=job_run_id, job_url=job_url_for(job_run_id),
     finished_at=summary["finished_at"], matched_before=matched_count(number_check_before),
     matched_after=matched_count(final_number_check),
-), job_url_for)
+), job_url_for, requesters(load_decisions(group_path)))
 if changed and not rolled_back:
     (group_path / "metric-view.yaml").write_text(
         yaml.safe_dump(candidate, sort_keys=False, width=120), encoding="utf-8"

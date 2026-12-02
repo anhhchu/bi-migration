@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -35,6 +37,7 @@ from datasource_semantic_migration.reporting import (  # noqa: E402
     render_repair_html,
     render_workflow_html,
 )
+from datasource_semantic_migration.repair_history import requesters, saved_runs  # noqa: E402
 from datasource_semantic_migration.source_systems import source_label, source_system_of  # noqa: E402
 
 
@@ -62,6 +65,36 @@ def read_json(profile: str, path: str) -> dict | None:
 def read_yaml(profile: str, path: str) -> dict | None:
     text = read_text(profile, path)
     return (yaml.safe_load(text) or {}) if text is not None else None
+
+
+def list_dir(profile: str, path: str) -> list[tuple[str, str, str]]:
+    """(kind, modified, name) of each entry; the CLI prints local time with a trailing Z."""
+    rows = [line.split() for line in cli(profile, "fs", "ls", "-l", f"dbfs:{path}").stdout.splitlines() if line.strip()]
+    return [(row[0], row[2], row[-1]) for row in rows if len(row) >= 4]
+
+
+def saved_runs_from_volume(profile: str, internal: str, decisions: dict | None) -> list[dict]:
+    """The group's saved repair runs, for a group whose history.json does not exist yet: their summaries and number
+    checks are copied, with their times, to a temporary folder and read as a Job reads them."""
+    with tempfile.TemporaryDirectory() as temporary:
+        mirror = Path(temporary) / internal.lstrip("/")
+        for _kind, _when, run in list_dir(profile, f"{internal}/repair/runs"):
+            for _kind, _when, attempt in list_dir(profile, f"{internal}/repair/runs/{run}"):
+                folder = f"{internal}/repair/runs/{run}/{attempt}"
+                for kind, when, name in list_dir(profile, folder):
+                    if kind != "FILE" or name not in {"summary.json", "parity-before.json", "parity-after.json"}:
+                        continue
+                    local = mirror / "repair" / "runs" / run / attempt / name
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    cli(profile, "fs", "cp", f"dbfs:{folder}/{name}", str(local), "--overwrite")
+                    stamp = datetime.fromisoformat(when.rstrip("Z")).timestamp()
+                    os.utime(local, (stamp, stamp))
+        local_root = str(Path(temporary))
+        asked = {local_root + path: who for path, who in requesters(decisions).items()}
+        runs = saved_runs(mirror, lambda _run_id: None, asked)
+    for run in runs:
+        run["attempt_dir"] = run["attempt_dir"].removeprefix(local_root)
+    return runs
 
 
 def write_text(profile: str, path: str, text: str, preview_dir: Path | None = None) -> None:
@@ -103,6 +136,7 @@ def main() -> None:
         workflow_run_id = manifest.get("workflow_run_id") or workflow_run_id
         report = manifest.get("report_path") or f"{run}/reports/groups/{manifest['group_id']}"
         parity = with_number_formats(read_json(args.profile, f"{internal}/parity/parity-results.json"))
+        decisions = read_json(args.profile, f"{group_path}/decisions.json")
         evaluation = read_json(args.profile, f"{internal}/evaluation.json") or {}
         attempt_dir = (evaluation.get("repair") or {}).get("attempt_dir")
         scorecard_evaluation = read_json(args.profile, f"{attempt_dir}/evaluation-after.json") if attempt_dir else None
@@ -123,13 +157,14 @@ def main() -> None:
             scorecard_evaluation=scorecard_evaluation,
             group_mapping=read_yaml(args.profile, f"{group_path}/mapping.yaml"),
             parity=parity,
-            decisions=read_json(args.profile, f"{group_path}/decisions.json"),
+            decisions=decisions,
             datasource_irs=[
                 found for item in manifest.get("datasources") or []
                 if (found := read_json(args.profile, str(item.get("datasource_ir_path") or "")))
             ],
             target_profile=read_json(args.profile, f"{internal}/target-profile.json"),
-            repair_history=read_json(args.profile, f"{internal}/repair/history.json") or {},
+            repair_history=read_json(args.profile, f"{internal}/repair/history.json")
+            or {"runs": saved_runs_from_volume(args.profile, internal, decisions)},
         )
         write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n", preview)
         write_text(args.profile, f"{report}/migration-review.html", render_workflow_html(
@@ -142,7 +177,7 @@ def main() -> None:
         summary = read_json(args.profile, f"{internal}/repair/latest.json")
         if summary:
             summary, current_evaluation = current_repair_inputs(
-                summary, scorecard_evaluation, parity, read_json(args.profile, f"{group_path}/decisions.json")
+                summary, scorecard_evaluation, parity, decisions
             )
             repair = build_repair_review(
                 summary=summary, evaluation=current_evaluation, source=source_label(manifest),

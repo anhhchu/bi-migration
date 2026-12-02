@@ -15,6 +15,7 @@ import {
   hasWorkForRepair,
   parseDecisions,
   REPAIR_HISTORY_FILE,
+  repairRunsToShow,
   withStartedRun,
 } from './decisions';
 import {
@@ -1004,6 +1005,7 @@ await createApp({
             mappingText,
             mappingChanges,
             groupManifest,
+            repairHistory,
           ] = await Promise.all([
             readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
             readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
@@ -1017,6 +1019,7 @@ await createApp({
             readJson<{ datasources?: Array<{ datasource_name?: string; datasource_ir_path?: string }> }>(
               `${groupFolder}/_internal/group-manifest.json`
             ),
+            readText(`${groupFolder}/${REPAIR_HISTORY_FILE}`),
           ]);
           // The BI tables of the group's datasources and their columns: the mapping form lists each BI column
           // beside the Databricks table's columns, and offers the tables the mapping does not have yet.
@@ -1065,7 +1068,13 @@ await createApp({
           response.json({
             group,
             sourceSummary,
-            migrationReview,
+            // The repair history as it is now: also a Repair and recheck started since the report was written.
+            migrationReview: migrationReview && {
+              ...migrationReview,
+              repair_history: repairRunsToShow(migrationReview.repair_history, repairHistory, (runId) =>
+                workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, Number(runId))
+              ),
+            },
             repairReview,
             decisions: parseDecisions(decisions),
             mapping: mappingText ? (parseYaml(mappingText) as GroupMapping) : null,

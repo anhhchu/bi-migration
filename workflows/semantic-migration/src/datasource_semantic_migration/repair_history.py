@@ -61,6 +61,8 @@ def history_entry(
         "edits_applied": len(summary.get("decisions_applied") or []),
         "genie_asked": summary.get("genie_asked"),
         "genie_built": len(summary.get("genie_built") or []),
+        # Earlier versions saved Genie Code's fixes as suggestions for a person, not applied.
+        "genie_suggested": len(summary.get("genie_drafts") or []),
         "matched_before": matched_before,
         "matched_after": matched_after,
         "genie_note": summary.get("genie_note"),
@@ -87,6 +89,8 @@ def describe(entry: dict[str, Any]) -> str:
             parts.append(f"applied {entry['edits_applied']} edit(s)")
         if entry.get("genie_asked"):
             parts.append(f"Genie Code changed fields for {entry.get('genie_built') or 0} of {entry['genie_asked']} request(s)")
+        elif entry.get("genie_suggested"):
+            parts.append(f"Genie Code suggested fixes for {entry['genie_suggested']} request(s); suggestions were not applied")
         joined = ", ".join(parts)
         text = (joined[:1].upper() + joined[1:] if parts else "Nothing to apply") + "."
     before, after = entry.get("matched_before"), entry.get("matched_after")
@@ -104,8 +108,20 @@ def _json(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def saved_runs(internal_path: str | Path, job_url_for: Any) -> list[dict[str, Any]]:
-    """The runs the group has, from their saved summaries, oldest first. job_url_for(run id) is its link."""
+def requesters(decisions: dict[str, Any] | None) -> dict[str, str]:
+    """Who asked for each Repair and recheck, by its attempt folder, from the runs people's decisions record."""
+    found = {}
+    for decision in (decisions or {}).get("decisions") or []:
+        for key in ("applied_by_run", "reverted_by_run"):
+            run = decision.get(key) or {}
+            if run.get("attempt_dir") and run.get("requested_by"):
+                found[str(run["attempt_dir"])] = str(run["requested_by"])
+    return found
+
+
+def saved_runs(internal_path: str | Path, job_url_for: Any, requested_by: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """The runs the group has, from their saved summaries, oldest first. job_url_for(run id) is its link (or None);
+    requested_by (requesters) says who asked for a run whose summary does not."""
     runs = []
     for summary_path in sorted((Path(internal_path) / "repair" / "runs").glob("*/attempt-*/summary.json")):
         summary = _json(summary_path) or {}
@@ -114,6 +130,8 @@ def saved_runs(internal_path: str | Path, job_url_for: Any) -> list[dict[str, An
         before = _json(attempt / "parity-before.json")
         # A run that was undone, or changed nothing, leaves the numbers as they were before it.
         after = None if summary.get("rolled_back") else _json(attempt / "parity-after.json")
+        if not summary.get("requested_by") and (requested_by or {}).get(str(attempt)):
+            summary = {**summary, "requested_by": requested_by[str(attempt)]}
         runs.append(history_entry(
             summary, attempt_dir=str(attempt), job_run_id=attempt.parent.name, job_url=job_url_for(attempt.parent.name),
             finished_at=summary.get("finished_at") or finished,
@@ -126,13 +144,15 @@ def _when(run: dict[str, Any]) -> str:
     return str(run.get("finished_at") or run.get("started_at") or "")
 
 
-def record_run(internal_path: str | Path, entry: dict[str, Any], job_url_for: Any) -> dict[str, Any]:
+def record_run(
+    internal_path: str | Path, entry: dict[str, Any], job_url_for: Any, requested_by: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Add this run to the group's history, with any saved run it lacks; it replaces the entry the App wrote when it
     started the run. Returns the history."""
     history = load_history(internal_path) or {"schema_version": "1.0", "runs": []}
     runs = list(history.get("runs") or [])
     known = {run.get("attempt_dir") for run in runs}
-    runs += [run for run in saved_runs(internal_path, job_url_for) if run["attempt_dir"] not in known]
+    runs += [run for run in saved_runs(internal_path, job_url_for, requested_by) if run["attempt_dir"] not in known]
     replaced = [
         run for run in runs if run.get("attempt_dir") == entry["attempt_dir"]
         or (run.get("status") == "STARTED" and run.get("job_run_id") == entry["job_run_id"])

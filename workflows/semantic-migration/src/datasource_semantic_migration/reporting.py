@@ -23,7 +23,7 @@ from .action_items import (
     reconcile_import_exclusions,
 )
 from .gate import build_gate
-from .repair_history import history_for_report, load_history
+from .repair_history import history_for_report, load_history, requesters, saved_runs
 from .source_systems import fill_source, source_label, source_system_of
 from .report_html import render_workflow_html  # noqa: F401  (re-exported for notebooks)
 from .proposal_handoff import build_handoff
@@ -208,7 +208,10 @@ def build_group_review(
     if target_profile is None:
         target_profile = _group_target_profile(group)
     if repair_history is None and group.get("internal_path") and Path(str(group["internal_path"])).is_dir():
-        repair_history = load_history(str(group["internal_path"]))
+        # Before any run records history, the runs the group saved (the App adds their links).
+        repair_history = load_history(str(group["internal_path"])) or {
+            "runs": saved_runs(str(group["internal_path"]), lambda _run_id: None, requesters(decisions))
+        }
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {

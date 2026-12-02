@@ -9,6 +9,8 @@ from datasource_semantic_migration.repair_history import (
     load_history,
     matched_count,
     record_run,
+    requesters,
+    saved_runs,
 )
 from datasource_semantic_migration.report_refresh import current_group_review
 
@@ -31,6 +33,10 @@ def test_each_run_is_one_plain_sentence():
     automatic = {"mode": "automatic", "status": "UNRESOLVABLE_AUTOMATICALLY", "matched_after": 155, "matched_before": 155}
     assert describe(automatic) == "The rest is left for people. 155 measures match."
     assert describe({"mode": "decisions"}) == "Nothing to apply."
+    # Earlier versions saved Genie Code's fixes as suggestions.
+    assert describe({"mode": "decisions", "genie_suggested": 7}) == (
+        "Genie Code suggested fixes for 7 request(s); suggestions were not applied."
+    )
     assert matched_count(check("PASS_EXACT", "PASS_WITH_TOLERANCE", "NOT_COMPARABLE")) == 2 and matched_count(None) is None
 
 
@@ -74,3 +80,22 @@ def test_the_group_review_carries_the_repair_history(tmp_path):
                           finished_at="2026-12-02T00:00:00+00:00", matched_before=None, matched_after=None)
     (internal / "repair" / "history.json").write_text(json.dumps({"schema_version": "1.0", "runs": [entry]}))
     assert [run["summary"] for run in current_group_review(group)["repair_history"]] == ["Nothing to apply."]
+
+
+def test_before_any_run_records_history_the_report_lists_the_saved_runs_with_who_asked(tmp_path):
+    group = tmp_path / "runs" / "1--2026-12-01T00-00Z" / "groups" / "orders"
+    internal = group / "_internal"
+    attempt = internal / "repair" / "runs" / "300" / "attempt-01"
+    attempt.mkdir(parents=True)
+    (attempt / "summary.json").write_text(json.dumps({"mode": "decisions", "decisions_applied": ["a"]}))
+    (internal / "group-manifest.json").write_text(json.dumps({"group_id": "orders", "workflow_run_id": "1"}))
+    (internal / "evaluation.json").write_text(json.dumps({"agent_result": {}}))
+    (group / "metric-view.yaml").write_text(yaml.safe_dump({"measures": [{"name": "Sales", "expr": "SUM(sales)"}]}))
+    decisions = {"decisions": [{"id": "a", "status": "APPLIED",
+                                "applied_by_run": {"attempt_dir": str(attempt), "requested_by": "someone@example.com"}}]}
+    (group / "decisions.json").write_text(json.dumps(decisions))
+    assert requesters(decisions) == {str(attempt): "someone@example.com"}
+    assert saved_runs(internal, url)[0]["requested_by"] is None
+    shown = current_group_review(group)["repair_history"]
+    assert [(run["job_run_id"], run["requested_by"], run["job_url"]) for run in shown] == [("300", "someone@example.com", None)]
+    assert shown[0]["summary"] == "Applied 1 edit(s)."
