@@ -1,4 +1,4 @@
-# BI Migration Blueprint
+# BI Migration Workbench
 
 Migrate Tableau semantic models to governed Unity Catalog **Metric Views**. Point the workflow at Tableau datasources or workbooks (`.tds`, `.tdsx`, `.twb`, `.twbx`) and a table mapping; it groups them into semantic domains, builds one candidate Metric View per group, evaluates it, repairs what it can automatically, and leaves people only the decisions that need them. A Databricks App drives the whole flow.
 

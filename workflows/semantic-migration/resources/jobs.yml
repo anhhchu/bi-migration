@@ -4,7 +4,7 @@ resources:
       name: 'Propose semantic groups'
       performance_target: PERFORMANCE_OPTIMIZED
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
         - name: input_volume_path
@@ -98,7 +98,7 @@ resources:
       name: 'Migrate approved semantic groups'
       performance_target: PERFORMANCE_OPTIMIZED
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
         - name: proposal_run_id
@@ -159,7 +159,7 @@ resources:
       name: 'Datasource semantic group'
       performance_target: PERFORMANCE_OPTIMIZED
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
         - name: workflow_run_id
@@ -247,7 +247,7 @@ resources:
     datasource_report_refresh:
       name: 'Datasource report refresh'
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       # One at a time, queued, so the last run always reads the latest decisions.
       max_concurrent_runs: 1
       queue:
@@ -275,7 +275,7 @@ resources:
       name: 'Datasource number check'
       performance_target: PERFORMANCE_OPTIMIZED
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
         - name: group_path
@@ -303,7 +303,7 @@ resources:
       name: 'Datasource semantic repair'
       performance_target: PERFORMANCE_OPTIMIZED
       tags:
-        aidevkit_project: bi-migration-blueprint
+        aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
         - name: group_path

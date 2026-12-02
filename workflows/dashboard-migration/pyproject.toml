@@ -1,5 +1,5 @@
 [project]
-name = "bi-migration-blueprint"
+name = "bi-migration-workbench"
 version = "0.1.0"
 description = "Inventory and mapping foundation for scalable BI migrations"
 requires-python = ">=3.11"

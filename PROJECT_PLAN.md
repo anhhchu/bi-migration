@@ -1,4 +1,4 @@
-# BI Migration Blueprint
+# BI Migration Workbench
 
 ## 1. Purpose
 
@@ -8,7 +8,7 @@ Create a reusable solution for migrating Tableau and Power BI assets to Databric
 
 Deliver a **BI migration solution package** containing:
 
-1. **Blueprint**
+1. **Architecture guide**
    - Architecture, workflow, decision gates, governance, and scale guidance.
 2. **Genie Code instructions**
    - Versioned prompts for `/importBI`, mapping, retry, remediation, and validation.
