@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
+import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
 import {
   appendDecision,
   DECISIONS_FILE,
@@ -510,6 +511,15 @@ await createApp({
             job_parameters: z.object({ group_path: z.string().startsWith('/Volumes/') }),
           }),
         },
+        // "Create Genie Agent": one group's development Genie Agent on its Metric View, with its business questions.
+        semantic_genie_agent: {
+          params: z.object({
+            job_parameters: z.object({
+              group_path: z.string().startsWith('/Volumes/'),
+              requested_by: z.string(),
+            }),
+          }),
+        },
         // "Repair and recheck": applies people's decisions to one group's Metric View, then checks its numbers.
         semantic_repair: {
           params: z.object({
@@ -1008,6 +1018,7 @@ await createApp({
             groupManifest,
             repairHistory,
             droppedQuestions,
+            genieAgentText,
           ] = await Promise.all([
             readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
             readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
@@ -1023,6 +1034,7 @@ await createApp({
             ),
             readText(`${groupFolder}/${REPAIR_HISTORY_FILE}`),
             readText(`${groupFolder}/${BUSINESS_QUESTIONS_DROPPED_FILE}`),
+            readText(`${groupFolder}/${GENIE_AGENT_FILE}`),
           ]);
           // The BI tables of the group's datasources and their columns: the mapping form lists each BI column
           // beside the Databricks table's columns, and offers the tables the mapping does not have yet.
@@ -1082,6 +1094,8 @@ await createApp({
             },
             repairReview,
             decisions: parseDecisions(decisions),
+            // The group's development Genie Agent, once the Datasource Genie Agent Job created it.
+            genieAgent: parseGenieAgent(genieAgentText),
             mapping: mappingText ? (parseYaml(mappingText) as GroupMapping) : null,
             mappingChanges: parseMappingChanges(mappingChanges).changes,
             sourceTables,
@@ -1112,7 +1126,7 @@ await createApp({
       // Start a Job for a semantic group. A Job the App is not configured with (a local .env without its ID) or a
       // start that fails comes back as a message, never as an error that stops the server.
       const startJob = async (
-        job: 'semantic_report_refresh' | 'semantic_group' | 'semantic_repair',
+        job: 'semantic_report_refresh' | 'semantic_group' | 'semantic_repair' | 'semantic_genie_agent',
         jobParameters: Record<string, string>
       ): Promise<{ runId?: number; error?: string }> => {
         try {
@@ -1207,6 +1221,38 @@ await createApp({
         } catch (error) {
           response.status(403).json({
             error: 'The question was not saved. Saving needs write access to the semantic workflow output Volume.',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+
+      // Create (or update) the group's development Genie Agent: the Datasource Genie Agent Job puts the Metric View
+      // and the answerable business questions in it, and grants the signed-in user Can manage.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/genie-agent', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        if (!params.success) {
+          response.status(400).json({ error: 'A valid run folder and semantic group are required.' });
+          return;
+        }
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const started = await startJob('semantic_genie_agent', {
+            group_path: `${runPath}/groups/${params.data.groupId}`,
+            requested_by: signedInUser(request),
+          });
+          if (!started.runId) {
+            response.status(502).json({ error: 'The Genie Agent Job did not start.', detail: started.error });
+            return;
+          }
+          response.json({ runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GENIE_AGENT, started.runId) });
+        } catch (error) {
+          response.status(404).json({
+            error: 'The semantic group was not found.',
             detail: error instanceof Error ? error.message : String(error),
           });
         }

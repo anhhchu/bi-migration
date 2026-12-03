@@ -22,5 +22,7 @@ env:
     valueFrom: ds-report-refresh-job
   - name: DATABRICKS_JOB_SEMANTIC_GROUP
     valueFrom: ds-semantic-group-job
+  - name: DATABRICKS_JOB_SEMANTIC_GENIE_AGENT
+    valueFrom: ds-genie-agent-job
   - name: DATASOURCE_SEMANTIC_OUTPUT_PATH
     valueFrom: semantic-workflows

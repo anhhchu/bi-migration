@@ -21,6 +21,7 @@ Deployment creates four Jobs:
 | `datasource_semantic_migration` | Approve one proposal and migrate every group. |
 | `datasource_semantic_group` | Build and evaluate one candidate Metric View. Invoked by the migration Job. |
 | `datasource_semantic_repair` | Apply bounded deterministic or Genie-assisted repairs. |
+| `datasource_genie_agent` | Create or update one group's development Genie Agent: its Metric View, with the business questions as benchmark questions. The App runs it for **Create Genie Agent**. |
 | `datasource_semantic_number_check` | Compare one migrated group's Metric View with its Tableau extract, without repairing. Run it after editing `metric-view.yaml` or adding column mappings. |
 
 Deterministic Python owns file validation, parsing, grouping validation, mapping enforcement, target profiling, evaluation, retry control, rollback, and reports. Genie Code is limited to:
@@ -245,6 +246,10 @@ Before the import, code reads each workbook in the group and writes a digest of 
 
 After every build and every Repair and recheck, code runs each question's SQL read-only against the deployed Metric View (at most 20 rows, several at a time). A question is answerable when its SQL runs and returns rows; the numbers are not compared with Tableau, because the Databricks tables do not hold the same data. Results are in `_internal/business-questions/questions.json`, and the App lists them by sheet. A person can drop a question nobody asks: it stays listed, is not counted, and is kept in `groups/<group-slug>/business-questions-dropped.json`. A group of standalone `.tds`/`.tdsx` datasources has no sheets, so it has no questions.
 
+### Development Genie Agent
+
+**Create Genie Agent** on a group's Business questions card runs the Datasource Genie Agent Job (`datasource_genie_agent`). It creates a Genie Agent titled "<group> (development)" whose only data is the group's candidate Metric View, with the answerable questions people kept as benchmark questions: each question and each of its phrasings is one benchmark, answered by the question's SQL. The Agent is created in `/Users/<Job user>/bi-migration-workbench/genie-agents` on the workflow's SQL warehouse, and the person who asked gets Can manage. Its ID and link are kept in `groups/<group-slug>/genie-agent.json`; clicking **Update Genie Agent** later updates the same Agent with the current questions. It can be created at any time during review; moving the Metric View and the Agent to production is a separate release step.
+
 ## How Metric Views Are Evaluated
 
 Evaluation compares Tableau Metric IR with the candidate Metric View YAML and target profile. It currently evaluates definitions and execution, not Tableau-displayed values.
@@ -326,6 +331,7 @@ Without an extract in the upload, numbers are not compared and the Parity stage 
     metric-view.yaml
     metric-view.sql
     business-questions-dropped.json
+    genie-agent.json
     _internal/
       group-manifest.json
       evaluation.json

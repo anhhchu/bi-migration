@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button } from '@databricks/appkit-ui/react';
 import { FoldableCard } from './FoldableCard';
-import { MessageSquareText } from 'lucide-react';
+import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { SqlBlock } from './SqlBlock';
 import {
   QUESTION_STATUS,
@@ -10,6 +10,7 @@ import {
   type BusinessQuestions,
   type QuestionSheet,
 } from '@/lib/business-questions';
+import { benchmarkCount, type GenieAgent } from '@/lib/genie-agent';
 
 const sheetTitle = (sheet: QuestionSheet | null) =>
   sheet
@@ -73,14 +74,73 @@ function QuestionRow({
   );
 }
 
+/** Create or update the group's development Genie Agent, and open it once it exists. */
+function GenieAgentActions({
+  agent,
+  create,
+}: {
+  agent?: GenieAgent | null;
+  create?: () => Promise<{ runUrl?: string | null }>;
+}) {
+  const [state, setState] = useState<{ starting: boolean; runUrl?: string | null; error?: string }>({
+    starting: false,
+  });
+  if (!agent && !create) return null;
+  const start = create
+    ? () => {
+        setState({ starting: true });
+        create()
+          .then((started) => setState({ starting: false, runUrl: started.runUrl ?? null }))
+          .catch((reason: unknown) =>
+            setState({ starting: false, error: reason instanceof Error ? reason.message : 'The Job did not start.' })
+          );
+      }
+    : undefined;
+  return (
+    <div className="genie-agent-actions">
+      {agent ? (
+        <a className="genie-agent-actions__open" href={agent.url} target="_blank" rel="noreferrer">
+          Open Genie Agent <ExternalLink aria-hidden="true" />
+        </a>
+      ) : null}
+      {start ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={state.starting || state.runUrl !== undefined}
+          onClick={start}
+        >
+          {agent ? 'Update Genie Agent' : 'Create Genie Agent'}
+        </Button>
+      ) : null}
+      {state.runUrl ? (
+        <a href={state.runUrl} target="_blank" rel="noreferrer">
+          Started · View Job run <ExternalLink aria-hidden="true" />
+        </a>
+      ) : null}
+      {state.error ? (
+        <small role="alert" className="business-questions__error">
+          {state.error}
+        </small>
+      ) : null}
+    </div>
+  );
+}
+
 /** The questions the BI reports answer, by sheet, with whether each runs on the Metric View. A person can drop a
  * question nobody asks: it stays listed under Dropped and is not counted. */
 export function BusinessQuestionsCard({
   part,
   onDrop,
+  agent,
+  onCreateAgent,
 }: {
   part: BusinessQuestions;
   onDrop?: (question: BusinessQuestion, dropped: boolean) => Promise<void>;
+  // The group's development Genie Agent, and how to create or update it (a Job run).
+  agent?: GenieAgent | null;
+  onCreateAgent?: () => Promise<{ runUrl?: string | null }>;
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,12 +167,28 @@ export function BusinessQuestionsCard({
           Business questions · {part.answerable} of {part.total} answerable
         </>
       }
+      actions={<GenieAgentActions agent={agent} create={onCreateAgent} />}
     >
       <div className="business-questions">
         <p className="business-questions__intro">
           What people read each report sheet to answer, with SQL on the Metric View. A question is answerable when its
           SQL runs and returns rows; they are rechecked after every build and Repair and recheck.
         </p>
+        {agent ? (
+          <p className="business-questions__intro">
+            Development Genie Agent{agent.title ? ` "${agent.title}"` : ''}: this Metric View, with{' '}
+            {agent.benchmark_questions ?? 0} benchmark questions
+            {agent.updated_at ? `, updated ${agent.updated_at.slice(0, 10)}` : ''}
+            {agent.updated_by ? ` by ${agent.updated_by}` : ''}. Update it after the questions change.
+            {agent.note ? ` ${agent.note}` : ''}
+          </p>
+        ) : onCreateAgent ? (
+          <p className="business-questions__intro">
+            Create Genie Agent makes a development Genie Agent on this Metric View, with {benchmarkCount(part)}{' '}
+            benchmark questions: each answerable question people kept, in all its wordings. The link appears here when
+            its Job run finishes (reload the page).
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="business-questions__error">
             {error}

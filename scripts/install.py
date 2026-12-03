@@ -204,6 +204,7 @@ def main() -> None:
             "--datasource-semantic-repair-job-id", str(workflow["repair_job_id"]),
             "--datasource-report-refresh-job-id", str(workflow["report_refresh_job_id"]),
             "--datasource-semantic-group-job-id", str(workflow["child_job_id"]),
+            "--datasource-genie-agent-job-id", str(workflow["genie_agent_job_id"]),
         ],
         cwd=ROOT,
         env={},

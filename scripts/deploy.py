@@ -156,6 +156,7 @@ def workflow_bundle_outputs(profile: str, target: str) -> dict[str, str]:
         repair = jobs["datasource_semantic_repair"]["id"]
         report_refresh = jobs["datasource_report_refresh"]["id"]
         group = jobs["datasource_semantic_group"]["id"]
+        genie_agent = jobs["datasource_genie_agent"]["id"]
     except KeyError as error:
         raise RuntimeError("The semantic workflow Jobs are not deployed yet; run scripts/install.py.") from error
     volume_path = summary["variables"]["output_volume_path"]["value"]
@@ -165,6 +166,7 @@ def workflow_bundle_outputs(profile: str, target: str) -> dict[str, str]:
         "repair_job_id": str(repair),
         "report_refresh_job_id": str(report_refresh),
         "group_job_id": str(group),
+        "genie_agent_job_id": str(genie_agent),
         "volume": ".".join(volume_path.removeprefix("/Volumes/").strip("/").split("/")[:3]),
     }
 
@@ -180,6 +182,7 @@ def main() -> None:
     parser.add_argument("--datasource-semantic-repair-job-id")
     parser.add_argument("--datasource-report-refresh-job-id")
     parser.add_argument("--datasource-semantic-group-job-id")
+    parser.add_argument("--datasource-genie-agent-job-id")
     parser.add_argument("--datasource-semantic-volume-full-name")
     parser.add_argument("--upload-volume-full-name", help="Volume for App uploads (default: saved settings)")
     parser.add_argument("--dry-run", action="store_true")
@@ -195,6 +198,7 @@ def main() -> None:
         and args.datasource_semantic_repair_job_id
         and args.datasource_report_refresh_job_id
         and args.datasource_semantic_group_job_id
+        and args.datasource_genie_agent_job_id
         and args.datasource_semantic_volume_full_name
     ):
         workflow = workflow_bundle_outputs(args.profile, args.target)
@@ -207,6 +211,7 @@ def main() -> None:
             args.datasource_report_refresh_job_id or workflow["report_refresh_job_id"]
         )
         args.datasource_semantic_group_job_id = args.datasource_semantic_group_job_id or workflow["group_job_id"]
+        args.datasource_genie_agent_job_id = args.datasource_genie_agent_job_id or workflow["genie_agent_job_id"]
         args.datasource_semantic_volume_full_name = args.datasource_semantic_volume_full_name or workflow["volume"]
 
     current_user = run_json(args.profile, "current-user", "me")["userName"]
@@ -431,6 +436,7 @@ def main() -> None:
                         "datasource_semantic_repair_job_id": int(args.datasource_semantic_repair_job_id),
                         "datasource_report_refresh_job_id": int(args.datasource_report_refresh_job_id),
                         "datasource_semantic_group_job_id": int(args.datasource_semantic_group_job_id),
+                        "datasource_genie_agent_job_id": int(args.datasource_genie_agent_job_id),
                         "datasource_semantic_volume_full_name": args.datasource_semantic_volume_full_name,
                     },
                     indent=2,
@@ -447,6 +453,7 @@ def main() -> None:
         "datasource_semantic_repair_job_id": int(args.datasource_semantic_repair_job_id),
         "datasource_report_refresh_job_id": int(args.datasource_report_refresh_job_id),
         "datasource_semantic_group_job_id": int(args.datasource_semantic_group_job_id),
+        "datasource_genie_agent_job_id": int(args.datasource_genie_agent_job_id),
         "datasource_semantic_volume_full_name": args.datasource_semantic_volume_full_name,
     }
     if args.component == "jobs":
@@ -468,6 +475,7 @@ def main() -> None:
             "datasource_semantic_repair_job_id": str(args.datasource_semantic_repair_job_id),
             "datasource_report_refresh_job_id": str(args.datasource_report_refresh_job_id),
             "datasource_semantic_group_job_id": str(args.datasource_semantic_group_job_id),
+            "datasource_genie_agent_job_id": str(args.datasource_genie_agent_job_id),
         },
     )
     progress("Deploying the App bundle: uploads code, updates the dashboard Jobs and the App (about 2-3 minutes)")
@@ -493,6 +501,8 @@ def main() -> None:
         f"datasource_report_refresh_job_id={args.datasource_report_refresh_job_id}",
         "--var",
         f"datasource_semantic_group_job_id={args.datasource_semantic_group_job_id}",
+        "--var",
+        f"datasource_genie_agent_job_id={args.datasource_genie_agent_job_id}",
         "--var",
         f"datasource_semantic_volume_full_name={args.datasource_semantic_volume_full_name}",
         *(["--var", f"volume_full_name={args.upload_volume_full_name}"] if args.upload_volume_full_name else []),

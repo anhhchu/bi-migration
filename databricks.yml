@@ -18,6 +18,8 @@ variables:
     description: Datasource report refresh Job ID (the App runs it after a decision is saved)
   datasource_semantic_group_job_id:
     description: Datasource semantic group Job ID (the App runs it for "Rebuild this group" after a mapping change)
+  datasource_genie_agent_job_id:
+    description: Datasource Genie Agent Job ID (the App runs it for "Create Genie Agent")
   datasource_semantic_migration_job_id:
     description: Workspace-managed datasource semantic migration Job ID
   datasource_semantic_volume_full_name:
@@ -74,6 +76,10 @@ resources:
         - name: ds-semantic-group-job
           job:
             id: ${var.datasource_semantic_group_job_id}
+            permission: CAN_MANAGE_RUN
+        - name: ds-genie-agent-job
+          job:
+            id: ${var.datasource_genie_agent_job_id}
             permission: CAN_MANAGE_RUN
         - name: semantic-workflows
           uc_securable:

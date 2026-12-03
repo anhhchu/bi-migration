@@ -2751,6 +2751,25 @@ button,
   display: grid;
   gap: var(--db-space-sm);
 }
+.genie-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-xs) var(--db-space-sm);
+  align-items: center;
+  font-size: 0.8125rem;
+}
+.genie-agent-actions a {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+.genie-agent-actions a svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.genie-agent-actions__open {
+  font-weight: 600;
+}
 .business-questions__intro {
   margin: 0;
   font-size: 0.8125rem;

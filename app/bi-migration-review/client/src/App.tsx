@@ -17,6 +17,7 @@ import { SqlBlock } from './SqlBlock';
 import { BusinessQuestionsCard } from './BusinessQuestions';
 import { FoldableCard } from './FoldableCard';
 import { withQuestionDropped, type BusinessQuestion, type BusinessQuestions } from '@/lib/business-questions';
+import type { GenieAgent } from '@/lib/genie-agent';
 import {
   latestByItem,
   listedOnReview,
@@ -759,6 +760,8 @@ type SemanticGroupReview = {
   group: SemanticRunGroup;
   // People's decisions on the action items (groups/<group>/decisions.json).
   decisions?: DecisionsDocument;
+  // The group's development Genie Agent, once created.
+  genieAgent?: GenieAgent | null;
   // The group's table mapping, its recorded changes, and the BI tables of its datasources.
   mapping?: { table_mappings?: TableMapping[] } | null;
   mappingChanges?: MappingChange[];
@@ -2205,6 +2208,23 @@ function SemanticRunBrowser({
         }
       : undefined;
 
+  // Create or update the group's development Genie Agent (a Job run); the link appears when it finishes.
+  const createGenieAgent =
+    selectedRunId && selectedGroupId && root
+      ? async () => {
+          const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/genie-agent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ root }),
+          });
+          const payload = (await response.json()) as { runUrl?: string | null; error?: string; detail?: string };
+          if (!response.ok) {
+            throw new Error([payload.error, payload.detail].filter(Boolean).join(' ') || 'The Job did not start.');
+          }
+          return { runUrl: payload.runUrl };
+        }
+      : undefined;
+
   // A report an older workflow version wrote: the report refresh Job rewrites it from the saved files.
   const rebuildReport =
     selectedRunId && selectedGroupId && root
@@ -2561,6 +2581,7 @@ function SemanticRunBrowser({
                 mappingContext={stage === 3 && !awaitingApproval ? mappingContext : undefined}
                 onRebuildReport={stage === 3 && !awaitingApproval ? rebuildReport : undefined}
                 onDropQuestion={stage === 3 && !awaitingApproval ? dropQuestion : undefined}
+                onCreateGenieAgent={stage === 3 && !awaitingApproval ? createGenieAgent : undefined}
               />
             ) : null}
             {!loadingGroup && !groupReview && selectedRun && selectedRun.groups.length === 0 ? (
@@ -2645,6 +2666,7 @@ function SemanticGroupReviewPanel({
   mappingContext,
   onRebuildReport,
   onDropQuestion,
+  onCreateGenieAgent,
 }: {
   review: SemanticGroupReview;
   awaitingApproval?: boolean;
@@ -2656,6 +2678,8 @@ function SemanticGroupReviewPanel({
   onRebuildReport?: () => Promise<{ runUrl?: string | null }>;
   // Drops a business question from the count, or keeps one dropped before.
   onDropQuestion?: (question: BusinessQuestion, dropped: boolean) => Promise<void>;
+  // Starts the Job that creates or updates the group's development Genie Agent.
+  onCreateGenieAgent?: () => Promise<{ runUrl?: string | null }>;
 }) {
   const migration = review.migrationReview;
   const repair = review.repairReview;
@@ -2961,7 +2985,12 @@ function SemanticGroupReviewPanel({
           </FoldableCard>
           {mappingContext?.mapping ? <MappingEditor context={mappingContext} /> : null}
           {migration?.business_questions ? (
-            <BusinessQuestionsCard part={migration.business_questions} onDrop={onDropQuestion} />
+            <BusinessQuestionsCard
+              part={migration.business_questions}
+              onDrop={onDropQuestion}
+              agent={review.genieAgent}
+              onCreateAgent={onCreateGenieAgent}
+            />
           ) : null}
           {/* Sign-off last: after the review items, the repair gates, the table mapping, and the business questions. */}
           {migration?.action_groups?.groups.some((group) => group.category === 'sign_off') ? (
