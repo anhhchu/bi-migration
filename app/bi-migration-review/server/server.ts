@@ -8,6 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
+import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import {
   appendDecision,
   DECISIONS_FILE,
@@ -1006,6 +1007,7 @@ await createApp({
             mappingChanges,
             groupManifest,
             repairHistory,
+            droppedQuestions,
           ] = await Promise.all([
             readJson<{ groups?: SemanticRunGroup[] }>(`${runPath}/_internal/semantic-groups-index.json`),
             readJson<Record<string, unknown>>(`${groupReportPath}/migration-review.json`),
@@ -1020,6 +1022,7 @@ await createApp({
               `${groupFolder}/_internal/group-manifest.json`
             ),
             readText(`${groupFolder}/${REPAIR_HISTORY_FILE}`),
+            readText(`${groupFolder}/${BUSINESS_QUESTIONS_DROPPED_FILE}`),
           ]);
           // The BI tables of the group's datasources and their columns: the mapping form lists each BI column
           // beside the Databricks table's columns, and offers the tables the mapping does not have yet.
@@ -1074,6 +1077,8 @@ await createApp({
               repair_history: repairRunsToShow(migrationReview.repair_history, repairHistory, (runId) =>
                 workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_REPAIR, Number(runId))
               ),
+              // Counted with the questions people dropped since the report was written.
+              business_questions: questionsToShow(migrationReview.business_questions, droppedQuestions),
             },
             repairReview,
             decisions: parseDecisions(decisions),
@@ -1163,6 +1168,45 @@ await createApp({
         } catch (error) {
           response.status(403).json({
             error: 'The decision was not saved. Saving needs write access to the semantic workflow output Volume.',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+
+      // Drop a business question from the group (it is listed, not counted, and not used as a Genie Agent
+      // benchmark), or keep one dropped before; saved as the signed-in user. No Job runs: the App counts drops live.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/business-questions', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string; id?: unknown; question?: unknown; dropped?: unknown };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        const change = z
+          .object({
+            id: z.string().regex(/^[0-9a-f]{12}$/),
+            question: z.string().max(500).optional(),
+            dropped: z.boolean(),
+          })
+          .safeParse({ id: body.id, question: body.question, dropped: body.dropped });
+        if (!params.success || !change.success) {
+          response.status(400).json({ error: 'A valid run folder, semantic group, and question are required.' });
+          return;
+        }
+        try {
+          const volume = volumeHandle(request);
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const droppedPath = `${runPath}/groups/${params.data.groupId}/${BUSINESS_QUESTIONS_DROPPED_FILE}`;
+          const updated = withDropped(await volume.read(droppedPath).catch(() => null), {
+            ...change.data,
+            by: signedInUser(request) || 'unknown user',
+            now: new Date(),
+          });
+          await volume.upload(droppedPath, `${JSON.stringify(updated, null, 2)}\n`, { overwrite: true });
+          response.json({ dropped: updated });
+        } catch (error) {
+          response.status(403).json({
+            error: 'The question was not saved. Saving needs write access to the semantic workflow output Volume.',
             detail: error instanceof Error ? error.message : String(error),
           });
         }

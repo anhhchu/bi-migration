@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, CardContent, CardHeader, CardTitle } from '@databricks/appkit-ui/react';
+import { Button } from '@databricks/appkit-ui/react';
+import { FoldableCard } from './FoldableCard';
 import { ExternalLink, Wrench } from 'lucide-react';
 import {
   columnMappings,
@@ -655,11 +656,13 @@ export function MappingEditor({
   );
   if (variant === 'dialog') return <div className="mapping-editor mapping-editor--dialog">{body}</div>;
   return (
-    <Card className="workspace-card mapping-editor">
-      <CardHeader>
-        <CardTitle>Table mapping</CardTitle>
-      </CardHeader>
-      <CardContent className="semantic-review-section">{body}</CardContent>
-    </Card>
+    <FoldableCard
+      id="table-mapping"
+      className="mapping-editor"
+      title="Table mapping"
+      summary={`${entries.length} table(s)`}
+    >
+      {body}
+    </FoldableCard>
   );
 }

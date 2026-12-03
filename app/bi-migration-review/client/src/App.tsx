@@ -14,6 +14,9 @@ import { changesForItem, mappingChangeFor, type ColumnRead, type MappingFix } fr
 import { MeasureDetails, MeasureDetailsToggle, type BucketRef, type MeasureBucket } from './MeasureDetails';
 import { isOutdatedReport, missingReportParts } from './lib/report-version';
 import { SqlBlock } from './SqlBlock';
+import { BusinessQuestionsCard } from './BusinessQuestions';
+import { FoldableCard } from './FoldableCard';
+import { withQuestionDropped, type BusinessQuestion, type BusinessQuestions } from '@/lib/business-questions';
 import {
   latestByItem,
   listedOnReview,
@@ -787,6 +790,8 @@ type SemanticGroupReview = {
     action_groups?: ActionGroups;
     // Every run of the repair Job on this group, newest first (newer reports).
     repair_history?: RepairRun[];
+    // The questions the BI reports answer, with whether each runs on the Metric View (report version 6).
+    business_questions?: BusinessQuestions | null;
     candidate?: { metric_view_fqn?: string };
     coverage?: {
       semantic_coverage_percent?: number | null;
@@ -2161,6 +2166,45 @@ function SemanticRunBrowser({
         }
       : undefined;
 
+  // A person drops a business question (or keeps one dropped before), saved as the signed-in user; no Job runs.
+  const dropQuestion =
+    selectedRunId && selectedGroupId && root
+      ? async (question: BusinessQuestion, dropped: boolean) => {
+          const response = await fetch(
+            `/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/business-questions`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ root, id: question.id, question: question.question, dropped }),
+            }
+          );
+          const payload = (await response.json()) as {
+            dropped?: { dropped: Array<{ id: string; by?: string; at?: string }> };
+            error?: string;
+            detail?: string;
+          };
+          if (!response.ok || !payload.dropped) {
+            throw new Error([payload.error, payload.detail].filter(Boolean).join(' ') || 'The question was not saved.');
+          }
+          const entry = payload.dropped.dropped.find((item) => item.id === question.id);
+          setGroupReview((current) => {
+            const part = current?.migrationReview?.business_questions;
+            if (!current?.migrationReview || !part) return current;
+            return {
+              ...current,
+              migrationReview: {
+                ...current.migrationReview,
+                business_questions: withQuestionDropped(
+                  part,
+                  question.id,
+                  entry ? { by: entry.by, at: entry.at } : null
+                ),
+              },
+            };
+          });
+        }
+      : undefined;
+
   // A report an older workflow version wrote: the report refresh Job rewrites it from the saved files.
   const rebuildReport =
     selectedRunId && selectedGroupId && root
@@ -2516,6 +2560,7 @@ function SemanticRunBrowser({
                 decisionContext={stage === 3 && !awaitingApproval ? decisionContext : undefined}
                 mappingContext={stage === 3 && !awaitingApproval ? mappingContext : undefined}
                 onRebuildReport={stage === 3 && !awaitingApproval ? rebuildReport : undefined}
+                onDropQuestion={stage === 3 && !awaitingApproval ? dropQuestion : undefined}
               />
             ) : null}
             {!loadingGroup && !groupReview && selectedRun && selectedRun.groups.length === 0 ? (
@@ -2599,6 +2644,7 @@ function SemanticGroupReviewPanel({
   decisionContext,
   mappingContext,
   onRebuildReport,
+  onDropQuestion,
 }: {
   review: SemanticGroupReview;
   awaitingApproval?: boolean;
@@ -2608,6 +2654,8 @@ function SemanticGroupReviewPanel({
   mappingContext?: MappingContext;
   // Runs the report refresh Job for this group (a report an older workflow version wrote).
   onRebuildReport?: () => Promise<{ runUrl?: string | null }>;
+  // Drops a business question from the count, or keeps one dropped before.
+  onDropQuestion?: (question: BusinessQuestion, dropped: boolean) => Promise<void>;
 }) {
   const migration = review.migrationReview;
   const repair = review.repairReview;
@@ -2685,236 +2733,245 @@ function SemanticGroupReviewPanel({
 
       {!showResults ? null : (
         <>
-          <Card className="workspace-card review-evidence-card">
-            <CardHeader>
-              <div className="review-card-heading">
-                <CardTitle>Semantic migration review</CardTitle>
-                <Button
-                  className="review-report-button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setOpenReport('migration')}
-                  disabled={!review.reports?.migrationReviewHtml}
-                >
-                  <FileText className="size-4" aria-hidden="true" />
-                  View full report
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="semantic-review-section">
-              {migration ? (
-                <>
-                  <div className="review-status-line">
-                    <StatusBadge status={migration.readiness ?? migration.status} />
-                    <span>{migration.headline}</span>
-                  </div>
-                  {migration.action_groups ? (
-                    <ActionGroupsView
-                      actionGroups={migration.action_groups}
-                      repairHistory={migration.repair_history}
-                      decisionContext={decisionContext}
-                      onOpenMapping={mappingContext?.mapping ? openMapping : undefined}
-                      mappingChange={(fix) => mappingChangeFor(mappingContext?.mapping ?? null, fix)}
-                      mappingChanges={mappingContext?.changes}
-                      reportGeneratedAt={migration.generated_at}
-                      onRebuild={mappingContext?.rebuild}
-                    />
-                  ) : (migration.recommended_actions ?? []).length ? (
-                    <div className="review-action-list">
-                      {migration.recommended_actions?.map((action) => (
-                        <div key={`${action.priority}-${action.title}`}>
-                          <strong>{action.title}</strong>
-                          <p>{action.description}</p>
-                          {action.details?.length ? (
-                            <dl className="action-detail-list">
-                              {action.details.map((detail) => (
-                                <div key={detail.name}>
-                                  <dt>{detail.name}</dt>
-                                  <dd>
-                                    <code>{detail.expression}</code>
-                                  </dd>
-                                </div>
-                              ))}
-                            </dl>
-                          ) : (
-                            <small>{action.items?.join(', ')}</small>
-                          )}
-                          {action.how_to_fix ? (
-                            <p className="action-how-to-fix">
-                              <strong>How to fix:</strong> {action.how_to_fix}
-                            </p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p>No migration actions were recorded.</p>
-                  )}
-                </>
-              ) : (
-                <EmptyMessage
-                  title={inProgress ? 'Migration in progress' : 'Migration review pending'}
-                  description={
-                    inProgress
-                      ? "This group's Metric View is being built and evaluated. Results appear here when it finishes; the page refreshes every 30 seconds."
-                      : 'This group has not produced a migration review yet.'
-                  }
-                />
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="workspace-card review-evidence-card">
-            <CardHeader>
-              <div className="review-card-heading">
-                <CardTitle className="flex items-center gap-2">
-                  <Wrench className="size-5" aria-hidden="true" />
-                  Metric View repair
-                </CardTitle>
-                <Button
-                  className="review-report-button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setOpenReport('repair')}
-                  disabled={!review.reports?.repairReviewHtml}
-                >
-                  <FileText className="size-4" aria-hidden="true" />
-                  View full report
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="semantic-review-section">
-              {repair ? (
-                <>
-                  <div className="review-status-line">
-                    <StatusBadge status={repair.status} />
-                    <span>{repair.headline}</span>
-                  </div>
-                  <ul className="repair-decisions">
-                    {(repair.decision_reasons ?? []).map((reason) => (
-                      <li key={reason}>{reason}</li>
+          <FoldableCard
+            id="migration-review"
+            defaultOpen
+            className="review-evidence-card"
+            title="Semantic migration review"
+            summary={
+              migration?.action_groups
+                ? `${migration.action_groups.review_count} item(s) to review`
+                : (migration?.headline ?? undefined)
+            }
+            actions={
+              <Button
+                className="review-report-button"
+                variant="outline"
+                size="sm"
+                onClick={() => setOpenReport('migration')}
+                disabled={!review.reports?.migrationReviewHtml}
+              >
+                <FileText className="size-4" aria-hidden="true" />
+                View full report
+              </Button>
+            }
+          >
+            {migration ? (
+              <>
+                <div className="review-status-line">
+                  <StatusBadge status={migration.readiness ?? migration.status} />
+                  <span>{migration.headline}</span>
+                </div>
+                {migration.action_groups ? (
+                  <ActionGroupsView
+                    actionGroups={migration.action_groups}
+                    repairHistory={migration.repair_history}
+                    decisionContext={decisionContext}
+                    onOpenMapping={mappingContext?.mapping ? openMapping : undefined}
+                    mappingChange={(fix) => mappingChangeFor(mappingContext?.mapping ?? null, fix)}
+                    mappingChanges={mappingContext?.changes}
+                    reportGeneratedAt={migration.generated_at}
+                    onRebuild={mappingContext?.rebuild}
+                  />
+                ) : (migration.recommended_actions ?? []).length ? (
+                  <div className="review-action-list">
+                    {migration.recommended_actions?.map((action) => (
+                      <div key={`${action.priority}-${action.title}`}>
+                        <strong>{action.title}</strong>
+                        <p>{action.description}</p>
+                        {action.details?.length ? (
+                          <dl className="action-detail-list">
+                            {action.details.map((detail) => (
+                              <div key={detail.name}>
+                                <dt>{detail.name}</dt>
+                                <dd>
+                                  <code>{detail.expression}</code>
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : (
+                          <small>{action.items?.join(', ')}</small>
+                        )}
+                        {action.how_to_fix ? (
+                          <p className="action-how-to-fix">
+                            <strong>How to fix:</strong> {action.how_to_fix}
+                          </p>
+                        ) : null}
+                      </div>
                     ))}
-                  </ul>
-                  {gates.length ? (
-                    <div className="repair-gate-table">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Gate</TableHead>
-                            <TableHead>Before</TableHead>
-                            <TableHead>After</TableHead>
-                            <TableHead>Required</TableHead>
-                            <TableHead>Result</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {gates.map((gate) => {
-                            const gateKey = gate.metric ?? gate.key ?? gate.label ?? '';
-                            const details = gate.details?.length && gateBreakdown.length ? gate.details : null;
-                            return (
-                              <Fragment key={gateKey}>
-                                <TableRow>
-                                  <TableCell>
-                                    <strong>
-                                      {gate.label}{' '}
-                                      {gate.definition ? (
-                                        <InfoTooltip label={gate.label ?? 'gate'} content={gate.definition} />
-                                      ) : null}
-                                    </strong>
-                                    {details ? (
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        aria-expanded={openGate === gateKey}
-                                        onClick={() => setOpenGate(openGate === gateKey ? null : gateKey)}
-                                      >
-                                        {openGate === gateKey ? 'Hide measures' : 'Show measures'}
-                                      </Button>
+                  </div>
+                ) : (
+                  <p>No migration actions were recorded.</p>
+                )}
+              </>
+            ) : (
+              <EmptyMessage
+                title={inProgress ? 'Migration in progress' : 'Migration review pending'}
+                description={
+                  inProgress
+                    ? "This group's Metric View is being built and evaluated. Results appear here when it finishes; the page refreshes every 30 seconds."
+                    : 'This group has not produced a migration review yet.'
+                }
+              />
+            )}
+          </FoldableCard>
+
+          <FoldableCard
+            id="metric-view-repair"
+            className="review-evidence-card"
+            title={
+              <>
+                <Wrench className="size-5" aria-hidden="true" />
+                Metric View repair
+              </>
+            }
+            summary={repair ? statusLabel(repair.readiness ?? repair.status) : undefined}
+            actions={
+              <Button
+                className="review-report-button"
+                variant="outline"
+                size="sm"
+                onClick={() => setOpenReport('repair')}
+                disabled={!review.reports?.repairReviewHtml}
+              >
+                <FileText className="size-4" aria-hidden="true" />
+                View full report
+              </Button>
+            }
+          >
+            {repair ? (
+              <>
+                <div className="review-status-line">
+                  <StatusBadge status={repair.status} />
+                  <span>{repair.headline}</span>
+                </div>
+                <ul className="repair-decisions">
+                  {(repair.decision_reasons ?? []).map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+                {gates.length ? (
+                  <div className="repair-gate-table">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Gate</TableHead>
+                          <TableHead>Before</TableHead>
+                          <TableHead>After</TableHead>
+                          <TableHead>Required</TableHead>
+                          <TableHead>Result</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {gates.map((gate) => {
+                          const gateKey = gate.metric ?? gate.key ?? gate.label ?? '';
+                          const details = gate.details?.length && gateBreakdown.length ? gate.details : null;
+                          return (
+                            <Fragment key={gateKey}>
+                              <TableRow>
+                                <TableCell>
+                                  <strong>
+                                    {gate.label}{' '}
+                                    {gate.definition ? (
+                                      <InfoTooltip label={gate.label ?? 'gate'} content={gate.definition} />
                                     ) : null}
-                                  </TableCell>
-                                  <TableCell>
-                                    {gate.status === 'NOT_RUN' || gate.before === undefined
-                                      ? '—'
-                                      : `${(gate.before * 100).toFixed(1)}%`}
-                                    {gate.before_formula ? <small>{gate.before_formula}</small> : null}
-                                  </TableCell>
-                                  <TableCell>
-                                    {gate.status === 'NOT_RUN' || gate.after === undefined
-                                      ? '—'
-                                      : `${(gate.after * 100).toFixed(1)}%`}
-                                    {gate.after_formula ? <small>{gate.after_formula}</small> : null}
-                                  </TableCell>
-                                  <TableCell>
-                                    {gate.threshold !== undefined ? `${(gate.threshold * 100).toFixed(1)}%` : '—'}
-                                  </TableCell>
-                                  <TableCell>
-                                    <Badge variant="outline">{gateResult(gate)}</Badge>
+                                  </strong>
+                                  {details ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      aria-expanded={openGate === gateKey}
+                                      onClick={() => setOpenGate(openGate === gateKey ? null : gateKey)}
+                                    >
+                                      {openGate === gateKey ? 'Hide measures' : 'Show measures'}
+                                    </Button>
+                                  ) : null}
+                                </TableCell>
+                                <TableCell>
+                                  {gate.status === 'NOT_RUN' || gate.before === undefined
+                                    ? '—'
+                                    : `${(gate.before * 100).toFixed(1)}%`}
+                                  {gate.before_formula ? <small>{gate.before_formula}</small> : null}
+                                </TableCell>
+                                <TableCell>
+                                  {gate.status === 'NOT_RUN' || gate.after === undefined
+                                    ? '—'
+                                    : `${(gate.after * 100).toFixed(1)}%`}
+                                  {gate.after_formula ? <small>{gate.after_formula}</small> : null}
+                                </TableCell>
+                                <TableCell>
+                                  {gate.threshold !== undefined ? `${(gate.threshold * 100).toFixed(1)}%` : '—'}
+                                </TableCell>
+                                <TableCell>
+                                  <Badge variant="outline">{gateResult(gate)}</Badge>
+                                </TableCell>
+                              </TableRow>
+                              {details && openGate === gateKey ? (
+                                <TableRow className="measure-details-row">
+                                  <TableCell colSpan={5}>
+                                    <MeasureDetails refs={details} breakdown={gateBreakdown} />
                                   </TableCell>
                                 </TableRow>
-                                {details && openGate === gateKey ? (
-                                  <TableRow className="measure-details-row">
-                                    <TableCell colSpan={5}>
-                                      <MeasureDetails refs={details} breakdown={gateBreakdown} />
-                                    </TableCell>
-                                  </TableRow>
-                                ) : null}
-                              </Fragment>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  ) : null}
-                  {migration?.action_groups && (repair.blocking_findings ?? []).length ? (
-                    <p className="approval-hint">
-                      Measures that need a person are listed once, with the reason, under Action items in the semantic
-                      migration review above. The full repair report keeps every per-measure detail.
-                    </p>
-                  ) : (repair.blocking_findings ?? []).length ? (
-                    <div className="review-action-list" aria-label="Repair action items">
-                      {repair.blocking_findings?.map((finding, index) => (
-                        <div key={`${finding.source_name ?? 'finding'}-${finding.status ?? index}`}>
-                          <strong>{finding.source_name ?? `Finding ${index + 1}`}</strong>
-                          <p>{finding.status ? statusLabel(finding.status) : 'Needs review'}</p>
-                          {finding.failure_details?.[0]?.meaning ? <p>{finding.failure_details[0].meaning}</p> : null}
-                          {finding.target?.expr ? <SqlBlock sql={finding.target.expr} /> : null}
-                          {finding.query_detail?.status === 'FAIL' && finding.query_detail.reason ? (
-                            <small className="action-query-error">Query error: {finding.query_detail.reason}</small>
-                          ) : null}
-                          <small>
-                            {finding.recommended_action
-                              ? `How to fix: ${finding.recommended_action}`
-                              : 'This run was produced by an older workflow version without fix guidance. Open the full report for details.'}
-                          </small>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <EmptyMessage
-                  title={inProgress ? 'Evaluation and repair in progress' : 'Repair report pending'}
-                  description={
-                    inProgress
-                      ? 'Automatic evaluation and repair run after the Metric View is built.'
-                      : 'Repair has not run or the latest report is not available yet.'
-                  }
-                />
-              )}
-            </CardContent>
-          </Card>
+                              ) : null}
+                            </Fragment>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ) : null}
+                {migration?.action_groups && (repair.blocking_findings ?? []).length ? (
+                  <p className="approval-hint">
+                    Measures that need a person are listed once, with the reason, under Action items in the semantic
+                    migration review above. The full repair report keeps every per-measure detail.
+                  </p>
+                ) : (repair.blocking_findings ?? []).length ? (
+                  <div className="review-action-list" aria-label="Repair action items">
+                    {repair.blocking_findings?.map((finding, index) => (
+                      <div key={`${finding.source_name ?? 'finding'}-${finding.status ?? index}`}>
+                        <strong>{finding.source_name ?? `Finding ${index + 1}`}</strong>
+                        <p>{finding.status ? statusLabel(finding.status) : 'Needs review'}</p>
+                        {finding.failure_details?.[0]?.meaning ? <p>{finding.failure_details[0].meaning}</p> : null}
+                        {finding.target?.expr ? <SqlBlock sql={finding.target.expr} /> : null}
+                        {finding.query_detail?.status === 'FAIL' && finding.query_detail.reason ? (
+                          <small className="action-query-error">Query error: {finding.query_detail.reason}</small>
+                        ) : null}
+                        <small>
+                          {finding.recommended_action
+                            ? `How to fix: ${finding.recommended_action}`
+                            : 'This run was produced by an older workflow version without fix guidance. Open the full report for details.'}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <EmptyMessage
+                title={inProgress ? 'Evaluation and repair in progress' : 'Repair report pending'}
+                description={
+                  inProgress
+                    ? 'Automatic evaluation and repair run after the Metric View is built.'
+                    : 'Repair has not run or the latest report is not available yet.'
+                }
+              />
+            )}
+          </FoldableCard>
           {mappingContext?.mapping ? <MappingEditor context={mappingContext} /> : null}
-          {/* Sign-off last: after the review items, the repair gates, and the table mapping. */}
+          {migration?.business_questions ? (
+            <BusinessQuestionsCard part={migration.business_questions} onDrop={onDropQuestion} />
+          ) : null}
+          {/* Sign-off last: after the review items, the repair gates, the table mapping, and the business questions. */}
           {migration?.action_groups?.groups.some((group) => group.category === 'sign_off') ? (
-            <Card className="workspace-card">
-              <CardHeader>
-                <CardTitle>Sign-off</CardTitle>
-              </CardHeader>
-              <CardContent className="semantic-review-section">
-                <ActionGroupsView actionGroups={migration.action_groups} part="sign_off" />
-              </CardContent>
-            </Card>
+            <FoldableCard
+              id="sign-off"
+              title="Sign-off"
+              summary={migration.gate?.stages.find((stage) => stage.key === 'certify')?.summary}
+            >
+              <ActionGroupsView actionGroups={migration.action_groups} part="sign_off" />
+            </FoldableCard>
           ) : null}
         </>
       )}

@@ -2720,6 +2720,89 @@ button,
   width: 0.75rem;
   height: 0.75rem;
 }
+.foldable-card__toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-xs) var(--db-space-sm);
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.foldable-card__chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+.foldable-card__toggle[aria-expanded='true'] .foldable-card__chevron {
+  transform: rotate(90deg);
+}
+.foldable-card__summary {
+  font-size: 0.8125rem;
+  color: var(--db-neutral-700);
+}
+/* A folded card hides its content; the content's own display rules must not show it. */
+.foldable-card > [hidden] {
+  display: none !important;
+}
+.business-questions {
+  display: grid;
+  gap: var(--db-space-sm);
+}
+.business-questions__intro {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--db-neutral-700);
+}
+.business-questions__error {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--db-lava-600);
+}
+.business-questions__list > summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.business-questions__sheet h4 {
+  margin: var(--db-space-sm) 0 var(--db-space-xs);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--db-neutral-700);
+}
+.business-questions ul {
+  display: grid;
+  gap: var(--db-space-sm);
+  margin: var(--db-space-xs) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.business-question {
+  display: grid;
+  gap: 0.125rem;
+}
+.business-question__line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--db-space-xs) var(--db-space-sm);
+  align-items: center;
+}
+.business-question__text {
+  font-size: 0.875rem;
+}
+.business-question__drop {
+  margin-left: auto;
+}
+.business-question__note {
+  font-size: 0.75rem;
+  color: var(--db-neutral-700);
+}
+.business-question__sql > summary {
+  cursor: pointer;
+  font-size: 0.75rem;
+}
 .mapping-editor__hint {
   margin: 0;
   font-size: 0.8125rem;
