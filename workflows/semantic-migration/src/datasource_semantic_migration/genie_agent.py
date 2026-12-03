@@ -44,7 +44,7 @@ def benchmark_questions(document: dict[str, Any] | None, dropped: dict[str, Any]
 
 
 def agent_title(manifest: dict[str, Any]) -> str:
-    return f"{manifest.get('display_name') or manifest.get('group_id')} (development)"
+    return f"[dev] {manifest.get('display_name') or manifest.get('group_id')}"
 
 
 def agent_description(manifest: dict[str, Any], source: str) -> str:

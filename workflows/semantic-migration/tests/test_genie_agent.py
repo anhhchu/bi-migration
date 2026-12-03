@@ -55,7 +55,7 @@ def test_serialized_space_holds_the_metric_view_and_the_benchmarks():
 
 
 def test_title_and_description_say_what_the_agent_answers_and_that_it_is_in_development():
-    assert agent_title(MANIFEST) == "Superstore Retail Sales (development)"
+    assert agent_title(MANIFEST) == "[dev] Superstore Retail Sales"
     description = agent_description(MANIFEST, "Tableau")
     assert FQN in description and "Orders, Returns" in description and "not yet released to production" in description
 
