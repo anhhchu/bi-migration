@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://databricks.example/bi-migration/business-questions/1.0",
+  "title": "Business Questions From BI Reports",
+  "description": "Written by the import's Genie Code session from the report digest: the business question each report sheet answers, with SQL against the candidate Metric View.",
+  "type": "object",
+  "required": ["questions"],
+  "properties": {
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["sheet_ids", "question"],
+        "properties": {
+          "sheet_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "question": {"type": "string", "minLength": 1},
+          "phrasings": {"type": "array", "items": {"type": "string"}},
+          "sql": {"type": ["string", "null"]},
+          "waiting_on": {"type": "array", "items": {"type": "string"}},
+          "note": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

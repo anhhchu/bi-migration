@@ -28,6 +28,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from datasource_semantic_migration.business_questions import DROPPED_FILE, QUESTIONS_DIR, QUESTIONS_FILE, dropped_by_id  # noqa: E402
 from datasource_semantic_migration.parity import with_number_formats  # noqa: E402
 from datasource_semantic_migration.reporting import (  # noqa: E402
     build_group_review,
@@ -165,6 +166,8 @@ def main() -> None:
             target_profile=read_json(args.profile, f"{internal}/target-profile.json"),
             repair_history=read_json(args.profile, f"{internal}/repair/history.json")
             or {"runs": saved_runs_from_volume(args.profile, internal, decisions)},
+            business_questions=read_json(args.profile, f"{internal}/{QUESTIONS_DIR}/{QUESTIONS_FILE}"),
+            dropped=dropped_by_id(read_json(args.profile, f"{group_path}/{DROPPED_FILE}")),
         )
         write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n", preview)
         write_text(args.profile, f"{report}/migration-review.html", render_workflow_html(

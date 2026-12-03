@@ -40,6 +40,13 @@ from datasource_semantic_migration.reporting import (
 from datasource_semantic_migration.repair_history import history_entry, matched_count, record_run, requesters
 from datasource_semantic_migration.source_systems import source_label, source_system_of
 from datasource_semantic_migration.artifacts import write_json_artifact
+from datasource_semantic_migration.business_questions import (
+    ROW_LIMIT,
+    apply_answers,
+    check_questions,
+    current_questions,
+    save_questions,
+)
 
 # Used for Catalog Explorer links in the HTML reports.
 WORKSPACE_URL = "https://" + spark.conf.get("spark.databricks.workspaceUrl").removeprefix("https://").rstrip("/")
@@ -274,6 +281,33 @@ if number_check is not None:
     write_json_artifact(number_check, attempt_dir / "parity-after.json")
 if final_number_check is not None:
     write_json_artifact(final_number_check, group_internal_path / "parity" / "parity-results.json")
+
+# The report questions on this group: the SQL Genie Code wrote for questions that waited on a field, when its fix
+# stayed deployed, then every question's SQL run read-only against the deployed Metric View. Never fails the repair.
+try:
+    questions_now = current_questions(group_internal_path)
+    if questions_now is not None:
+        answers_path = attempt_dir / "business-question-answers.json"
+        genie_fix_deployed = genie_path.is_file() and document_hash(
+            yaml.safe_load(genie_path.read_text(encoding="utf-8")) or {}
+        ) == document_hash(candidate)
+        answers = json.loads(answers_path.read_text(encoding="utf-8")) if genie_fix_deployed and answers_path.is_file() else None
+        checked_questions = check_questions(
+            apply_answers(questions_now["questions"], answers),
+            metric_view_fqn=metric_view_fqn,
+            metric_view=candidate,
+            run_query=lambda sql: spark.sql(sql).limit(ROW_LIMIT).collect(),
+            definition_hash=document_hash(candidate),
+            previous=questions_now,
+        )
+        save_questions(group_internal_path, {
+            **questions_now, "questions": checked_questions, "definition_hash": document_hash(candidate),
+            "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
+        print(f"Business questions: {sum(item.get('status') == 'ANSWERED' for item in checked_questions)} of "
+              f"{len(checked_questions)} answerable")
+except Exception as error:  # noqa: BLE001 - questions are reported, never a reason to fail the repair
+    print(f"Business questions were not checked: {error}")
 
 next_run_id = None
 # Whether Genie Code was asked: the request says, after people's decisions held back the measures they kept.

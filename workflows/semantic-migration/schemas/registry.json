@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0",
   "schemas": {
+    "business_questions": {"version": "1.0", "path": "v1/business-questions.schema.json", "id": "https://databricks.example/bi-migration/business-questions/1.0"},
     "datasource_ir": {"version": "1.0", "path": "v1/datasource-ir.schema.json", "id": "https://databricks.example/bi-migration/datasource-ir/1.0"},
     "datasource_ir_index": {"version": "1.0", "path": "v1/datasource-ir-index.schema.json", "id": "https://databricks.example/bi-migration/datasource-ir-index/1.0"},
     "deterministic_patch": {"version": "1.0", "path": "v1/deterministic-patch.schema.json", "id": "https://databricks.example/bi-migration/deterministic-patch/1.0"},

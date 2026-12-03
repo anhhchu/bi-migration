@@ -8,8 +8,10 @@ You are running unattended in a Lakeflow Job. Use `/importBI` in semantic-only m
 - Metric View to create or replace: `{{metric_view_fqn}}`
 - Required result artifact: `{{importbi_result_path}}`
 - SQL warehouse: `{{warehouse_id}}`
+- Report digest: `{{report_digest_path}}`
+- Business questions output: `{{business_questions_path}}`
 
-Read the group manifest, mapping, target profile, Datasource IR, and Metric IR paths declared in the manifest. Create or replace exactly the requested Unity Catalog Metric View. Do not create or modify dashboards or Genie Agents. Use only physical target tables declared in the approved mapping; never substitute compatibility views or unrelated tables.
+Read the group manifest, mapping, target profile, Datasource IR, and Metric IR paths declared in the manifest. Create or replace exactly the requested Unity Catalog Metric View. Do not create or modify dashboards or Genie Agents. Write only the two output files named above; save no other file, such as a copy of the Metric View YAML. Use only physical target tables declared in the approved mapping; never substitute compatibility views or unrelated tables.
 
 A mapping entry's `columns` map columns of its Tableau table to columns of its Databricks table, and a person approved them: read each listed Tableau column from exactly that Databricks column, never another. A mapping entry's `unit_conversions` give the expression that computes a field from its table. Pair the remaining columns yourself.
 
@@ -27,3 +29,16 @@ Write JSON to `{{importbi_result_path}}` matching `schemas/v1/importbi-result.sc
 - Optional: `renamed` (objects with `source_name`, `datasource`, and `metric_view_name`) for every measure or dimension whose Metric View name differs from its Tableau caption, for example when two datasources define the same name differently and one gets a suffix.
 
 If no Metric View is saved, write `FAILED` and fail the task.
+
+## Business questions
+
+After the Metric View is saved and the result is written, write the business questions the reports answer. The report digest `{{report_digest_path}}` lists each Tableau sheet built on these datasources: the fields it shows (aggregation, date part, table calculation), its filters, sorts, top-N, parameters, and the dashboards it is on. Write JSON to `{{business_questions_path}}` with `questions`: at most 15, the ones people read these reports for most. Cover every dashboard of every workbook in the digest once before writing a second question from any dashboard, starting with each dashboard's main numbers; sheets on no dashboard come last. Write one question for sheets that differ only in a filter value (sales for each region is one question by region), and write none for a sheet that only draws the dashboard (navigation arrows, labels, legends, spacers). Each question has:
+
+- `sheet_ids` — the digest `sheet_id` of each sheet it comes from.
+- `question` — what a business person reads the sheet to answer, in plain words, with the sheet's fixed filters (for example "in 2023"), without Tableau or SQL terms.
+- `phrasings` — two other ways a person would ask it.
+- `sql` — one Databricks SQL query against `{{metric_view_fqn}}` that answers it: `MEASURE(<name>)` for each measure, the sheet's dimensions in `SELECT` with `GROUP BY ALL`, its filters in `WHERE`, its sort and top-N as `ORDER BY` and `LIMIT`, a parameter at the value the digest gives; name each column, never `SELECT *`. Code runs every query after the build, so run one yourself only when unsure of its syntax.
+- `waiting_on` — when the question needs a field you left out of the Metric View, that field's name as listed in `items_not_translated`, and no `sql`.
+- `note` — when this Metric View can never answer it (a field from another datasource, a table calculation SQL cannot express), one plain sentence why, and no `sql`.
+
+Write `{"questions": []}` when the digest lists no sheets. These questions never change the Metric View or the import result, and a problem writing them must not fail the task.

@@ -48,6 +48,9 @@ if definition:
     metric_yaml = metric_yaml_from_definition(definition)
     if metric_yaml:
         (group_path / "metric-view.yaml").write_text(metric_yaml, encoding="utf-8")
+        # The definition read from the catalog above is the only copy: a YAML the import saved beside its result
+        # would go stale with the first repair.
+        (Path(group_manifest["internal_path"]) / "metric-view.yaml").unlink(missing_ok=True)
         try:
             metric_document = yaml.safe_load(metric_yaml)
         except yaml.YAMLError as error:

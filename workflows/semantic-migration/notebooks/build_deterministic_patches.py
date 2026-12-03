@@ -25,6 +25,7 @@ from datasource_semantic_migration.metric_repair import (
 )
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
+from datasource_semantic_migration.business_questions import current_questions, waiting_questions
 
 
 for widget_name in ("attempt_dir", "group_path", "mode"):
@@ -113,6 +114,14 @@ else:
         else (evaluation.get("genie_decision") or {}).get("summary", "Genie Code not needed.")
     )
 patched_candidate = apply_metric_patch(candidate, patch)
+# Report questions waiting on a field Genie Code is asked about, or one the Metric View has now: the session that
+# builds the field also writes their SQL. They never decide whether Genie Code runs.
+questions_now = current_questions(group_internal_path)
+waiting = waiting_questions(
+    (questions_now or {}).get("questions") or [],
+    [str(item.get(key)) for item in genie_findings for key in ("source_name", "target_name") if item.get(key)]
+    + [str(item.get("name")) for key in ("dimensions", "measures") for item in patched_candidate.get(key) or [] if isinstance(item, dict)],
+) if needs_genie else []
 write_json_artifact({**patch, "stale_decisions": stale}, attempt_dir / "deterministic-patch.json")
 (attempt_dir / "candidate-deterministic.yaml").write_text(
     yaml.safe_dump(patched_candidate, sort_keys=False, width=120), encoding="utf-8"
@@ -146,6 +155,9 @@ genie_request = {
     "mapping_path": str(group_path / "mapping.yaml"),
     "importbi_result_path": str(import_result_path),
     "target_profile_path": str(group_internal_path / "target-profile.json"),
+    # Questions the reports answer that wait on a field: Genie Code writes SQL for those its candidate answers.
+    "business_questions": waiting,
+    "business_question_answers_path": str(attempt_dir / "business-question-answers.json"),
     # Why each finding was sent to Genie instead of the deterministic patch.
     "decision": (
         {"use_genie": needs_genie, "summary": genie_summary} if from_decisions
@@ -176,6 +188,7 @@ result = {
     "fixed_by_code": [f"{op.get('op')} {op.get('measure') or op.get('name') or ''}".strip() for op in patch["operations"]]
     if from_decisions else [f"{item['measure']}: {item['why']}" for item in decision.get("deterministic_items", [])],
     "stale_decisions": stale,
+    "business_questions_for_genie": len(waiting),
     "set_aside_decisions": [f"{', '.join(item.get('names') or [])}: {item.get('label')}" for item in set_aside],
     "patch_path": str(attempt_dir / "deterministic-patch.json"),
 }

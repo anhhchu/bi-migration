@@ -8,6 +8,9 @@ from pyspark.sql import functions as F
 from datasource_semantic_migration.decisions import carry_forward, mapping_target_tables, reopen_after_rebuild
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
+from datasource_semantic_migration.business_questions import DIGEST_FILE, FROM_IMPORT_FILE, QUESTIONS_FILE, questions_dir
+from datasource_semantic_migration.source_systems import source_system_of
+from datasource_semantic_migration.sources.tableau.report_digest import report_digest
 
 
 for widget_name in ("semantic_groups_index_path", "group_selector", "warehouse_id"):
@@ -176,6 +179,21 @@ if spark.catalog.tableExists(candidate_fqn):
         )
     spark.sql(f"DROP VIEW {quoted_candidate}")
     print(f"Dropped the previous candidate {candidate_fqn}; this run's import creates it again.")
+# What each report sheet on these datasources shows, read from the workbooks by code: the import's Genie Code
+# session writes the business questions each sheet answers from it. A workbook it cannot read never stops the build.
+business_questions_folder = questions_dir(group_internal_path)
+for stale_name in (FROM_IMPORT_FILE, QUESTIONS_FILE):
+    (business_questions_folder / stale_name).unlink(missing_ok=True)
+digest = {"schema_version": "1.0", "workbooks": [], "sheets": [], "problems": []}
+try:
+    if source_system_of(group_manifest) == "tableau":
+        digest = report_digest(group_manifest)
+except Exception as error:  # noqa: BLE001 - the digest is optional for the import
+    digest["problems"].append({"reason": str(error)})
+digest_path = write_json_artifact(digest, business_questions_folder / DIGEST_FILE)
+business_questions_path = business_questions_folder / FROM_IMPORT_FILE
+print(f"Report digest: {len(digest['sheets'])} sheet(s) from {len(digest['workbooks'])} workbook(s)"
+      + (f"; not read: {digest['problems']}" if digest["problems"] else ""))
 result_path = group_internal_path / "importbi-result.json"
 prompt_path = group_internal_path / "importbi-prompt.md"
 prompt_path.write_text(
@@ -193,7 +211,7 @@ Use the deterministic target profile:
 Create or replace exactly this candidate Unity Catalog Metric View:
 `{group_manifest['candidate_metric_view_fqn']}`
 
-Do not create or modify dashboards or Genie Agents. Use only the exact physical Databricks tables declared in the mapping. Preserve supported calculations, relationships, filters, aggregations, LOD semantics, parameters, units, formats, comments, display names, and synonyms. Never approximate business logic: if a translation could change any number or which rows are counted, leave the item out and list it in items_not_translated with the reason. A translation may differ from the source only in form (for example a boolean shown as Yes/No, a display format, or a rounding display); list each such difference in approximations.
+Do not create or modify dashboards or Genie Agents. Write only the result and business questions files named in this prompt; save no other file, such as a copy of the Metric View YAML. Use only the exact physical Databricks tables declared in the mapping. Preserve supported calculations, relationships, filters, aggregations, LOD semantics, parameters, units, formats, comments, display names, and synonyms. Never approximate business logic: if a translation could change any number or which rows are counted, leave the item out and list it in items_not_translated with the reason. A translation may differ from the source only in form (for example a boolean shown as Yes/No, a display format, or a rounding display); list each such difference in approximations.
 
 Write a JSON result to `{result_path}` with these fields:
 
@@ -207,6 +225,17 @@ Write a JSON result to `{result_path}` with these fields:
 - Optional: renamed (objects with source_name, datasource, and metric_view_name) for every measure or dimension whose Metric View name differs from its Tableau caption, for example when two datasources define the same name differently and one gets a suffix.
 
 If no Metric View is saved, write FAILED and fail the task.
+
+After the Metric View is saved and the result is written, write the business questions the reports answer. The report digest `{digest_path}` lists each Tableau sheet built on these datasources: the fields it shows (aggregation, date part, table calculation), its filters, sorts, top-N, parameters, and the dashboards it is on. Write JSON to `{business_questions_path}` with `questions`: at most 15, the ones people read these reports for most. Cover every dashboard of every workbook in the digest once before writing a second question from any dashboard, starting with each dashboard's main numbers; sheets on no dashboard come last. Write one question for sheets that differ only in a filter value (sales for each region is one question by region), and write none for a sheet that only draws the dashboard (navigation arrows, labels, legends, spacers). Each question has:
+
+- sheet_ids: the digest sheet_id of each sheet it comes from.
+- question: what a business person reads the sheet to answer, in plain words, with the sheet's fixed filters (for example "in 2023"), without Tableau or SQL terms.
+- phrasings: two other ways a person would ask it.
+- sql: one Databricks SQL query against `{group_manifest['candidate_metric_view_fqn']}` that answers it: MEASURE(<name>) for each measure, the sheet's dimensions in SELECT with GROUP BY ALL, its filters in WHERE, its sort and top-N as ORDER BY and LIMIT, a parameter at the value the digest gives; name each column, never SELECT *. Code runs every query after the build, so run one yourself only when unsure of its syntax.
+- waiting_on: when the question needs a field you left out of the Metric View, that field's name as listed in items_not_translated, and no sql.
+- note: when this Metric View can never answer it (a field from another datasource, a table calculation SQL cannot express), one plain sentence why, and no sql.
+
+Write {{"questions": []}} when the digest lists no sheets. These questions never change the Metric View or the import result, and a problem writing them must not fail the task.
 """,
     encoding="utf-8",
 )
@@ -218,6 +247,8 @@ for key, value in {
     "prompt_path": str(prompt_path),
     "metric_view_fqn": group_manifest["candidate_metric_view_fqn"],
     "importbi_result_path": str(result_path),
+    "report_digest_path": str(digest_path),
+    "business_questions_path": str(business_questions_path),
 }.items():
     dbutils.jobs.taskValues.set(key=key, value=value)
 result = {
@@ -226,6 +257,8 @@ result = {
     "target_profile_path": str(profile_path),
     "prompt_path": str(prompt_path),
     "metric_view_fqn": group_manifest["candidate_metric_view_fqn"],
+    "report_digest_path": str(digest_path),
+    "report_sheets": len(digest["sheets"]),
     "status": profile["status"],
 }
 if profile["status"] != "READY":

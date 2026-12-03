@@ -26,7 +26,7 @@ Deployment creates four Jobs:
 Deterministic Python owns file validation, parsing, grouping validation, mapping enforcement, target profiling, evaluation, retry control, rollback, and reports. Genie Code is limited to:
 
 - proposing semantic groups;
-- running `/importBI` to create a Metric View without creating a dashboard;
+- running `/importBI` to create a Metric View without creating a dashboard, then writing the business questions the reports answer (below);
 - producing a structured semantic repair patch when deterministic code cannot safely translate a supported measure.
 
 ## Prerequisites
@@ -239,6 +239,12 @@ The App's **Table mapping** panel shows each BI table of the group mapped to a D
 
 **Rebuild this group** runs the Datasource semantic group Job for that group alone: the import (one Genie Code call), evaluation, repair, and number check, so it takes several minutes and replaces the candidate Metric View. The group's allowed tables follow the changed mapping. Decisions are kept: accepted ones stay settled, and edits applied before wait for Repair and recheck again, because the rebuilt Metric View does not have them. Mapping changes apply to this run; to keep them for later proposals, also change the uploaded table mapping.
 
+### Business questions from the reports
+
+Before the import, code reads each workbook in the group and writes a digest of every sheet that shows numbers from the group's datasources: its fields, aggregations, date parts, filters, top-N, sorts, parameters, and dashboards (`_internal/business-questions/report-digest.json`). In the same session that builds the Metric View, Genie Code writes at most 15 questions people read those reports for, covering every dashboard before a second question from any one, each with two other phrasings and one SQL query on the Metric View (`from-import.json`). A question that needs a field the import left out waits; the repair session that builds the field writes its SQL.
+
+After every build and every Repair and recheck, code runs each question's SQL read-only against the deployed Metric View (at most 20 rows, several at a time). A question is answerable when its SQL runs and returns rows; the numbers are not compared with Tableau, because the Databricks tables do not hold the same data. Results are in `_internal/business-questions/questions.json`, and the App lists them by sheet. A person can drop a question nobody asks: it stays listed, is not counted, and is kept in `groups/<group-slug>/business-questions-dropped.json`. A group of standalone `.tds`/`.tdsx` datasources has no sheets, so it has no questions.
+
 ## How Metric Views Are Evaluated
 
 Evaluation compares Tableau Metric IR with the candidate Metric View YAML and target profile. It currently evaluates definitions and execution, not Tableau-displayed values.
@@ -319,9 +325,11 @@ Without an extract in the upload, numbers are not compared and the Parity stage 
     mapping.yaml
     metric-view.yaml
     metric-view.sql
+    business-questions-dropped.json
     _internal/
       group-manifest.json
       evaluation.json
+      business-questions/
       repair/
   reports/
     semantic-grouping-review.json

@@ -22,6 +22,7 @@ from .action_items import (
     plain_language,
     reconcile_import_exclusions,
 )
+from .business_questions import QUESTIONS_FILE, dropped_questions, questions_dir, report_part
 from .gate import build_gate
 from .repair_history import history_for_report, load_history, requesters, saved_runs
 from .source_systems import fill_source, source_label, source_system_of
@@ -31,7 +32,7 @@ from .proposal_handoff import build_handoff
 # The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
 # changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
 # older version. Reports before versions existed count as version 1.
-REPORT_VERSION = 5
+REPORT_VERSION = 6
 
 
 def build_grouping_review(
@@ -196,9 +197,12 @@ def build_group_review(
     datasource_irs: list[dict[str, Any]] | None = None,
     target_profile: dict[str, Any] | None = None,
     repair_history: dict[str, Any] | None = None,
+    business_questions: dict[str, Any] | None = None,
+    dropped: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """repair_history is the group's _internal/repair/history.json, read from the group's internal folder when not
-    given (Jobs). parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
+    given (Jobs); business_questions (the checked report questions, business-questions/questions.json) and dropped
+    (the questions people dropped, by id) likewise. parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
     people's decisions on its action items (groups/<group>/decisions.json). datasource_irs are the group's parsed
     datasources; read from the group manifest when not given (Jobs), so hidden unused fields are handled.
     target_profile (the mapped tables' columns) is read from the group's internal folder when not given; with the
@@ -212,6 +216,9 @@ def build_group_review(
         repair_history = load_history(str(group["internal_path"])) or {
             "runs": saved_runs(str(group["internal_path"]), lambda _run_id: None, requesters(decisions))
         }
+    if business_questions is None and group.get("internal_path"):
+        questions_path = questions_dir(str(group["internal_path"])) / QUESTIONS_FILE
+        business_questions = json.loads(questions_path.read_text(encoding="utf-8")) if questions_path.is_file() else None
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -454,6 +461,8 @@ def build_group_review(
         "action_groups": action_groups,
         # Every run of the repair Job on this group, newest first.
         "repair_history": history_for_report(repair_history),
+        # The questions the BI reports answer, each with its SQL and whether it runs on the Metric View.
+        "business_questions": report_part(business_questions, dropped if dropped is not None else dropped_questions(group_path)),
         "column_reads": reads,
         "notes": agent_result.get("notes", []),
         "repair": repair,
@@ -769,6 +778,8 @@ def _display_sql(review: dict[str, Any]) -> dict[str, Any]:
     for card in [*(review.get("scorecards") or []), *(review.get("blocking_findings") or [])]:
         _format_field(card.get("query_detail"), "sql")
         _format_field(card.get("target"), "expr")
+    for question in (review.get("business_questions") or {}).get("questions") or []:
+        _format_field(question, "sql")
     return review
 
 

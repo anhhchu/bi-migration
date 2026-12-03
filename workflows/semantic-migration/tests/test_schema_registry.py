@@ -8,6 +8,7 @@ def test_all_workflow_schemas_are_registered_and_loadable():
     registry = SchemaRegistry(root / "schemas")
 
     assert registry.names() == (
+        "business_questions",
         "datasource_ir",
         "datasource_ir_index",
         "deterministic_patch",
@@ -43,3 +44,14 @@ def test_importbi_result_prompts_name_every_schema_field():
     for name, text in prompts.items():
         missing = sorted(field for field in fields if field not in text)
         assert not missing, f"{name} prompt does not mention {missing}"
+
+
+def test_business_questions_prompts_name_every_schema_field():
+    root = Path(__file__).resolve().parents[1]
+    schema = SchemaRegistry(root / "schemas").get("business_questions").document
+    fields = ["questions", *schema["properties"]["questions"]["items"]["properties"]]
+    for prompt in (
+        (root / "prompts" / "tableau" / "import_metric_view.md").read_text(encoding="utf-8"),
+        (root / "notebooks" / "prepare_candidate_context.py").read_text(encoding="utf-8"),
+    ):
+        assert [field for field in fields if field not in prompt] == []

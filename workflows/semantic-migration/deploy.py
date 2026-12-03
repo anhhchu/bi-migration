@@ -220,6 +220,8 @@ def main() -> None:
             "metric_view_fqn": "{{tasks.prepare_candidate_context.values.metric_view_fqn}}",
             "importbi_result_path": "{{tasks.prepare_candidate_context.values.importbi_result_path}}",
             "warehouse_id": "{{job.parameters.warehouse_id}}",
+            "report_digest_path": "{{tasks.prepare_candidate_context.values.report_digest_path}}",
+            "business_questions_path": "{{tasks.prepare_candidate_context.values.business_questions_path}}",
         },
     )
     repair_configuration_id = automation_id(
