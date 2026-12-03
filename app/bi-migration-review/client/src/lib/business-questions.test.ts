@@ -37,6 +37,17 @@ describe('business questions', () => {
     ]);
   });
 
+  it('lists questions from a datasource without reports under its KPIs', () => {
+    const groups = questionsBySheet([
+      { id: 'k', question: 'How do actuals compare?', kpis: [{ kpi_id: 'k1', datasource: 'HR Data', name: 'Actual' }] },
+      { id: 's', question: 'Q', sheets: [{ sheet_id: 's1', name: 'Sheet' }] },
+    ]);
+    expect(groups.map((group) => [group.key, group.kpiSource])).toEqual([
+      ['kpis:HR Data', 'HR Data'],
+      ['s1', undefined],
+    ]);
+  });
+
   it('does not count a dropped question, and counts it again when kept', () => {
     const dropped = withQuestionDropped(part, 'a', { by: 'ana@example.com' });
     expect([dropped.answerable, dropped.total, dropped.dropped]).toEqual([1, 2, 1]);

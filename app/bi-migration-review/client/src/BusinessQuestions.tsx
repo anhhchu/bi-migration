@@ -12,11 +12,13 @@ import {
 } from '@/lib/business-questions';
 import { benchmarkCount, type GenieAgent } from '@/lib/genie-agent';
 
-const sheetTitle = (sheet: QuestionSheet | null) =>
+const sheetTitle = (sheet: QuestionSheet | null, kpiSource?: string) =>
   sheet
     ? [sheet.workbook, sheet.name].filter(Boolean).join(' · ') +
       (sheet.dashboards?.length ? ` (on ${sheet.dashboards.join(', ')})` : '')
-    : 'Other questions';
+    : kpiSource !== undefined
+      ? `${kpiSource || 'Datasource'} · KPIs (uploaded without its reports)`
+      : 'Other questions';
 
 function QuestionRow({
   question,
@@ -60,6 +62,9 @@ function QuestionRow({
       ) : null}
       {question.phrasings?.length ? (
         <small className="business-question__note">Also asked as: {question.phrasings.join(' · ')}</small>
+      ) : null}
+      {question.kpis?.length ? (
+        <small className="business-question__note">KPIs: {question.kpis.map((kpi) => kpi.name).join(', ')}</small>
       ) : null}
       {otherSheets.length ? (
         <small className="business-question__note">Also on: {otherSheets.map((sheet) => sheet.name).join(', ')}</small>
@@ -172,7 +177,8 @@ export function BusinessQuestionsCard({
       <div className="business-questions">
         <p className="business-questions__intro">
           What people read each report sheet to answer, with SQL on the Metric View. A question is answerable when its
-          SQL runs and returns rows; they are rechecked after every build and Repair and recheck.
+          SQL runs and returns rows; they are rechecked after every build and Repair and recheck. A datasource uploaded
+          without its reports has no sheets, so its questions come from the KPIs it defines.
         </p>
         {agent ? (
           <p className="business-questions__intro">
@@ -196,7 +202,7 @@ export function BusinessQuestionsCard({
         ) : null}
         {questionsBySheet(listed).map((group) => (
           <section key={group.key} className="business-questions__sheet">
-            <h4>{sheetTitle(group.sheet)}</h4>
+            <h4>{sheetTitle(group.sheet, group.kpiSource)}</h4>
             <ul>
               {group.questions.map((question) => (
                 <QuestionRow key={question.id} question={question} saving={saving === question.id} onChange={change} />

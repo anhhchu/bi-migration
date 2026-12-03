@@ -102,7 +102,7 @@ def test_digest_lists_fields_from_datasources_outside_the_group():
     assert sheet["fields_from_other_datasources"] == ["SUM(Target) (Targets)"]
 
 
-def test_report_digest_reads_packaged_workbooks_and_skips_standalone_datasources(tmp_path):
+def test_report_digest_reads_packaged_workbooks_and_lists_kpis_of_standalone_datasources(tmp_path):
     package = tmp_path / "Sales Review.twbx"
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("Sales Review.twb", WORKBOOK.read_bytes())
@@ -112,7 +112,8 @@ def test_report_digest_reads_packaged_workbooks_and_skips_standalone_datasources
         "candidate_metric_view_fqn": "main.sales.sales_review",
         "datasources": [
             {"source_path": str(package), "document_path": "Sales Review.twb#Orders"},
-            {"source_path": str(tmp_path / "Finance.tdsx"), "document_path": "Finance.tds"},
+            {"source_path": str(tmp_path / "Finance.tdsx"), "document_path": "Finance.tds",
+             "datasource_name": "Finance", "datasource_ir_path": str(_superstore_ir(tmp_path, "Finance"))},
         ],
     }
 
@@ -120,9 +121,69 @@ def test_report_digest_reads_packaged_workbooks_and_skips_standalone_datasources
 
     assert digest["problems"] == []
     assert [workbook["workbook"] for workbook in digest["workbooks"]] == ["Sales Review"]
+    assert [entry["datasource"] for entry in digest["datasources"]] == ["Finance"]
+    assert digest["kpis"] and {kpi["datasource"] for kpi in digest["kpis"]} == {"Finance"}
     assert len(digest["sheets"]) == 7
     assert {sheet["workbook"] for sheet in digest["sheets"]} == {"Sales Review"}
     assert len({sheet["sheet_id"] for sheet in digest["sheets"]}) == 7
+
+
+def _superstore_ir(tmp_path, name="Sample - Superstore"):
+    import json
+
+    from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource
+    from sample_files import sample_file
+
+    ir = parse_tableau_datasource(
+        tds_path=sample_file("Superstore.tds"), source_path="Superstore.tdsx", document_path="Superstore.tds",
+        workflow_run_id="run", package_hash="h", datasource_id="d", created_at="t", inventory_hash="0" * 64,
+    )
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps({**ir, "datasource_name": name}), encoding="utf-8")
+    return path
+
+
+def test_a_datasource_published_on_its_own_lists_its_kpis_dimensions_and_hierarchies(tmp_path):
+    import json
+
+    from datasource_semantic_migration.sources.tableau.report_digest import datasource_kpis
+
+    entry = datasource_kpis(json.loads(_superstore_ir(tmp_path).read_text(encoding="utf-8")))
+
+    names = [kpi["name"] for kpi in entry["kpis"]]
+    # Calculated measures first, with their formulas; then the measure columns, including Quantity, which Tableau
+    # describes only by its default sum.
+    assert names[:2] == ["Days to Ship Actual", "Days to Ship Scheduled"]
+    profit_ratio = next(kpi for kpi in entry["kpis"] if kpi["name"] == "Profit Ratio")
+    assert profit_ratio["calculated"] and profit_ratio["formula"] == "sum([Profit])/sum([Sales])" and profit_ratio["format"] == "p0.0%"
+    assert {"Sales", "Profit", "Quantity", "Discount"} <= set(names)
+    assert not any(kpi["calculated"] for kpi in entry["kpis"][names.index("Discount"):])
+    dimensions = {item["name"]: item.get("datatype") for item in entry["dimensions"]}
+    assert dimensions["Order Date"] == "date" and "Region" in dimensions and ":Measure Names" not in dimensions
+    assert entry["hierarchies"][0] == {
+        "name": "Location", "fields": ["Country/Region", "Region", "State/Province", "City", "Postal Code"],
+    }
+    assert len({kpi["kpi_id"] for kpi in entry["kpis"]}) == len(entry["kpis"])
+
+
+def test_kpi_formulas_name_fields_and_parameters_instead_of_tableau_ids():
+    from datasource_semantic_migration.sources.tableau.report_digest import datasource_kpis
+
+    entry = datasource_kpis({
+        "datasource_name": "HR Data",
+        "calculations": [
+            {"calculation_id": "[Calculation_1]", "name": "Actual", "formula": "IF [Metric Type]='Actual' THEN [Amount] END", "role": "measure"},
+            {"calculation_id": "[Calculation_2]", "name": "Budget - actual",
+             "formula": "[Calculation_3] - [Calculation_1]", "role": "measure"},
+            {"calculation_id": "[Calculation_3]", "name": "Budget", "formula": "IF [Parameters].[Parameter 1] = [Region] THEN [Amount] END", "role": "measure"},
+        ],
+        "parameters": [{"parameter_id": "[Parameter 1]", "name": "Selected Region"}],
+        "fields": [],
+    })
+
+    formulas = {kpi["name"]: kpi["formula"] for kpi in entry["kpis"]}
+    assert formulas["Budget - actual"] == "[Budget] - [Actual]"
+    assert formulas["Budget"] == "IF [Parameters].[Selected Region] = [Region] THEN [Amount] END"
 
 
 def test_report_digest_lists_a_workbook_it_cannot_read(tmp_path):

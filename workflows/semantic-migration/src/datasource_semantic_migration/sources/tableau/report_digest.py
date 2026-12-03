@@ -1,4 +1,5 @@
-"""What each Tableau report sheet shows, read from the workbooks of one semantic group.
+"""What each Tableau report sheet shows, read from the workbooks of one semantic group, and, for a datasource
+published on its own (no sheets), the KPIs it defines.
 
 The digest lists every worksheet that shows numbers from the group's datasources: its title, the fields it shows and
 how (aggregation, date part, table calculation), its filters, sorts, top-N, and parameters, and the dashboards it is
@@ -610,10 +611,91 @@ def workbook_digest(document: bytes, *, workbook: str, source_path: str, datasou
     }
 
 
+# A datasource published on its own (.tds, .tdsx) has no sheets: its KPIs stand in for them, at most this many each.
+MAXIMUM_KPIS = 100
+MAXIMUM_DIMENSIONS = 100
+MAXIMUM_FORMULA = 300
+NUMERIC_TYPES = {"real", "integer"}
+MEASURE_AGGREGATIONS = {"Sum", "Avg", "Count", "CountD", "Min", "Max", "Median"}
+
+
+def kpi_id(datasource: str, name: str) -> str:
+    return hashlib.sha256(f"{datasource}\0{name}".encode("utf-8")).hexdigest()[:12]
+
+
+def _is_measure(field: dict[str, Any]) -> bool:
+    """A field's role, or for a column Tableau did not describe, a number it adds up by default."""
+    if field.get("role"):
+        return field["role"] == "measure"
+    return field.get("datatype") in NUMERIC_TYPES and field.get("default_aggregation") in MEASURE_AGGREGATIONS
+
+
+def datasource_kpis(datasource_ir: dict[str, Any]) -> dict[str, Any]:
+    """What a datasource without sheets offers to ask about: its measures (calculated ones with their formulas
+    first), the dimensions and dates to break them down by, and its hierarchies. Hidden fields are left out."""
+    name = str(datasource_ir.get("datasource_name") or "Datasource")
+    visible = [
+        item for item in [*(datasource_ir.get("calculations") or []), *(datasource_ir.get("fields") or [])]
+        if item.get("name") and not item.get("hidden") and not str(item["name"]).startswith(":")
+    ]
+    # Formulas name other fields by Tableau's internal ids ([Calculation_0520…], [Parameter 1]); write their names.
+    names = {
+        str(item.get(key)): str(item.get("name"))
+        for key, items in (("calculation_id", datasource_ir.get("calculations")), ("parameter_id", datasource_ir.get("parameters")))
+        for item in items or [] if item.get(key) and item.get("name")
+    }
+
+    def readable(formula: str) -> str:
+        return FORMULA_FIELD.sub(lambda match: f"[{names.get(match.group(0), match.group(1))}]", formula)
+
+    kpis: list[dict[str, Any]] = []
+    dimensions: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in visible:
+        key = str(item["name"]).strip().casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if _is_measure(item):
+            kpi = {"kpi_id": kpi_id(name, str(item["name"]).strip()), "name": str(item["name"]).strip(),
+                   "calculated": "formula" in item}
+            if item.get("formula"):
+                kpi["formula"] = " ".join(readable(str(item["formula"])).split())[:MAXIMUM_FORMULA]
+            for field in ("format", "datatype"):
+                if item.get(field):
+                    kpi[field] = item[field]
+            kpis.append(kpi)
+        else:
+            dimensions.append({"name": str(item["name"]).strip(), **({"datatype": item["datatype"]} if item.get("datatype") else {})})
+    kpis.sort(key=lambda kpi: (not kpi["calculated"], kpi["name"].casefold()))
+    hierarchies = [
+        {"name": path.get("name"), "fields": [_unbracket(field) for field in path.get("fields") or []]}
+        for path in (datasource_ir.get("metadata") or {}).get("drill_paths") or [] if path.get("fields")
+    ]
+    entry: dict[str, Any] = {
+        "datasource": name,
+        "kpis": [{"datasource": name, **kpi} for kpi in kpis[:MAXIMUM_KPIS]],
+        "dimensions": dimensions[:MAXIMUM_DIMENSIONS],
+    }
+    if hierarchies:
+        entry["hierarchies"] = hierarchies
+    return entry
+
+
 def report_digest(manifest: dict[str, Any], limits: DiscoveryLimits | None = None) -> dict[str, Any]:
-    """The digest of every workbook in the group; a workbook that cannot be read is listed with the reason."""
+    """The digest of every workbook in the group, and the KPIs of each datasource published on its own (no sheets);
+    a file that cannot be read is listed with the reason."""
     workbooks: list[dict[str, Any]] = []
     problems: list[dict[str, str]] = []
+    standalone: list[dict[str, Any]] = []
+    for datasource in manifest.get("datasources") or []:
+        if WORKBOOK_DOCUMENT.match(str(datasource.get("document_path") or "")):
+            continue
+        try:
+            datasource_ir = json.loads(Path(str(datasource.get("datasource_ir_path") or "")).read_text(encoding="utf-8"))
+            standalone.append(datasource_kpis(datasource_ir))
+        except (OSError, ValueError) as error:
+            problems.append({"datasource": str(datasource.get("datasource_name")), "reason": str(error)})
     for item in workbook_groups(manifest):
         workbook = PurePosixPath(item["workbook_member"].replace("\\", "/")).stem
         try:
@@ -630,5 +712,8 @@ def report_digest(manifest: dict[str, Any], limits: DiscoveryLimits | None = Non
         "metric_view_fqn": manifest.get("candidate_metric_view_fqn"),
         "workbooks": workbooks,
         "sheets": sheets,
+        # Datasources published on their own: their KPIs, since no sheet shows them.
+        "datasources": standalone,
+        "kpis": [kpi for entry in standalone for kpi in entry["kpis"]],
         "problems": problems,
     }

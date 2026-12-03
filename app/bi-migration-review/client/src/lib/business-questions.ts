@@ -3,11 +3,15 @@ export type QuestionStatus = 'ANSWERED' | 'NO_ROWS' | 'FAILED' | 'WAITING' | 'NO
 
 export type QuestionSheet = { sheet_id: string; workbook?: string; name?: string; dashboards?: string[] };
 
+// A KPI of a datasource uploaded without its reports: its questions come from its KPIs.
+export type QuestionKpi = { kpi_id: string; datasource?: string; name: string };
+
 export type BusinessQuestion = {
   id: string;
   question: string;
   phrasings?: string[];
   sheets?: QuestionSheet[];
+  kpis?: QuestionKpi[];
   sql?: string;
   status?: QuestionStatus;
   reason?: string;
@@ -36,15 +40,20 @@ export const QUESTION_STATUS: Record<
   NOT_ANSWERABLE: { label: 'Not answerable', tone: 'neutral' },
 };
 
-/** The questions by the sheet they come from (the first one when several sheets share a question), in report order. */
+/** The questions by the sheet they come from (the first one when several sheets share a question), or by the
+ * datasource whose KPIs they ask about, in report order. */
 export function questionsBySheet(
   questions: BusinessQuestion[]
-): Array<{ key: string; sheet: QuestionSheet | null; questions: BusinessQuestion[] }> {
-  const groups = new Map<string, { key: string; sheet: QuestionSheet | null; questions: BusinessQuestion[] }>();
+): Array<{ key: string; sheet: QuestionSheet | null; kpiSource?: string; questions: BusinessQuestion[] }> {
+  const groups = new Map<
+    string,
+    { key: string; sheet: QuestionSheet | null; kpiSource?: string; questions: BusinessQuestion[] }
+  >();
   for (const question of questions) {
     const sheet = question.sheets?.[0] ?? null;
-    const key = sheet?.sheet_id ?? '';
-    const group = groups.get(key) ?? { key, sheet, questions: [] };
+    const kpiSource = sheet ? undefined : (question.kpis?.[0]?.datasource ?? (question.kpis?.length ? '' : undefined));
+    const key = sheet ? sheet.sheet_id : kpiSource !== undefined ? `kpis:${kpiSource}` : '';
+    const group = groups.get(key) ?? { key, sheet, kpiSource, questions: [] };
     group.questions.push(question);
     groups.set(key, group);
   }

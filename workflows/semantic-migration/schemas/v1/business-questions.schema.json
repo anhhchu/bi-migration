@@ -10,9 +10,11 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["sheet_ids", "question"],
+        "required": ["question"],
+        "anyOf": [{"required": ["sheet_ids"]}, {"required": ["kpi_ids"]}],
         "properties": {
-          "sheet_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "sheet_ids": {"type": "array", "items": {"type": "string"}},
+          "kpi_ids": {"type": "array", "items": {"type": "string"}},
           "question": {"type": "string", "minLength": 1},
           "phrasings": {"type": "array", "items": {"type": "string"}},
           "sql": {"type": ["string", "null"]},

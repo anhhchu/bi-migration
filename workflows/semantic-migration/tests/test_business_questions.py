@@ -210,3 +210,19 @@ def test_normalize_keeps_at_most_fifteen_questions_in_the_order_written():
     questions = normalize(many, DIGEST)
 
     assert [item["question"] for item in questions] == [f"Question {index}?" for index in range(15)]
+
+
+def test_questions_of_a_datasource_without_sheets_point_to_its_kpis():
+    digest = {"sheets": [], "kpis": [{"kpi_id": "k1", "datasource": "HR Data", "name": "Actual", "calculated": True}]}
+    from_import = {"questions": [
+        {"kpi_ids": ["k1"], "question": "How do actuals compare by business unit?", "sql": f"SELECT 1 FROM {FQN}"},
+        {"kpi_ids": ["unknown"], "question": "Not a listed KPI"},
+    ]}
+
+    questions = normalize(from_import, digest)
+
+    assert [item["question"] for item in questions] == ["How do actuals compare by business unit?"]
+    assert questions[0]["sheets"] == []
+    assert questions[0]["kpis"] == [{"kpi_id": "k1", "datasource": "HR Data", "name": "Actual"}]
+    part = report_part({"questions": [{**questions[0], "status": ANSWERED}], "checked_at": "now"})
+    assert part["questions"][0]["kpis"][0]["name"] == "Actual"

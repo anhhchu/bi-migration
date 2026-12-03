@@ -1,4 +1,5 @@
-"""Business questions from the reports: what each sheet answers, with SQL against the group's Metric View.
+"""Business questions from the reports: what each sheet answers, with SQL against the group's Metric View. A
+datasource published on its own has no sheets; its questions come from the KPIs it defines.
 
 The import's Genie Code session writes them from the report digest (for Tableau, sources/tableau/report_digest.py).
 A question that needs a field the import left out waits for it, and the repair Genie Code session that builds the
@@ -79,6 +80,8 @@ def normalize(from_import: dict[str, Any], digest: dict[str, Any]) -> list[dict[
     """The import's questions as the workflow keeps them: an id, the sheets they come from, and no empty parts; at
     most MAXIMUM_QUESTIONS, in the order Genie Code wrote them."""
     sheets = {sheet["sheet_id"]: sheet for sheet in digest.get("sheets") or [] if sheet.get("sheet_id")}
+    # A datasource published on its own has no sheets; its questions come from its KPIs.
+    kpis = {kpi["kpi_id"]: kpi for kpi in digest.get("kpis") or [] if kpi.get("kpi_id")}
     questions: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in from_import.get("questions") or []:
@@ -86,9 +89,10 @@ def normalize(from_import: dict[str, Any], digest: dict[str, Any]) -> list[dict[
             continue
         question = _plain(item.get("question"))
         sheet_ids = [str(value) for value in item.get("sheet_ids") or [] if str(value) in sheets]
-        if not question or not sheet_ids:
+        kpi_ids = [str(value) for value in item.get("kpi_ids") or [] if str(value) in kpis]
+        if not question or not (sheet_ids or kpi_ids):
             continue
-        identifier = question_id(sheet_ids, question)
+        identifier = question_id(sheet_ids + kpi_ids, question)
         if identifier in seen:
             continue
         if len(questions) == MAXIMUM_QUESTIONS:
@@ -111,6 +115,8 @@ def normalize(from_import: dict[str, Any], digest: dict[str, Any]) -> list[dict[
             ],
             "sql": sql,
         }
+        if kpi_ids:
+            entry["kpis"] = [{key: kpis[value][key] for key in ("kpi_id", "datasource", "name")} for value in kpi_ids]
         if waiting_on and not sql:
             entry["waiting_on"] = waiting_on
         if _plain(item.get("note")):
@@ -140,7 +146,7 @@ def waiting_questions(questions: list[dict[str, Any]], field_names: list[str]) -
     Metric View has now): what the repair Genie Code session reads to write their SQL."""
     names = {_key(name) for name in field_names if name}
     return [
-        {key: item[key] for key in ("id", "question", "sheets", "waiting_on") if key in item}
+        {key: item[key] for key in ("id", "question", "sheets", "kpis", "waiting_on") if key in item}
         for item in questions
         if not item.get("sql") and {_key(name) for name in item.get("waiting_on") or []} & names
     ]
@@ -305,7 +311,7 @@ def report_part(document: dict[str, Any] | None, dropped: dict[str, dict[str, An
     for item in document.get("questions") or []:
         entry = {
             key: item[key]
-            for key in ("id", "question", "phrasings", "sheets", "sql", "status", "reason", "row_count", "waiting_on")
+            for key in ("id", "question", "phrasings", "sheets", "kpis", "sql", "status", "reason", "row_count", "waiting_on")
             if item.get(key) not in (None, [], "")
         }
         if item["id"] in dropped:
