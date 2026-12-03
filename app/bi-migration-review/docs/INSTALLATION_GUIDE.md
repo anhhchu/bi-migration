@@ -12,6 +12,9 @@ Install the semantic migration workflow and this App in four steps.
 | A SQL warehouse       | Metric View DDL and queries; the installer picks one                                      |
 | Genie Code            | Jobs run Genie Code tasks to propose groups, import Metric Views, and repair them         |
 | Databricks Apps       | The App that drives the workflow                                                          |
+| PyPI access           | Serverless Jobs install `lark`, `PyYAML`, and `tableauhyperapi` when they start           |
+
+If serverless compute can't reach PyPI, every Job fails with "Library installation failed" before its code runs. A workspace admin can point serverless at an internal PyPI mirror under **Settings → Compute → Default Package Repositories**; Jobs use it from their next run. The mirror needs `lark` 1.3.1, `PyYAML` 6.0.3, and `tableauhyperapi` 0.0.26479 (only the task that loads Tableau extracts for number checks uses the last one).
 
 There is one installation per workspace: the App is always named `bi-migration-review`. If another user already installed it, ask them for access instead of installing again.
 

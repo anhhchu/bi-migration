@@ -23,6 +23,7 @@ The workspace needs:
 - A SQL warehouse; the installer picks a running, serverless, or starter one.
 - Genie Code, which the Jobs run as tasks to propose groups, import Metric Views, and repair them.
 - Databricks Apps.
+- PyPI access from serverless compute, or an internal PyPI mirror set as the workspace's default package repository: the Jobs install `lark`, `PyYAML`, and `tableauhyperapi` when they start. See [Workspace requirements](app/bi-migration-review/docs/INSTALLATION_GUIDE.md#workspace-requirements).
 
 One installation per workspace: the App is always named `bi-migration-review`.
 
