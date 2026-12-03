@@ -98,6 +98,6 @@ Each group's candidate Metric View is `<catalog>.<schema>.<group>_candidate`, on
 
 ## Current limits
 
-- Number checks need the extract (`.tdsx`/`.twbx`); `.tds` and `.twb` files hold no data. LOD expressions, table calculations, and fields from other datasources are reported as not comparable. Performance and certification are not automated.
+- Number checks need the extract (`.tdsx`/`.twbx`); `.tds` and `.twb` files hold no data. INCLUDE and EXCLUDE LOD expressions, table calculations, and fields from other datasources are reported as not comparable (FIXED and whole-table LODs are compared). Performance and certification are not automated.
 - Repair can stop early when deliberately excluded items count against its completeness gate.
 - Tableau datasource filter values and some date-shift calculations are not parsed yet; they appear as action items.

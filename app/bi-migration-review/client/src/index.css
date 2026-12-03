@@ -3122,7 +3122,7 @@ button,
 }
 .home-statuses li {
   display: grid;
-  grid-template-columns: 8.5rem minmax(0, 1fr);
+  grid-template-columns: 15rem minmax(0, 1fr);
   align-items: center;
   gap: var(--db-space-sm);
 }
@@ -3138,6 +3138,31 @@ button,
   padding-inline-start: 1.1rem;
   color: var(--db-neutral-700);
   font-size: 0.875rem;
+  list-style: disc;
+}
+.home-number-check {
+  display: grid;
+  gap: var(--db-space-xs);
+  color: var(--db-neutral-700);
+  font-size: 0.875rem;
+}
+.home-number-check strong {
+  color: var(--db-navy-900);
+}
+.home-number-check p {
+  line-height: 1.5;
+}
+.home-number-check ol,
+.home-number-check ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+.home-number-check ol {
+  list-style: decimal;
+}
+.home-number-check ul {
   list-style: disc;
 }
 .home-figure {
