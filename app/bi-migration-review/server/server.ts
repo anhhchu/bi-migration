@@ -784,17 +784,24 @@ await createApp({
       });
 
       app.get('/api/session', async (request, response) => {
+        // The Apps proxy sets these headers for every signed-in user, with or without user authorization.
+        const headerUserName =
+          request.header('x-forwarded-preferred-username') || request.header('x-forwarded-email') || '';
         try {
           const user = await appkit.asUser(request).run(async () => getExecutionContext().client.currentUser.me());
           response.json({
-            displayName: user.displayName || user.userName || 'Databricks user',
-            userName: user.userName || '',
+            displayName: user.displayName || user.userName || headerUserName || 'Databricks user',
+            userName: user.userName || headerUserName,
             workspaceUrl: process.env.DATABRICKS_WORKSPACE_URL ?? null,
           });
-        } catch {
+        } catch (error) {
+          console.warn(
+            `Could not look up ${headerUserName || 'the signed-in user'} with their user token:`,
+            error instanceof Error ? error.message : error
+          );
           response.json({
-            displayName: 'Signed-in Databricks user',
-            userName: '',
+            displayName: headerUserName || 'Signed-in Databricks user',
+            userName: headerUserName,
             workspaceUrl: process.env.DATABRICKS_WORKSPACE_URL ?? null,
           });
         }
