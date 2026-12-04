@@ -14,6 +14,7 @@ import {
   countTableauFiles,
   inputFilesInFolder,
 } from './migration-inputs';
+import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
 import {
@@ -91,8 +92,10 @@ type SemanticRunGroup = {
 };
 
 const appRoot = process.cwd();
-let activeMigrationName = process.env.BI_MIGRATION_NAME ?? 'my-migration';
-let activeMigrationMode: MigrationMode = 'semantic_model';
+// Each browser sends the migration it is working on; this default is used until it has chosen one.
+const defaultMigrationName = process.env.BI_MIGRATION_NAME ?? 'my-migration';
+// The paused dashboard review routes read the last migration a dashboard inventory ran on.
+let dashboardMigrationName = defaultMigrationName;
 const defaultTargetCatalog = process.env.BI_MIGRATION_TARGET_CATALOG ?? 'main';
 const defaultTargetSchema = process.env.BI_MIGRATION_TARGET_SCHEMA ?? 'superstore';
 const volumeRoot = process.env.DATABRICKS_VOLUME_FILES?.replace(/\/$/, '') ?? '';
@@ -436,11 +439,6 @@ function groupDirectoryName(group: SemanticGroup) {
   return (sharedTokens.length ? sharedTokens : fallbackTokens).join('-').slice(0, 40) || group.group_id;
 }
 
-let processingStatus: 'idle' | 'running' | 'complete' | 'failed' = 'idle';
-let processingMessage = '';
-let inventoryRunId: number | null = null;
-let processingJobKey: 'inventory' | 'semantic_proposal' = 'inventory';
-
 await createApp({
   plugins: [
     server(),
@@ -587,11 +585,19 @@ await createApp({
         return match ? `${match[1]}.${match[2]}.${match[3]}` : volumePath;
       };
       // One folder per migration, directly in the upload Volume: <migration>/datasources/ and <migration>/mappings/.
-      const migrationRoot = (root: string) => `${root}/${activeMigrationName}`;
-      // The paused dashboard mode writes inventory/ and groups/ beside its inputs, so it keeps them in inputs/.
-      const inputsRelativeRoot = () =>
-        activeMigrationMode === 'semantic_model' ? activeMigrationName : `${activeMigrationName}/inputs`;
-      const inputsRoot = (root: string) => `${root}/${inputsRelativeRoot()}`;
+      const migrationRoot = (root: string, name = dashboardMigrationName) => `${root}/${name}`;
+      // The migration a request is for, or null if the name is invalid. Nothing about it is kept on the server,
+      // so people using the App at the same time never switch each other's migration.
+      const requestMigrationName = (value: unknown) => {
+        const parsed = migrationNameSchema.safeParse(
+          typeof value === 'string' && value.trim() ? value : defaultMigrationName
+        );
+        return parsed.success ? parsed.data : null;
+      };
+      const requestMigrationMode = (value: unknown): MigrationMode => {
+        const parsed = migrationModeSchema.safeParse(value);
+        return parsed.success ? parsed.data : 'semantic_model';
+      };
       const slugify = (value: string) =>
         value
           .toLowerCase()
@@ -612,16 +618,14 @@ await createApp({
         return `${migrationRoot(root)}/groups/${slugify(directoryName) || groupId}`;
       };
       // List the input folders themselves, so files added or deleted outside the App show up as they are.
-      const listMigrationInputs = async (request: Request, root: string) => {
+      const listMigrationInputs = async (request: Request, root: string, name: string, mode: MigrationMode) => {
         if (!root) return [];
         const volume = volumeHandle(request);
         // Semantic-model uploads put workbooks in datasources/, so only dashboard mode has a workbooks/ folder.
-        const folders = INPUT_FOLDERS.filter(
-          ({ folder }) => folder !== 'workbooks' || activeMigrationMode !== 'semantic_model'
-        );
+        const folders = INPUT_FOLDERS.filter(({ folder }) => folder !== 'workbooks' || mode !== 'semantic_model');
         const listings = await Promise.all(
           folders.map(async (folder) => {
-            const folderPath = `${inputsRoot(root)}/${folder.folder}`;
+            const folderPath = `${migrationInputsRoot(root, name, mode)}/${folder.folder}`;
             const entries = await volume.list(folderPath).catch(() => []);
             return inputFilesInFolder(folderPath, folder, entries);
           })
@@ -634,15 +638,11 @@ await createApp({
           response.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Enter a valid migration context.' });
           return;
         }
-        activeMigrationName = parsed.data.name;
-        activeMigrationMode = parsed.data.mode;
-        processingStatus = 'idle';
-        processingMessage = 'Ready to upload migration assets.';
-        inventoryRunId = null;
+        // Only checks and tidies the name: the browser keeps it and sends it with each request.
         response.json({
-          name: activeMigrationName,
-          mode: activeMigrationMode,
-          root: activeVolumeRoot ? migrationRoot(activeVolumeRoot) : null,
+          name: parsed.data.name,
+          mode: parsed.data.mode,
+          root: activeVolumeRoot ? migrationRoot(activeVolumeRoot, parsed.data.name) : null,
         });
       });
       app.get('/api/review', async (request, response) => {
@@ -679,7 +679,7 @@ await createApp({
           response.json({
             run: {
               kind: 'test_portfolio',
-              label: `Migration ${activeMigrationName}`,
+              label: `Migration ${dashboardMigrationName}`,
               description: 'Production Volume-backed Tableau inventory and semantic migration run.',
             },
             journey: ['Inventory', 'Group', 'Map', 'Prepare package', 'Build assets', 'Validate', 'Promote'],
@@ -718,12 +718,51 @@ await createApp({
         }
       });
 
+      // The browser that started a Propose (or paused inventory) run asks for that run's status by its ID.
+      app.get('/api/processing-runs/:runId', async (request, response) => {
+        const runId = Number(request.params.runId);
+        if (!Number.isSafeInteger(runId) || runId <= 0) {
+          response.status(400).json({ error: 'Invalid Job run ID.' });
+          return;
+        }
+        const semantic = requestMigrationMode(request.query.mode) === 'semantic_model';
+        const runResult = await appkit.jobs(semantic ? 'semantic_proposal' : 'inventory').getRun(runId);
+        const runUrl = workspaceRunUrl(
+          semantic ? process.env.DATABRICKS_JOB_SEMANTIC_PROPOSAL : process.env.DATABRICKS_JOB_ID,
+          runId
+        );
+        if (!runResult.ok) {
+          response.status(502).json({ error: `Could not read Job run ${runId}.`, runUrl });
+          return;
+        }
+        const resultState = String(runResult.data.state?.result_state ?? '');
+        const status = processingStatus(String(runResult.data.state?.life_cycle_state ?? ''), resultState);
+        const label = semantic ? 'Semantic grouping' : 'Inventory';
+        response.json({
+          runId,
+          runUrl,
+          status,
+          message:
+            status === 'running'
+              ? `${label} job run ${runId} is running.`
+              : status === 'complete'
+                ? `${label} job run ${runId} completed.`
+                : `Job run ${runId} finished with ${resultState || 'an error'}.`,
+        });
+      });
+
       app.get('/api/uploads', async (request, response) => {
         const requestedVolume =
           typeof request.query.volume === 'string' ? volumePathFromName(request.query.volume) : '';
         const selectedVolume = requestedVolume || activeVolumeRoot;
         if (selectedVolume) activeVolumeRoot = selectedVolume;
-        const files = await listMigrationInputs(request, selectedVolume);
+        const migrationName = requestMigrationName(request.query.migration);
+        const migrationMode = requestMigrationMode(request.query.mode);
+        if (!migrationName) {
+          response.status(400).json({ error: 'Enter a migration name using letters or numbers.' });
+          return;
+        }
+        const files = await listMigrationInputs(request, selectedVolume, migrationName, migrationMode);
         const namespaces = new Map<string, { catalog: string; schema: string }>();
         for (const file of files.filter((item) => item.kind === 'Mapping evidence')) {
           const contents = await volumeHandle(request)
@@ -734,42 +773,16 @@ await createApp({
             namespaces.set(`${catalog}.${schema}`, { catalog, schema });
           }
         }
-        if (inventoryRunId && processingStatus === 'running') {
-          const runResult = await appkit.jobs(processingJobKey).getRun(inventoryRunId);
-          if (runResult.ok) {
-            const lifeCycleState = String(runResult.data.state?.life_cycle_state ?? '');
-            const resultState = String(runResult.data.state?.result_state ?? '');
-            // A failed serverless task ends the run in INTERNAL_ERROR, not TERMINATED.
-            if (['TERMINATED', 'SKIPPED', 'INTERNAL_ERROR'].includes(lifeCycleState)) {
-              processingStatus = resultState === 'SUCCESS' ? 'complete' : 'failed';
-              processingMessage =
-                resultState === 'SUCCESS'
-                  ? `${activeMigrationMode === 'semantic_model' ? 'Semantic grouping' : 'Inventory'} job run ${inventoryRunId} completed.`
-                  : `Job run ${inventoryRunId} finished with ${resultState || 'an error'}.`;
-            }
-          }
-        }
         response.json({
-          migrationName: activeMigrationName,
-          migrationMode: activeMigrationMode,
-          migrationRoot: selectedVolume ? migrationRoot(selectedVolume) : null,
+          migrationName,
+          migrationMode,
+          migrationRoot: selectedVolume ? migrationRoot(selectedVolume, migrationName) : null,
           storage: selectedVolume ? `Unity Catalog Volume: ${selectedVolume}` : 'Choose a Unity Catalog Volume',
           uploadDestination: selectedVolume
             ? { fullName: volumeNameFromPath(selectedVolume), path: selectedVolume }
             : null,
           files,
           detectedNamespaces: Array.from(namespaces.values()),
-          processing: {
-            status: processingStatus,
-            message: processingMessage,
-            runId: inventoryRunId,
-            runUrl: workspaceRunUrl(
-              processingJobKey === 'semantic_proposal'
-                ? process.env.DATABRICKS_JOB_SEMANTIC_PROPOSAL
-                : process.env.DATABRICKS_JOB_ID,
-              inventoryRunId
-            ),
-          },
         });
       });
 
@@ -1584,7 +1597,15 @@ await createApp({
           return;
         }
         try {
-          const record = (await listMigrationInputs(request, activeVolumeRoot)).find((item) => item.name === fileName);
+          const migrationName = requestMigrationName(request.query.migration);
+          if (!migrationName) throw new Error('Invalid migration name.');
+          const files = await listMigrationInputs(
+            request,
+            activeVolumeRoot,
+            migrationName,
+            requestMigrationMode(request.query.mode)
+          );
+          const record = files.find((item) => item.name === fileName);
           if (!record) throw new Error('Mapping evidence was not found.');
           const content = await volumeHandle(request).read(record.volumePath);
           response.json({ name: fileName, content });
@@ -1834,7 +1855,7 @@ await createApp({
           const contextFileName = 'importbi-prompt.md';
           const selectedVolume = activeVolumeRoot;
           if (!selectedVolume) throw new Error('Choose a Unity Catalog Volume before preparing the import.');
-          const uploadedFiles = await listMigrationInputs(request, selectedVolume);
+          const uploadedFiles = await listMigrationInputs(request, selectedVolume, dashboardMigrationName, 'dashboard');
           const workbookPaths = uploadedFiles
             .filter((file) => file.kind === 'Tableau workbook')
             .map((file) => file.volumePath);
@@ -1861,16 +1882,16 @@ await createApp({
           const dashboardManifestPath = `${session1Path}/summary.json`;
           const dashboardConfigDirectory = `${session1Path}/workbooks`;
           const kpiInventoryPath = `${outputRoot}/groups/${groupId}/reports/kpi_candidates.csv`;
-          const safeRunId = activeMigrationName.replace(/[^a-zA-Z0-9_]/g, '_');
+          const safeRunId = dashboardMigrationName.replace(/[^a-zA-Z0-9_]/g, '_');
           const safeGroupId = groupId.replace(/[^a-zA-Z0-9_]/g, '_');
           const metricViewFqn = `${defaultTargetCatalog}.${defaultTargetSchema}.bi_migration_${safeGroupId}_candidate_${safeRunId}`;
-          const agentName = `BI migration analytics ${activeMigrationName} ${groupId}`;
+          const agentName = `BI migration analytics ${dashboardMigrationName} ${groupId}`;
           const preflightPath = `${semanticBasePath}/deterministic-preflight.json`;
           const metricViewPath = `${semanticBasePath}/metric-view-proposal.yaml`;
           const genieAgentPath = `${semanticBasePath}/genie-agent-proposal.json`;
           const benchmarkPath = `${semanticBasePath}/benchmark-questions.json`;
           const metricViewPrompt = renderMetricViewPrompt({
-            runId: activeMigrationName,
+            runId: dashboardMigrationName,
             groupId,
             approvedMappingPath: volumeContractPath,
             dashboardManifestPath,
@@ -1880,7 +1901,7 @@ await createApp({
             artifactDirectory: semanticBasePath,
           });
           const genieAgentPrompt = renderGenieAgentPrompt({
-            runId: activeMigrationName,
+            runId: dashboardMigrationName,
             groupId,
             metricViewFqn,
             metricViewValidationPath: `${semanticBasePath}/metric-view-validation.json`,
@@ -1890,7 +1911,7 @@ await createApp({
           });
           const groupMigrationManifest = {
             manifest_version: '1.0',
-            run_id: activeMigrationName,
+            run_id: dashboardMigrationName,
             semantic_group: groupId,
             workbook_paths: workbookPaths,
             workbooks: workbookPaths.map((workbookPath, index) => {
@@ -1901,7 +1922,7 @@ await createApp({
                 workbook_id: workbookId,
                 workbook_name: workbookName,
                 workbook_path: workbookPath,
-                dashboard_tag: `[bi-migration:${activeMigrationName}:${groupRunPath.split('/').pop()}:${workbookId}]`,
+                dashboard_tag: `[bi-migration:${dashboardMigrationName}:${groupRunPath.split('/').pop()}:${workbookId}]`,
                 output_path: `${session1Path}/workbooks/${workbookId}`,
               };
             }),
@@ -1949,7 +1970,7 @@ await createApp({
                 {
                   group_id: groupId,
                   name: groupRunPath.split('/').pop(),
-                  migration: activeMigrationName,
+                  migration: dashboardMigrationName,
                   manifest_path: `${groupRunPath}/group-migration-manifest.json`,
                 },
                 null,
@@ -2088,7 +2109,7 @@ await createApp({
           await volume.read(`${groupRunPath}/group-migration-manifest.json`);
           const user = await appkit.asUser(request).run(async () => getExecutionContext().client.currentUser.me());
           const requestedBy = user.userName || user.displayName || 'signed-in-user';
-          const workflowRunId = `${activeMigrationName}-${groupId}-import-${Date.now()}`;
+          const workflowRunId = `${dashboardMigrationName}-${groupId}-import-${Date.now()}`;
           const result = await appkit.jobs('dashboard_import').runNow({
             job_parameters: {
               run_id: workflowRunId,
@@ -2204,7 +2225,7 @@ await createApp({
           ]);
           const user = await appkit.asUser(request).run(async () => getExecutionContext().client.currentUser.me());
           const requestedBy = user.userName || user.displayName || 'signed-in-user';
-          const workflowRunId = `${activeMigrationName}-${groupId}-${Date.now()}`;
+          const workflowRunId = `${dashboardMigrationName}-${groupId}-${Date.now()}`;
           const result = await appkit.jobs('semantic').runNow({
             job_parameters: {
               run_id: workflowRunId,
@@ -2554,19 +2575,25 @@ await createApp({
           chunks.push(buffer);
         }
         const contents = Buffer.concat(chunks);
+        const migrationName = requestMigrationName(request.header('x-migration-name'));
+        const migrationMode = requestMigrationMode(request.header('x-migration-mode'));
+        if (!migrationName) {
+          response.status(400).json({ error: 'Enter a migration name using letters or numbers.' });
+          return;
+        }
         const isWorkbookFile = ['.twb', '.twbx'].includes(extension);
         // Semantic-model migrations read the datasources inside workbooks, so workbooks go with datasources.
         const isDatasourceAsset =
-          ['.tds', '.tdsx'].includes(extension) || (isWorkbookFile && activeMigrationMode === 'semantic_model');
+          ['.tds', '.tdsx'].includes(extension) || (isWorkbookFile && migrationMode === 'semantic_model');
         const isDashboardAsset = isWorkbookFile && !isDatasourceAsset;
         const inputDirectory = isDashboardAsset ? 'workbooks' : isDatasourceAsset ? 'datasources' : 'mappings';
-        const volumeRelativePath = `${inputsRelativeRoot()}/${inputDirectory}/${storageFileName}`;
         if (!selectedVolume) {
           response.status(400).json({ error: 'Choose a writable Unity Catalog Volume before uploading.' });
           return;
         }
         const volume = volumeHandle(request);
-        await volume.upload(`${selectedVolume}/${volumeRelativePath}`, contents, { overwrite: true });
+        const volumePath = `${migrationInputsRoot(selectedVolume, migrationName, migrationMode)}/${inputDirectory}/${storageFileName}`;
+        await volume.upload(volumePath, contents, { overwrite: true });
         activeVolumeRoot = selectedVolume;
         response.status(201).json({
           name: storageFileName,
@@ -2575,7 +2602,7 @@ await createApp({
           checksum: createHash('sha256').update(contents).digest('hex'),
           status: 'uploaded',
           storage: 'unity_catalog_volume',
-          volumePath: `${selectedVolume}/${volumeRelativePath}`,
+          volumePath,
         });
       });
 
@@ -2583,7 +2610,8 @@ await createApp({
         const parsedRequest = z
           .object({
             volume: z.string().optional().default(''),
-            mode: migrationModeSchema.optional().default(activeMigrationMode),
+            mode: migrationModeSchema.optional().default('semantic_model'),
+            migrationName: z.string().optional().default(''),
             inputMethod: z.enum(['upload', 'volume']).optional().default('upload'),
             datasourcePath: z.string().optional().default(''),
             mappingPath: z.string().optional().default(''),
@@ -2596,22 +2624,23 @@ await createApp({
         const selectedVolume = parsedRequest.data.volume
           ? volumePathFromName(parsedRequest.data.volume)
           : activeVolumeRoot || volumeRootFromPath(parsedRequest.data.datasourcePath);
-        activeMigrationMode = parsedRequest.data.mode;
-        const files = await listMigrationInputs(request, selectedVolume);
+        const migrationMode = parsedRequest.data.mode;
+        const migrationName = requestMigrationName(parsedRequest.data.migrationName);
+        if (!migrationName) {
+          response.status(400).json({ error: 'Enter a migration name using letters or numbers.' });
+          return;
+        }
+        const files = await listMigrationInputs(request, selectedVolume, migrationName, migrationMode);
         if (parsedRequest.data.inputMethod === 'upload' && files.length === 0) {
           response.status(400).json({
             error:
-              activeMigrationMode === 'semantic_model'
+              migrationMode === 'semantic_model'
                 ? 'Upload at least one Tableau datasource and mapping file first.'
                 : 'Upload at least one Tableau workbook first.',
           });
           return;
         }
-        if (processingStatus === 'running') {
-          response.status(409).json({ error: 'Migration input processing is already running.' });
-          return;
-        }
-        if (activeMigrationMode === 'semantic_model') {
+        if (migrationMode === 'semantic_model') {
           if (parsedRequest.data.inputMethod === 'upload') {
             if (!files.some((file) => file.kind === 'Tableau datasource')) {
               response.status(400).json({ error: 'Upload at least one .tds, .tdsx, .twb, or .twbx file.' });
@@ -2623,7 +2652,7 @@ await createApp({
             }
           }
           let jobParameters: { input_volume_path: string } | { datasources_path: string; mappings_path: string } = {
-            input_volume_path: inputsRoot(selectedVolume),
+            input_volume_path: migrationInputsRoot(selectedVolume, migrationName, migrationMode),
           };
           if (parsedRequest.data.inputMethod === 'volume') {
             // Existing files stay where they are: the workflow reads the datasource folder and the mapping directly.
@@ -2641,18 +2670,12 @@ await createApp({
           }
           const jobResult = await appkit.jobs('semantic_proposal').runNow({ job_parameters: jobParameters });
           if (!jobResult.ok || !jobResult.data.run_id) {
-            processingStatus = 'failed';
-            processingMessage = 'Semantic grouping Job submission failed.';
-            response.status(502).json({ error: processingMessage });
+            response.status(502).json({ error: 'Semantic grouping Job submission failed.' });
             return;
           }
-          processingJobKey = 'semantic_proposal';
-          processingStatus = 'running';
-          inventoryRunId = jobResult.data.run_id;
-          processingMessage = `Semantic grouping job run ${jobResult.data.run_id} submitted.`;
           response.status(202).json({
-            status: processingStatus,
-            message: processingMessage,
+            status: 'running',
+            message: `Semantic grouping job run ${jobResult.data.run_id} submitted.`,
             runId: jobResult.data.run_id,
             runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_PROPOSAL, jobResult.data.run_id),
           });
@@ -2681,32 +2704,29 @@ await createApp({
           response.status(400).json({ error: 'Upload assets to a Unity Catalog Volume before running inventory.' });
           return;
         }
-        const runRoot = migrationRoot(selectedVolume);
+        const runRoot = migrationRoot(selectedVolume, migrationName);
+        const inputsRoot = migrationInputsRoot(selectedVolume, migrationName, migrationMode);
         const targetMetadataPath = `${runRoot}/control/target-metadata.json`;
         await volumeHandle(request).upload(targetMetadataPath, JSON.stringify(targetMetadata, null, 2), {
           overwrite: true,
         });
         const jobResult = await appkit.jobs('inventory').runNow({
-          input_path: inputsRoot(selectedVolume),
-          mapping_docs_path: `${inputsRoot(selectedVolume)}/mappings`,
+          input_path: inputsRoot,
+          mapping_docs_path: `${inputsRoot}/mappings`,
           target_metadata_path: targetMetadataPath,
           output_path: `${runRoot}/inventory`,
-          run_id: activeMigrationName,
-          source_base_uri: inputsRoot(selectedVolume),
+          run_id: migrationName,
+          source_base_uri: inputsRoot,
         });
         if (!jobResult.ok || !jobResult.data.run_id) {
-          processingStatus = 'failed';
-          processingMessage = 'Inventory job submission failed.';
-          response.status(502).json({ error: processingMessage });
+          response.status(502).json({ error: 'Inventory job submission failed.' });
           return;
         }
-        processingStatus = 'running';
-        processingJobKey = 'inventory';
-        inventoryRunId = jobResult.data.run_id;
-        processingMessage = `Inventory job run ${jobResult.data.run_id} submitted.`;
+        // The paused dashboard review routes then read this migration's inventory.
+        dashboardMigrationName = migrationName;
         response.status(202).json({
-          status: processingStatus,
-          message: processingMessage,
+          status: 'running',
+          message: `Inventory job run ${jobResult.data.run_id} submitted.`,
           runId: jobResult.data.run_id,
           runUrl:
             process.env.DATABRICKS_WORKSPACE_URL && process.env.DATABRICKS_JOB_ID

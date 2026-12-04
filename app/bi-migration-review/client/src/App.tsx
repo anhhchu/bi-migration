@@ -30,6 +30,7 @@ import { HomePage } from './HomePage';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
 import { catalogExplorerUrl, catalogExplorerVolumeUrl, volumeNameFromPath } from '@/lib/catalog-links';
+import { isProcessingRuns, type ProcessingRun, processingRunKey, withProcessingRun } from '@/lib/processing-runs';
 import { isOneOf, isString, readPersistedValue, usePersistentState, writePersistedValue } from '@/lib/persistent-state';
 import {
   Alert,
@@ -200,12 +201,6 @@ type UploadResponse = {
   uploadDestination: { fullName: string; path: string } | null;
   files: Array<{ name: string; sizeBytes: number; status: string; kind: string; volumePath?: string }>;
   detectedNamespaces: Array<{ catalog: string; schema: string }>;
-  processing: {
-    status: 'idle' | 'running' | 'complete' | 'failed';
-    message: string;
-    runId?: number | null;
-    runUrl?: string | null;
-  };
 };
 
 type SemanticRunGroup = {
@@ -1432,7 +1427,14 @@ function UploadPanel({
   const [busy, setBusy] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [selectedVolume, setSelectedVolume] = useState('');
+  // This page's own migration; the App server keeps none, so other people's choices never change it.
   const [migrationName, setMigrationName] = usePersistentState('migration-name', '', isString);
+  const [draftMigrationName, setDraftMigrationName] = useState(migrationName);
+  const [processingRuns, setProcessingRuns] = usePersistentState<Record<string, ProcessingRun>>(
+    'processing-runs',
+    {},
+    isProcessingRuns
+  );
   const [inputMethod, setInputMethod] = usePersistentState(
     'input-method',
     'upload',
@@ -1449,7 +1451,6 @@ function UploadPanel({
     [mappingPreview]
   );
 
-  const migrationNameSynced = useRef(false);
   const workspaceUrl = useWorkspaceUrl();
   const allFiles = uploads?.files ?? [];
   const uploadVolumeUrl = catalogExplorerVolumeUrl(workspaceUrl, uploads?.uploadDestination?.fullName);
@@ -1463,6 +1464,20 @@ function UploadPanel({
   const hiddenFileCount = allFiles.length - modeFiles.length;
   const datasourceCount = allFiles.filter((file) => file.kind === 'Tableau datasource').length;
   const hasTableMapping = allFiles.some((file) => isTableMappingFile(file.name));
+  const runKey =
+    inputMethod === 'upload'
+      ? processingRunKey('upload', selectedVolume, migrationName)
+      : processingRunKey('volume', datasourcePath, mappingPath);
+  const currentRun = processingRuns[runKey] ?? null;
+  const uploadsQuery = new URLSearchParams({
+    volume: selectedVolume,
+    migration: migrationName,
+    mode: migrationMode,
+  }).toString();
+  const latestUploadsQuery = useRef(uploadsQuery);
+  useEffect(() => {
+    latestUploadsQuery.current = uploadsQuery;
+  }, [uploadsQuery]);
   const readyToProcess =
     inputMethod === 'volume'
       ? inspectedInput !== null
@@ -1471,50 +1486,43 @@ function UploadPanel({
         : allFiles.some((file) => file.kind === 'Tableau workbook');
 
   const loadUploads = async () => {
-    const query = selectedVolume ? `?volume=${encodeURIComponent(selectedVolume)}` : '';
-    const response = await fetch(`/api/uploads${query}`);
+    const query = uploadsQuery;
+    const response = await fetch(`/api/uploads?${query}`);
+    if (!response.ok) return;
     const payload = (await response.json()) as UploadResponse;
-    setUploads({
-      ...payload,
-      files: payload.files ?? [],
-      detectedNamespaces: payload.detectedNamespaces ?? [],
-      processing: payload.processing ?? { status: 'idle', message: 'Ready to process uploaded assets.' },
-    });
+    // Drop a reply for a migration this page has since switched away from.
+    if (query !== latestUploadsQuery.current) return;
+    setUploads({ ...payload, files: payload.files ?? [], detectedNamespaces: payload.detectedNamespaces ?? [] });
     if (payload.uploadDestination?.fullName) {
       setSelectedVolume((current) => current || payload.uploadDestination?.fullName || '');
     }
-    if (!migrationNameSynced.current) {
-      // Reconcile the remembered name with the server's active migration once per page load.
-      migrationNameSynced.current = true;
-      const rememberedName = readPersistedValue('migration-name', '', isString);
-      if (
-        rememberedName &&
-        payload.migrationName &&
-        rememberedName !== payload.migrationName &&
-        payload.processing?.status !== 'running'
-      ) {
-        await applyMigrationName(rememberedName);
-        return;
-      }
-      setMigrationName(payload.migrationName || rememberedName);
-      return;
+    if (!migrationName && payload.migrationName) {
+      // A first visit starts with the App's default migration name.
+      setMigrationName(payload.migrationName);
+      setDraftMigrationName((current) => current || payload.migrationName);
     }
-    setMigrationName((current) => current || payload.migrationName || '');
   };
 
-  const applyMigrationName = async (name: string = migrationName) => {
+  /** Check and tidy the typed name, then switch this page to it. Returns the name, or null if it is not valid. */
+  const applyMigrationName = async (): Promise<string | null> => {
+    if (draftMigrationName === migrationName) return migrationName;
+    if (!draftMigrationName.trim()) {
+      setUploadError('Enter a migration name.');
+      return null;
+    }
     const response = await fetch('/api/migration-context', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, mode: migrationMode }),
+      body: JSON.stringify({ name: draftMigrationName, mode: migrationMode }),
     });
     const payload = (await response.json()) as { name?: string; error?: string };
     if (!response.ok || !payload.name) {
       setUploadError(payload.error ?? 'Could not set migration name.');
-      return;
+      return null;
     }
     setMigrationName(payload.name);
-    await loadUploads();
+    setDraftMigrationName(payload.name);
+    return payload.name;
   };
 
   const inspectVolumeInputs = async () => {
@@ -1547,22 +1555,46 @@ function UploadPanel({
     void loadUploads();
     const timer = window.setInterval(() => void loadUploads(), 3000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [uploadsQuery]);
 
   useEffect(() => {
-    if (selectedVolume) void loadUploads();
-  }, [selectedVolume]);
+    // Follow this page's own run until it finishes.
+    if (!currentRun || currentRun.status !== 'running') return;
+    const { runId } = currentRun;
+    let cancelled = false;
+    const checkRun = async () => {
+      const response = await fetch(`/api/processing-runs/${runId}?mode=${migrationMode}`).catch(() => null);
+      if (!response?.ok || cancelled) return;
+      const { status, message, runUrl } = (await response.json()) as Partial<ProcessingRun>;
+      if (cancelled || !status || !message) return;
+      setProcessingRuns((runs) =>
+        runs[runKey]?.runId === runId
+          ? withProcessingRun(runs, runKey, { runId, status, message, runUrl: runUrl ?? runs[runKey].runUrl })
+          : runs
+      );
+    };
+    void checkRun();
+    const timer = window.setInterval(() => void checkRun(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [runKey, currentRun?.runId, currentRun?.status, migrationMode]);
 
   const uploadFiles = async () => {
     setBusy(true);
     setUploadError(null);
     try {
+      const name = await applyMigrationName();
+      if (!name) return;
       for (const file of selectedFiles) {
         const response = await fetch('/api/uploads', {
           method: 'POST',
           headers: {
             'x-file-name': encodeURIComponent(file.name),
             'x-volume-name': selectedVolume,
+            'x-migration-name': name,
+            'x-migration-mode': migrationMode,
             'content-type': 'application/octet-stream',
           },
           body: file,
@@ -1582,7 +1614,8 @@ function UploadPanel({
 
   const previewMapping = async (fileName: string) => {
     setUploadError(null);
-    const response = await fetch(`/api/uploads/${encodeURIComponent(fileName)}/content`);
+    const query = new URLSearchParams({ migration: migrationName, mode: migrationMode });
+    const response = await fetch(`/api/uploads/${encodeURIComponent(fileName)}/content?${query.toString()}`);
     const payload = (await response.json()) as { name?: string; content?: string; error?: string };
     if (!response.ok || !payload.name || payload.content === undefined) {
       setUploadError(payload.error ?? 'Could not open mapping evidence.');
@@ -1595,21 +1628,25 @@ function UploadPanel({
     setBusy(true);
     setUploadError(null);
     try {
+      const name = inputMethod === 'upload' ? await applyMigrationName() : migrationName;
+      if (name === null) return;
+      const key = inputMethod === 'upload' ? processingRunKey('upload', selectedVolume, name) : runKey;
       const response = await fetch('/api/uploads/process', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           volume: selectedVolume,
           mode: migrationMode,
+          migrationName: name,
           inputMethod,
           datasourcePath,
           mappingPath,
         }),
       });
       const responseText = await response.text();
-      let payload: { error?: string; detail?: string } = {};
+      let payload: { error?: string; detail?: string; runId?: number; runUrl?: string | null; message?: string } = {};
       try {
-        payload = JSON.parse(responseText) as { error?: string; detail?: string };
+        payload = JSON.parse(responseText) as typeof payload;
       } catch {
         throw new Error(`Migration request failed with HTTP ${response.status}.`);
       }
@@ -1618,7 +1655,17 @@ function UploadPanel({
           [payload.error, payload.detail].filter(Boolean).join(' ') || 'Could not start inventory processing.'
         );
       }
-      await loadUploads();
+      const { runId } = payload;
+      if (runId) {
+        setProcessingRuns((runs) =>
+          withProcessingRun(runs, key, {
+            runId,
+            runUrl: payload.runUrl ?? null,
+            status: 'running',
+            message: payload.message ?? `Job run ${runId} submitted.`,
+          })
+        );
+      }
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : 'Processing failed.');
     } finally {
@@ -1678,10 +1725,10 @@ function UploadPanel({
               Migration name
               <span className="upload-destination__name">
                 <input
-                  value={migrationName}
-                  onChange={(event) => setMigrationName(event.target.value)}
+                  value={draftMigrationName}
+                  onChange={(event) => setDraftMigrationName(event.target.value)}
                   onBlur={() => {
-                    if (migrationName.trim() && migrationName !== uploads?.migrationName) void applyMigrationName();
+                    if (draftMigrationName.trim() && draftMigrationName !== migrationName) void applyMigrationName();
                   }}
                   placeholder="my-migration"
                 />
@@ -1691,7 +1738,7 @@ function UploadPanel({
               <span>Uploads go to</span>
               <code>
                 {selectedVolume
-                  ? `/Volumes/${selectedVolume.split('.').join('/')}/${migrationName || 'migration-name'}/`
+                  ? `/Volumes/${selectedVolume.split('.').join('/')}/${draftMigrationName || 'migration-name'}/`
                   : 'Loading authorized Volume…'}
               </code>
               {uploadVolumeUrl ? (
@@ -1996,33 +2043,29 @@ function UploadPanel({
         <div className="upload-actions">
           <Button
             onClick={() => void processUploads()}
-            disabled={busy || !readyToProcess || uploads?.processing.status === 'running'}
+            disabled={busy || !readyToProcess || currentRun?.status === 'running'}
           >
             {migrationMode === 'semantic_model' ? 'Propose semantic groups' : 'Run inventory'}
           </Button>
           <span>
-            {!uploads || uploads.processing.status === 'idle'
+            {!currentRun
               ? migrationMode === 'semantic_model'
                 ? 'Starts the Propose semantic groups Job. You review the proposed groups in step 2; nothing is created yet.'
                 : 'Starts the inventory Job, then you review groups and mappings.'
-              : uploads.processing.message}
-            {uploads?.processing.runUrl ? (
+              : currentRun.message}
+            {currentRun?.runUrl ? (
               <>
                 {' '}
-                <a className="job-run-link" href={uploads.processing.runUrl} target="_blank" rel="noreferrer">
+                <a className="job-run-link" href={currentRun.runUrl} target="_blank" rel="noreferrer">
                   View Job run
                   <ExternalLink aria-hidden="true" />
                 </a>
               </>
             ) : null}
           </span>
-          {uploads?.processing.status === 'complete' ? (
+          {currentRun?.status === 'complete' ? (
             migrationMode === 'semantic_model' ? (
-              <Button
-                onClick={() => onBrowseRuns(uploads.processing.runId ? String(uploads.processing.runId) : undefined)}
-              >
-                Review semantic run
-              </Button>
+              <Button onClick={() => onBrowseRuns(String(currentRun.runId))}>Review semantic run</Button>
             ) : (
               <Button onClick={onReview}>Review groups</Button>
             )
