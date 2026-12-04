@@ -581,7 +581,6 @@ Use Genie Code for interpretation, mapping proposals, and dashboard generation. 
 
 ```text
 <migration-slug>/
-  _uploads.json
   inputs/{workbooks,mappings}/
   control/target-metadata.json
   inventory/

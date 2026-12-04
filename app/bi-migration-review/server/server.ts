@@ -8,6 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Request, Response } from 'express';
 import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
+import { INPUT_FOLDERS, inputFilesInFolder } from './migration-inputs';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
 import {
@@ -581,8 +582,6 @@ await createApp({
       const inputsRelativeRoot = () =>
         activeMigrationMode === 'semantic_model' ? activeMigrationName : `${activeMigrationName}/inputs`;
       const inputsRoot = (root: string) => `${root}/${inputsRelativeRoot()}`;
-      // The App's list of uploaded files; the workflow reads only datasources/ and mappings/.
-      const uploadManifestPath = (root: string) => `${migrationRoot(root)}/_uploads.json`;
       const slugify = (value: string) =>
         value
           .toLowerCase()
@@ -602,21 +601,22 @@ await createApp({
         const directoryName = hasCollision ? `${baseName}-${group.coverage_signature.slice(0, 6)}` : baseName;
         return `${migrationRoot(root)}/groups/${slugify(directoryName) || groupId}`;
       };
-      const readUploadManifest = async (request: Request, root: string) => {
+      // List the input folders themselves, so files added or deleted outside the App show up as they are.
+      const listMigrationInputs = async (request: Request, root: string) => {
         if (!root) return [];
-        return volumeHandle(request)
-          .read(uploadManifestPath(root))
-          .then(
-            (contents) =>
-              JSON.parse(contents) as Array<{
-                name: string;
-                sizeBytes: number;
-                status: string;
-                kind: string;
-                volumePath: string;
-              }>
-          )
-          .catch(() => []);
+        const volume = volumeHandle(request);
+        // Semantic-model uploads put workbooks in datasources/, so only dashboard mode has a workbooks/ folder.
+        const folders = INPUT_FOLDERS.filter(
+          ({ folder }) => folder !== 'workbooks' || activeMigrationMode !== 'semantic_model'
+        );
+        const listings = await Promise.all(
+          folders.map(async (folder) => {
+            const folderPath = `${inputsRoot(root)}/${folder.folder}`;
+            const entries = await volume.list(folderPath).catch(() => []);
+            return inputFilesInFolder(folderPath, folder, entries);
+          })
+        );
+        return listings.flat();
       };
       app.post('/api/migration-context', (request, response) => {
         const parsed = z.object({ name: migrationNameSchema, mode: migrationModeSchema }).safeParse(request.body);
@@ -713,7 +713,7 @@ await createApp({
           typeof request.query.volume === 'string' ? volumePathFromName(request.query.volume) : '';
         const selectedVolume = requestedVolume || activeVolumeRoot;
         if (selectedVolume) activeVolumeRoot = selectedVolume;
-        const files = await readUploadManifest(request, selectedVolume);
+        const files = await listMigrationInputs(request, selectedVolume);
         const namespaces = new Map<string, { catalog: string; schema: string }>();
         for (const file of files.filter((item) => item.kind === 'Mapping evidence')) {
           const contents = await volumeHandle(request)
@@ -729,7 +729,8 @@ await createApp({
           if (runResult.ok) {
             const lifeCycleState = String(runResult.data.state?.life_cycle_state ?? '');
             const resultState = String(runResult.data.state?.result_state ?? '');
-            if (lifeCycleState === 'TERMINATED') {
+            // A failed serverless task ends the run in INTERNAL_ERROR, not TERMINATED.
+            if (['TERMINATED', 'SKIPPED', 'INTERNAL_ERROR'].includes(lifeCycleState)) {
               processingStatus = resultState === 'SUCCESS' ? 'complete' : 'failed';
               processingMessage =
                 resultState === 'SUCCESS'
@@ -1595,7 +1596,7 @@ await createApp({
           return;
         }
         try {
-          const record = (await readUploadManifest(request, activeVolumeRoot)).find((item) => item.name === fileName);
+          const record = (await listMigrationInputs(request, activeVolumeRoot)).find((item) => item.name === fileName);
           if (!record) throw new Error('Mapping evidence was not found.');
           const content = await volumeHandle(request).read(record.volumePath);
           response.json({ name: fileName, content });
@@ -1845,7 +1846,7 @@ await createApp({
           const contextFileName = 'importbi-prompt.md';
           const selectedVolume = activeVolumeRoot;
           if (!selectedVolume) throw new Error('Choose a Unity Catalog Volume before preparing the import.');
-          const uploadedFiles = await readUploadManifest(request, selectedVolume);
+          const uploadedFiles = await listMigrationInputs(request, selectedVolume);
           const workbookPaths = uploadedFiles
             .filter((file) => file.kind === 'Tableau workbook')
             .map((file) => file.volumePath);
@@ -2579,18 +2580,6 @@ await createApp({
         const volume = volumeHandle(request);
         await volume.upload(`${selectedVolume}/${volumeRelativePath}`, contents, { overwrite: true });
         activeVolumeRoot = selectedVolume;
-        const uploadedFiles = await readUploadManifest(request, selectedVolume);
-        const record = {
-          name: storageFileName,
-          sizeBytes: contents.length,
-          status: 'uploaded',
-          kind: isDashboardAsset ? 'Tableau workbook' : isDatasourceAsset ? 'Tableau datasource' : 'Mapping evidence',
-          volumePath: `${selectedVolume}/${volumeRelativePath}`,
-        };
-        const nextFiles = [...uploadedFiles.filter((item) => item.name !== storageFileName), record];
-        await volume.upload(uploadManifestPath(selectedVolume), JSON.stringify(nextFiles, null, 2), {
-          overwrite: true,
-        });
         response.status(201).json({
           name: storageFileName,
           originalName: fileName,
@@ -2620,7 +2609,7 @@ await createApp({
           ? volumePathFromName(parsedRequest.data.volume)
           : activeVolumeRoot || volumeRootFromPath(parsedRequest.data.datasourcePath);
         activeMigrationMode = parsedRequest.data.mode;
-        const files = await readUploadManifest(request, selectedVolume);
+        const files = await listMigrationInputs(request, selectedVolume);
         if (parsedRequest.data.inputMethod === 'upload' && files.length === 0) {
           response.status(400).json({
             error:
