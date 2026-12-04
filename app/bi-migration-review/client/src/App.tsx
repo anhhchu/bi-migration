@@ -29,7 +29,7 @@ import {
 import { HomePage } from './HomePage';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
-import { catalogExplorerUrl } from '@/lib/catalog-links';
+import { catalogExplorerUrl, catalogExplorerVolumeUrl } from '@/lib/catalog-links';
 import { isOneOf, isString, readPersistedValue, usePersistentState, writePersistedValue } from '@/lib/persistent-state';
 import {
   Alert,
@@ -1448,7 +1448,9 @@ function UploadPanel({
   );
 
   const migrationNameSynced = useRef(false);
+  const workspaceUrl = useWorkspaceUrl();
   const allFiles = uploads?.files ?? [];
+  const uploadVolumeUrl = catalogExplorerVolumeUrl(workspaceUrl, uploads?.uploadDestination?.fullName);
   const modeFiles = allFiles.filter((file) =>
     migrationMode === 'semantic_model'
       ? file.kind === 'Tableau datasource' || file.kind === 'Mapping evidence'
@@ -1687,6 +1689,11 @@ function UploadPanel({
                   ? `/Volumes/${selectedVolume.split('.').join('/')}/${migrationName || 'migration-name'}/`
                   : 'Loading authorized Volume…'}
               </code>
+              {uploadVolumeUrl ? (
+                <a className="job-run-link" href={uploadVolumeUrl} target="_blank" rel="noreferrer">
+                  Open Volume in Catalog Explorer <ExternalLink aria-hidden="true" />
+                </a>
+              ) : null}
             </div>
           </div>
         ) : null}

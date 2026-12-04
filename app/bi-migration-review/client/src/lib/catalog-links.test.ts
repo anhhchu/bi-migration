@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogExplorerUrl } from './catalog-links';
+import { catalogExplorerUrl, catalogExplorerVolumeUrl } from './catalog-links';
 
 describe('catalogExplorerUrl', () => {
   it('links a three-part name to Catalog Explorer', () => {
@@ -18,5 +18,19 @@ describe('catalogExplorerUrl', () => {
     expect(catalogExplorerUrl(null, 'a.b.c')).toBeNull();
     expect(catalogExplorerUrl('https://w.example', 'a.b')).toBeNull();
     expect(catalogExplorerUrl('https://w.example', undefined)).toBeNull();
+  });
+});
+
+describe('catalogExplorerVolumeUrl', () => {
+  it('links a three-part Volume name to its Catalog Explorer page', () => {
+    expect(catalogExplorerVolumeUrl('https://w.example/', 'main.raw.tableau_inputs')).toBe(
+      'https://w.example/explore/data/volumes/main/raw/tableau_inputs'
+    );
+  });
+
+  it('returns null when the workspace or name is unusable', () => {
+    expect(catalogExplorerVolumeUrl(null, 'a.b.c')).toBeNull();
+    expect(catalogExplorerVolumeUrl('https://w.example', '/Volumes/a/b/c')).toBeNull();
+    expect(catalogExplorerVolumeUrl('https://w.example', undefined)).toBeNull();
   });
 });

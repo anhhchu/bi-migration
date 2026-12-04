@@ -2222,6 +2222,10 @@ button,
   font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
+.upload-destination__path .job-run-link {
+  justify-self: start;
+  font-size: 0.75rem;
+}
 .upload-dropzone__actions {
   justify-content: flex-start;
 }
