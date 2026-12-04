@@ -29,7 +29,7 @@ import {
 import { HomePage } from './HomePage';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
-import { catalogExplorerUrl, catalogExplorerVolumeUrl } from '@/lib/catalog-links';
+import { catalogExplorerUrl, catalogExplorerVolumeUrl, volumeNameFromPath } from '@/lib/catalog-links';
 import { isOneOf, isString, readPersistedValue, usePersistentState, writePersistedValue } from '@/lib/persistent-state';
 import {
   Alert,
@@ -1440,7 +1440,9 @@ function UploadPanel({
   );
   const [datasourcePath, setDatasourcePath] = usePersistentState('datasource-path', '', isString);
   const [mappingPath, setMappingPath] = usePersistentState('mapping-path', '', isString);
-  const [inspectedInputRoot, setInspectedInputRoot] = useState('');
+  const [inspectedInput, setInspectedInput] = useState<{ datasourceCount: number; mappingFiles: string[] } | null>(
+    null
+  );
   const [mappingPreview, setMappingPreview] = useState<{ name: string; content: string } | null>(null);
   const previewRows = useMemo(
     () => (mappingPreview?.name.toLowerCase().endsWith('.csv') ? parseCsv(mappingPreview.content) : []),
@@ -1451,6 +1453,8 @@ function UploadPanel({
   const workspaceUrl = useWorkspaceUrl();
   const allFiles = uploads?.files ?? [];
   const uploadVolumeUrl = catalogExplorerVolumeUrl(workspaceUrl, uploads?.uploadDestination?.fullName);
+  const datasourceVolumeUrl = catalogExplorerVolumeUrl(workspaceUrl, volumeNameFromPath(datasourcePath));
+  const mappingVolumeUrl = catalogExplorerVolumeUrl(workspaceUrl, volumeNameFromPath(mappingPath));
   const modeFiles = allFiles.filter((file) =>
     migrationMode === 'semantic_model'
       ? file.kind === 'Tableau datasource' || file.kind === 'Mapping evidence'
@@ -1461,7 +1465,7 @@ function UploadPanel({
   const hasTableMapping = allFiles.some((file) => isTableMappingFile(file.name));
   const readyToProcess =
     inputMethod === 'volume'
-      ? Boolean(inspectedInputRoot)
+      ? inspectedInput !== null
       : migrationMode === 'semantic_model'
         ? datasourceCount > 0 && hasTableMapping
         : allFiles.some((file) => file.kind === 'Tableau workbook');
@@ -1516,16 +1520,17 @@ function UploadPanel({
   const inspectVolumeInputs = async () => {
     setBusy(true);
     setUploadError(null);
-    setInspectedInputRoot('');
+    setInspectedInput(null);
     try {
       const response = await fetch('/api/volume-inputs/inspect', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ datasourcePath, mappingPath }),
       });
-      const payload = (await response.json()) as { inputRoot?: string; error?: string };
-      if (!response.ok || !payload.inputRoot) throw new Error(payload.error ?? 'Could not inspect Volume inputs.');
-      setInspectedInputRoot(payload.inputRoot);
+      const payload = (await response.json()) as { datasourceCount?: number; mappingFiles?: string[]; error?: string };
+      if (!response.ok || !payload.datasourceCount)
+        throw new Error(payload.error ?? 'Could not inspect Volume inputs.');
+      setInspectedInput({ datasourceCount: payload.datasourceCount, mappingFiles: payload.mappingFiles ?? [] });
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : 'Could not inspect Volume inputs.');
     } finally {
@@ -1640,7 +1645,7 @@ function UploadPanel({
                 onMigrationModeChange(nextMode);
                 if (nextMode === 'dashboard') setInputMethod('upload');
                 setSelectedFiles([]);
-                setInspectedInputRoot('');
+                setInspectedInput(null);
               }}
             >
               <option value="semantic_model">Migrate semantic model only</option>
@@ -1658,7 +1663,7 @@ function UploadPanel({
               value={inputMethod}
               onChange={(event) => {
                 setInputMethod(event.target.value as 'upload' | 'volume');
-                setInspectedInputRoot('');
+                setInspectedInput(null);
               }}
             >
               <option value="upload">Upload files</option>
@@ -1690,7 +1695,7 @@ function UploadPanel({
                   : 'Loading authorized Volume…'}
               </code>
               {uploadVolumeUrl ? (
-                <a className="job-run-link" href={uploadVolumeUrl} target="_blank" rel="noreferrer">
+                <a className="job-run-link volume-link" href={uploadVolumeUrl} target="_blank" rel="noreferrer">
                   Open Volume in Catalog Explorer <ExternalLink aria-hidden="true" />
                 </a>
               ) : null}
@@ -1773,42 +1778,68 @@ function UploadPanel({
               <div>
                 <h3>Use existing Unity Catalog files</h3>
                 <p>
-                  Paste the input folder (or its datasources subfolder) and the mapping file. Both must be in the same
-                  input folder.
+                  Point to your Tableau files and your table mapping wherever they are in Unity Catalog. Nothing is
+                  copied.
                 </p>
               </div>
             </div>
-            <label>
-              Input folder or datasources folder
-              <input
-                value={datasourcePath}
-                onChange={(event) => {
-                  setDatasourcePath(event.target.value);
-                  setInspectedInputRoot('');
-                }}
-                placeholder="/Volumes/catalog/schema/volume/project"
-              />
-            </label>
-            <label>
-              Mapping folder or file
-              <input
-                value={mappingPath}
-                onChange={(event) => {
-                  setMappingPath(event.target.value);
-                  setInspectedInputRoot('');
-                }}
-                placeholder="/Volumes/catalog/schema/volume/project/mappings/table-mapping.yaml"
-              />
-            </label>
+            <div className="volume-input-card__field">
+              <label>
+                Datasource folder
+                <input
+                  value={datasourcePath}
+                  onChange={(event) => {
+                    setDatasourcePath(event.target.value);
+                    setInspectedInput(null);
+                  }}
+                  placeholder="/Volumes/catalog/schema/volume/tableau"
+                />
+              </label>
+              <small>.tds, .tdsx, .twb, and .twbx files in this folder and its subfolders are read.</small>
+              {datasourceVolumeUrl ? (
+                <a className="job-run-link volume-link" href={datasourceVolumeUrl} target="_blank" rel="noreferrer">
+                  Open Volume in Catalog Explorer <ExternalLink aria-hidden="true" />
+                </a>
+              ) : null}
+            </div>
+            <div className="volume-input-card__field">
+              <label>
+                Table mapping file or folder
+                <input
+                  value={mappingPath}
+                  onChange={(event) => {
+                    setMappingPath(event.target.value);
+                    setInspectedInput(null);
+                  }}
+                  placeholder="/Volumes/catalog/schema/volume/docs/table-mapping.yaml"
+                />
+              </label>
+              <small>A YAML, JSON, or CSV file. For a folder, every such file in it is merged.</small>
+              {mappingVolumeUrl && mappingVolumeUrl !== datasourceVolumeUrl ? (
+                <a className="job-run-link volume-link" href={mappingVolumeUrl} target="_blank" rel="noreferrer">
+                  Open Volume in Catalog Explorer <ExternalLink aria-hidden="true" />
+                </a>
+              ) : null}
+            </div>
             <div className="volume-input-card__action">
               <Button
                 variant="outline"
                 onClick={() => void inspectVolumeInputs()}
-                disabled={busy || !datasourcePath || !mappingPath}
+                disabled={busy || !datasourcePath.trim() || !mappingPath.trim()}
               >
                 Inspect paths
               </Button>
-              {inspectedInputRoot ? <span>Ready: {inspectedInputRoot}</span> : <span>No files are copied.</span>}
+              {inspectedInput ? (
+                <span>
+                  Ready: {inspectedInput.datasourceCount} Tableau{' '}
+                  {inspectedInput.datasourceCount === 1 ? 'file' : 'files'} and{' '}
+                  {inspectedInput.mappingFiles.length === 1
+                    ? inspectedInput.mappingFiles[0]
+                    : `${inspectedInput.mappingFiles.length} table mappings`}
+                </span>
+              ) : (
+                <span>No files are copied.</span>
+              )}
             </div>
           </div>
         )}

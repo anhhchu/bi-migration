@@ -2222,7 +2222,11 @@ button,
   font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
-.upload-destination__path .job-run-link {
+.volume-input-card__field {
+  display: grid;
+  gap: var(--db-space-xs);
+}
+.volume-link {
   justify-self: start;
   font-size: 0.75rem;
 }

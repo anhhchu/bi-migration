@@ -213,8 +213,8 @@ def main() -> None:
 
     print("\n✔ Installed.")
     print(f"  App: {app.get('url', 'see Compute → Apps in your workspace')}")
-    print(f"  Put Tableau files in a Volume folder with datasources/ and mappings/table-mapping.yaml,")
-    print(f"  or upload them in the App. Give App users READ VOLUME on {output_volume}.")
+    print("  Upload Tableau files and a table mapping in the App, or point it to files already in any Volume.")
+    print(f"  Give App users READ VOLUME on {output_volume}.")
 
 
 if __name__ == "__main__":

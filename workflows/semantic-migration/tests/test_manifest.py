@@ -75,3 +75,21 @@ def test_resolve_run_root_rejects_ambiguous_run_ids(tmp_path: Path):
 
     with pytest.raises(ValueError, match="ambiguous"):
         resolve_run_root(tmp_path, "123")
+
+
+def test_manifest_records_separate_datasource_and_mapping_paths():
+    # The Job passes an empty input_volume_path when the two paths are given separately.
+    manifest = build_workflow_manifest(
+        workflow_run_id="790",
+        job_run_id="790",
+        input_volume_path="",
+        datasources_path="/Volumes/main/raw/tableau/exports",
+        mappings_path="/Volumes/main/ref/docs/table-mapping.yaml",
+        config=config(),
+        created_at="2026-11-24T01:20:15Z",
+    )
+    assert manifest["input"] == {
+        "input_volume_path": "/Volumes/main/raw/tableau/exports",
+        "datasources_path": "/Volumes/main/raw/tableau/exports",
+        "mappings_path": "/Volumes/main/ref/docs/table-mapping.yaml",
+    }

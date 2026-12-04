@@ -233,3 +233,39 @@ def test_workbook_with_a_dtd_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="prohibited XML declaration"):
         _discover(tmp_path, datasources)
+
+
+def test_discovery_reads_a_single_mapping_file_kept_outside_mappings(tmp_path):
+    datasources = tmp_path / "exports"
+    datasources.mkdir()
+    shutil.copy2(_sample_tds(), datasources / "Superstore.tds")
+    mapping = tmp_path / "docs" / "table-mapping.yaml"
+    mapping.parent.mkdir()
+    mapping.write_text("tables: []\n", encoding="utf-8")
+    (mapping.parent / "notes.yaml").write_text("tables: []\n", encoding="utf-8")
+
+    inventory = discover_inputs(
+        datasources_path=datasources,
+        mappings_path=mapping,
+        extraction_root=tmp_path / "extracted",
+        workflow_run_id="run-123",
+    )
+
+    assert [item["path"] for item in inventory["mapping_files"]] == [mapping.as_posix()]
+    assert inventory["mappings_path"] == mapping.as_posix()
+
+
+def test_discovery_rejects_a_mapping_file_of_an_unsupported_type(tmp_path):
+    datasources = tmp_path / "exports"
+    datasources.mkdir()
+    shutil.copy2(_sample_tds(), datasources / "Superstore.tds")
+    mapping = tmp_path / "table-mapping.md"
+    mapping.write_text("# tables\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be a .yaml, .yml, .json, or .csv file"):
+        discover_inputs(
+            datasources_path=datasources,
+            mappings_path=mapping,
+            extraction_root=tmp_path / "extracted",
+            workflow_run_id="run-123",
+        )

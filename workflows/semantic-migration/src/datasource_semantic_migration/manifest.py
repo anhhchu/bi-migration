@@ -56,12 +56,16 @@ def build_workflow_manifest(
     input_volume_path: str,
     config: WorkflowConfig,
     created_at: str | None = None,
+    datasources_path: str = "",
+    mappings_path: str = "",
 ) -> dict[str, Any]:
     if not workflow_run_id.strip():
         raise ValueError("workflow_run_id is required")
     if not job_run_id.strip():
         raise ValueError("job_run_id is required")
-    input_contract = InputContract.create(input_volume_path)
+    input_contract = InputContract.create(
+        input_volume_path, datasources_path=datasources_path, mappings_path=mappings_path
+    )
     timestamp = format_utc_timestamp(parse_utc_timestamp(created_at) if created_at else datetime.now(timezone.utc))
     run_folder_name = build_run_folder_name(workflow_run_id, timestamp)
     run_root = f"{config.output_volume_path}/runs/{run_folder_name}"

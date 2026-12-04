@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogExplorerUrl, catalogExplorerVolumeUrl } from './catalog-links';
+import { catalogExplorerUrl, catalogExplorerVolumeUrl, volumeNameFromPath } from './catalog-links';
 
 describe('catalogExplorerUrl', () => {
   it('links a three-part name to Catalog Explorer', () => {
@@ -32,5 +32,20 @@ describe('catalogExplorerVolumeUrl', () => {
     expect(catalogExplorerVolumeUrl(null, 'a.b.c')).toBeNull();
     expect(catalogExplorerVolumeUrl('https://w.example', '/Volumes/a/b/c')).toBeNull();
     expect(catalogExplorerVolumeUrl('https://w.example', undefined)).toBeNull();
+  });
+});
+
+describe('volumeNameFromPath', () => {
+  it('reads the Volume of a folder or file path', () => {
+    expect(volumeNameFromPath(' /Volumes/main/raw/tableau_inputs/sales-q4/datasources ')).toBe(
+      'main.raw.tableau_inputs'
+    );
+    expect(volumeNameFromPath('/Volumes/main/raw/tableau_inputs')).toBe('main.raw.tableau_inputs');
+  });
+
+  it('returns null for a path outside a Volume', () => {
+    expect(volumeNameFromPath('/Volumes/main/raw')).toBeNull();
+    expect(volumeNameFromPath('dbfs:/tmp/inputs')).toBeNull();
+    expect(volumeNameFromPath('')).toBeNull();
   });
 });

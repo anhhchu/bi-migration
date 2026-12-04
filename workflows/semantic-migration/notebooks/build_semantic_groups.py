@@ -37,7 +37,7 @@ datasource_ir_index = json.loads(datasource_ir_index_path.read_text(encoding="ut
 metric_ir_index = json.loads(metric_ir_index_path.read_text(encoding="utf-8"))
 mapping_files = [item["path"] for item in inventory["mapping_files"]]
 if not mapping_files:
-    raise ValueError("No table mapping found. Add a YAML, JSON, or CSV file to the input folder's mappings/ directory.")
+    raise ValueError(f"No table mapping found at {inventory['mappings_path']}. Add a YAML, JSON, or CSV table mapping there.")
 # Merge every mapping file into one normalized document that Genie and later steps read.
 mapping_path = internal_root / "table-mapping.normalized.yaml"
 mapping_path.write_text(yaml.safe_dump(load_table_mapping(mapping_files), sort_keys=False), encoding="utf-8")

@@ -7,8 +7,13 @@ import { parse as parseYaml } from 'yaml';
 import { stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Request, Response } from 'express';
-import { MAPPING_FILE, semanticInputRoot } from './semantic-input';
-import { INPUT_FOLDERS, inputFilesInFolder } from './migration-inputs';
+import {
+  INPUT_FOLDERS,
+  MAPPINGS_FOLDER,
+  MAPPING_FILE,
+  countTableauFiles,
+  inputFilesInFolder,
+} from './migration-inputs';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
 import {
@@ -483,9 +488,14 @@ await createApp({
         },
         semantic_proposal: {
           params: z.object({
-            job_parameters: z.object({
-              input_volume_path: z.string().startsWith('/Volumes/'),
-            }),
+            // One input folder holding datasources/ and mappings/, or the two paths separately.
+            job_parameters: z.union([
+              z.object({ input_volume_path: z.string().startsWith('/Volumes/') }),
+              z.object({
+                datasources_path: z.string().startsWith('/Volumes/'),
+                mappings_path: z.string().startsWith('/Volumes/'),
+              }),
+            ]),
           }),
         },
         semantic_migration: {
@@ -810,68 +820,46 @@ await createApp({
 
       app.post('/api/volume-inputs/inspect', async (request, response) => {
         const parsed = z
-          .object({
-            datasourcePath: absoluteVolumePathSchema,
-            mappingPath: absoluteVolumePathSchema,
-          })
+          .object({ datasourcePath: absoluteVolumePathSchema, mappingPath: absoluteVolumePathSchema })
           .safeParse(request.body);
         if (!parsed.success) {
-          response
-            .status(400)
-            .json({ error: parsed.error.issues[0]?.message ?? 'Enter valid Unity Catalog Volume paths.' });
+          response.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Enter Unity Catalog Volume paths.' });
           return;
         }
-        try {
-          const inputRoot = semanticInputRoot(parsed.data.datasourcePath, parsed.data.mappingPath);
-          const volume = volumeHandle(request);
-          const normalizedMappingPath = normalizeVolumePath(parsed.data.mappingPath);
-          const mappingDirectory = MAPPING_FILE.test(normalizedMappingPath)
-            ? normalizedMappingPath.slice(0, normalizedMappingPath.lastIndexOf('/'))
-            : normalizedMappingPath;
-          // List folders instead of exists(): exists() does not report directories.
-          const [datasourceEntries, mappingEntries] = await Promise.all([
-            volume.list(`${inputRoot}/datasources`).catch(() => null),
-            volume.list(mappingDirectory).catch(() => null),
-          ]);
-          const entryName = (entry: { path?: string; name?: string }) =>
-            entry.name ?? (entry.path ?? '').split('/').pop() ?? '';
-          const datasourceCount = (datasourceEntries ?? []).filter((entry) =>
-            /\.(tdsx?|twbx?)$/i.test(entryName(entry))
-          ).length;
-          if (!datasourceEntries || datasourceCount === 0) {
-            response.status(404).json({
-              error: datasourceEntries
-                ? `${inputRoot}/datasources contains no .tds, .tdsx, .twb, or .twbx files.`
-                : `No datasources folder found at ${inputRoot}/datasources, or the App cannot read it.`,
-            });
-            return;
-          }
-          const mappingNames = (mappingEntries ?? []).map(entryName);
-          const requestedMappingFile = MAPPING_FILE.test(normalizedMappingPath)
-            ? normalizedMappingPath.split('/').pop()
-            : null;
-          const hasSupportedMapping = requestedMappingFile
-            ? mappingNames.includes(requestedMappingFile)
-            : mappingNames.some((name) => MAPPING_FILE.test(name));
-          if (!mappingEntries || !hasSupportedMapping) {
-            response.status(404).json({
-              error: requestedMappingFile
-                ? `${normalizedMappingPath} was not found, or the App cannot read it.`
-                : `${mappingDirectory} must contain at least one .yaml, .yml, .json, or .csv mapping file.`,
-            });
-            return;
-          }
-          response.json({
-            status: 'ready',
-            inputRoot,
-            datasourcePath: `${inputRoot}/datasources`,
-            mappingPath: normalizeVolumePath(parsed.data.mappingPath),
-          });
-        } catch (error) {
-          response
-            .status(400)
-            .json({ error: error instanceof Error ? error.message : 'Could not validate input paths.' });
+        const datasourcesPath = normalizeVolumePath(parsed.data.datasourcePath);
+        const mappingPath = normalizeVolumePath(parsed.data.mappingPath);
+        const mappingIsFile = MAPPING_FILE.test(mappingPath);
+        const mappingFolder = mappingIsFile ? mappingPath.slice(0, mappingPath.lastIndexOf('/')) : mappingPath;
+        const volume = volumeHandle(request);
+        // List folders instead of exists(): exists() does not report directories.
+        const [datasourceCount, mappingEntries] = await Promise.all([
+          countTableauFiles((folder) => volume.list(folder), datasourcesPath),
+          volume.list(mappingFolder).catch(() => null),
+        ]);
+        const tableMappings = inputFilesInFolder(mappingFolder, MAPPINGS_FOLDER, mappingEntries ?? []).filter(
+          (file) => MAPPING_FILE.test(file.name) && (!mappingIsFile || file.volumePath === mappingPath)
+        );
+        const problem =
+          datasourceCount === null
+            ? `${datasourcesPath} was not found, or the App cannot read it. Enter the folder that holds your Tableau files.`
+            : datasourceCount === 0
+              ? `${datasourcesPath} and its subfolders have no .tds, .tdsx, .twb, or .twbx files.`
+              : tableMappings.length > 0
+                ? null
+                : mappingIsFile || !mappingEntries
+                  ? `${mappingPath} was not found, or the App cannot read it.`
+                  : `${mappingPath} has no table mapping. Enter a YAML, JSON, or CSV file, or a folder that holds one.`;
+        if (problem) {
+          response.status(404).json({ error: problem });
+          return;
         }
+        response.json({
+          status: 'ready',
+          datasourcesPath,
+          mappingPath,
+          datasourceCount,
+          mappingFiles: tableMappings.map((file) => file.name),
+        });
       });
 
       app.get('/api/semantic-runs', async (request, response) => {
@@ -2634,30 +2622,24 @@ await createApp({
               return;
             }
           }
-          let inputRoot = inputsRoot(selectedVolume);
+          let jobParameters: { input_volume_path: string } | { datasources_path: string; mappings_path: string } = {
+            input_volume_path: inputsRoot(selectedVolume),
+          };
           if (parsedRequest.data.inputMethod === 'volume') {
+            // Existing files stay where they are: the workflow reads the datasource folder and the mapping directly.
             const paths = z
-              .object({
-                datasourcePath: absoluteVolumePathSchema,
-                mappingPath: absoluteVolumePathSchema,
-              })
+              .object({ datasourcePath: absoluteVolumePathSchema, mappingPath: absoluteVolumePathSchema })
               .safeParse(parsedRequest.data);
             if (!paths.success) {
               response.status(400).json({ error: paths.error.issues[0]?.message ?? 'Enter valid Volume input paths.' });
               return;
             }
-            try {
-              inputRoot = semanticInputRoot(paths.data.datasourcePath, paths.data.mappingPath);
-            } catch (error) {
-              response
-                .status(400)
-                .json({ error: error instanceof Error ? error.message : 'Invalid semantic input paths.' });
-              return;
-            }
+            jobParameters = {
+              datasources_path: normalizeVolumePath(paths.data.datasourcePath),
+              mappings_path: normalizeVolumePath(paths.data.mappingPath),
+            };
           }
-          const jobResult = await appkit.jobs('semantic_proposal').runNow({
-            job_parameters: { input_volume_path: inputRoot },
-          });
+          const jobResult = await appkit.jobs('semantic_proposal').runNow({ job_parameters: jobParameters });
           if (!jobResult.ok || !jobResult.data.run_id) {
             processingStatus = 'failed';
             processingMessage = 'Semantic grouping Job submission failed.';

@@ -11,6 +11,8 @@ from datasource_semantic_migration.notebook_results import format_notebook_resul
 
 for widget_name in (
     "input_volume_path",
+    "datasources_path",
+    "mappings_path",
     "workflow_run_id",
     "job_run_id",
     "job_start_time",
@@ -39,6 +41,8 @@ manifest = build_workflow_manifest(
     workflow_run_id=dbutils.widgets.get("workflow_run_id"),
     job_run_id=dbutils.widgets.get("job_run_id"),
     input_volume_path=dbutils.widgets.get("input_volume_path"),
+    datasources_path=dbutils.widgets.get("datasources_path"),
+    mappings_path=dbutils.widgets.get("mappings_path"),
     config=config,
     created_at=dbutils.widgets.get("job_start_time").strip() or None,
 )

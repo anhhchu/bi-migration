@@ -7,7 +7,12 @@ resources:
         aidevkit_project: bi-migration-workbench
       max_concurrent_runs: 10
       parameters:
+        # Pass input_volume_path (a folder holding datasources/ and mappings/), or both of the next two.
         - name: input_volume_path
+          default: ''
+        - name: datasources_path
+          default: ''
+        - name: mappings_path
           default: ''
       tasks:
         - task_key: inventory_inputs
@@ -15,6 +20,8 @@ resources:
             notebook_path: ../notebooks/inventory_inputs.py
             base_parameters:
               input_volume_path: '{{job.parameters.input_volume_path}}'
+              datasources_path: '{{job.parameters.datasources_path}}'
+              mappings_path: '{{job.parameters.mappings_path}}'
               workflow_run_id: '{{job.run_id}}'
               job_run_id: '{{job.run_id}}'
               job_start_time: '{{job.start_time.iso_datetime}}'

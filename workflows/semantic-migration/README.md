@@ -151,6 +151,8 @@ Provide one Unity Catalog Volume folder with this contract:
     *.yaml | *.yml | *.json | *.csv
 ```
 
+Files already elsewhere in a Volume can stay in place: pass `datasources_path` (the folder holding the Tableau files; subfolders are searched) and `mappings_path` (one mapping file, or a folder of them) instead of `input_volume_path`.
+
 Any file name works, and several mapping files are merged. Each entry needs a Tableau source table and a Databricks target table (`catalog.schema.table`); key and column names are flexible, and `version` is optional. See the App's Mapping guide for examples.
 
 The mapping should identify the physical Databricks tables corresponding to Tableau source tables. Add grain, keys, relationships, temporal predicates, current-record filters, and unit conversions when known. See `tests/fixtures/superstore/table-mapping.yaml`.
@@ -178,6 +180,8 @@ databricks bundle run datasource_semantic_orchestrator \
   --profile <profile-name> \
   --params input_volume_path=/Volumes/<catalog>/<schema>/<volume>/<project>
 ```
+
+Or, for files kept elsewhere: `--params datasources_path=/Volumes/.../tableau,mappings_path=/Volumes/.../table-mapping.yaml`.
 
 The proposal Job:
 

@@ -1,3 +1,6 @@
+/** Any YAML, JSON, or CSV file is read as a table mapping; several are merged. */
+export const MAPPING_FILE = /\.(csv|ya?ml|json)$/i;
+
 /** An input file as the Upload page lists it. */
 export type MigrationInputFile = {
   name: string;
@@ -9,12 +12,20 @@ export type MigrationInputFile = {
 
 export type InputFolder = { folder: string; kind: string; pattern: RegExp };
 
+export const DATASOURCES_FOLDER: InputFolder = {
+  folder: 'datasources',
+  kind: 'Tableau datasource',
+  pattern: /\.(tdsx?|twbx?)$/i,
+};
+export const WORKBOOKS_FOLDER: InputFolder = { folder: 'workbooks', kind: 'Tableau workbook', pattern: /\.twbx?$/i };
+export const MAPPINGS_FOLDER: InputFolder = {
+  folder: 'mappings',
+  kind: 'Mapping evidence',
+  pattern: /\.(csv|ya?ml|json|md)$/i,
+};
+
 /** The input folders the workflows read, the files each one uses, and how the Upload page labels them. */
-export const INPUT_FOLDERS: InputFolder[] = [
-  { folder: 'datasources', kind: 'Tableau datasource', pattern: /\.(tdsx?|twbx?)$/i },
-  { folder: 'workbooks', kind: 'Tableau workbook', pattern: /\.twbx?$/i },
-  { folder: 'mappings', kind: 'Mapping evidence', pattern: /\.(csv|ya?ml|json|md)$/i },
-];
+export const INPUT_FOLDERS = [DATASOURCES_FOLDER, WORKBOOKS_FOLDER, MAPPINGS_FOLDER];
 
 type DirectoryEntry = { name?: string; path?: string; is_directory?: boolean; file_size?: number };
 
@@ -32,4 +43,33 @@ export function inputFilesInFolder(
     })
     .filter((file) => pattern.test(file.name))
     .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * Tableau files in a folder and its subfolders, which the workflow also searches, or null if the folder cannot be
+ * listed. It lists at most `folderLimit` folders, so the count for a very large tree is a lower bound.
+ */
+export async function countTableauFiles(
+  list: (folderPath: string) => Promise<DirectoryEntry[]>,
+  root: string,
+  folderLimit = 200
+): Promise<number | null> {
+  const rootEntries = await list(root).catch(() => null);
+  if (!rootEntries) return null;
+  let count = 0;
+  let listed = 1;
+  let level: Array<{ folder: string; entries: DirectoryEntry[] }> = [{ folder: root, entries: rootEntries }];
+  while (level.length > 0) {
+    const subfolders: string[] = [];
+    for (const { folder, entries } of level) {
+      count += inputFilesInFolder(folder, DATASOURCES_FOLDER, entries).length;
+      for (const entry of entries) {
+        if (entry.is_directory) subfolders.push((entry.path ?? `${folder}/${entry.name}`).replace(/\/+$/, ''));
+      }
+    }
+    const next = subfolders.slice(0, Math.max(0, folderLimit - listed));
+    listed += next.length;
+    level = await Promise.all(next.map(async (folder) => ({ folder, entries: await list(folder).catch(() => []) })));
+  }
+  return count;
 }

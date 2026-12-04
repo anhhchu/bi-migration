@@ -223,12 +223,19 @@ def _discover_files(root: Path, suffixes: set[str]) -> list[Path]:
 
 
 def _mapping_inventory(mappings_path: Path) -> list[dict[str, Any]]:
+    """The table mappings at ``mappings_path``: one mapping file, or every mapping file in a folder."""
     if not mappings_path.exists():
         return []
-    if not mappings_path.is_dir():
-        raise NotADirectoryError(f"Mappings path is not a directory: {mappings_path}")
+    if mappings_path.is_file():
+        if mappings_path.suffix.casefold() not in SUPPORTED_MAPPING_SUFFIXES:
+            raise ValueError(f"Table mapping must be a .yaml, .yml, .json, or .csv file: {mappings_path}")
+        candidates = [mappings_path]
+    elif mappings_path.is_dir():
+        candidates = sorted(mappings_path.iterdir(), key=lambda item: item.name.casefold())
+    else:
+        raise NotADirectoryError(f"Mappings path is not a file or directory: {mappings_path}")
     mappings = []
-    for path in sorted(mappings_path.iterdir(), key=lambda item: item.name.casefold()):
+    for path in candidates:
         if (
             path.is_symlink()
             or not path.is_file()
