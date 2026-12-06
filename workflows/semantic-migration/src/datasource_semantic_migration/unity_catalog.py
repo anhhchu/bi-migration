@@ -3,15 +3,22 @@
 Each answer includes a table's columns, comment, and declared keys. The API shows only what the Job's identity may
 read, so a table it cannot read is never proposed. The Databricks SDK client is passed in, so this module imports
 nothing from it and tests use a fake.
+
+The REST answers are read as they come (``client.api_client.do``), not through the SDK's typed classes: an older SDK
+turns a table type it does not know, such as ``METRIC_VIEW``, into ``None``, and a Metric View must never be taken
+for a source table.
 """
 
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 # Errors that mean "not there, or not visible to the Job", by the SDK's error class or its message.
 _MISSING_ERRORS = {"NotFound", "ResourceDoesNotExist", "PermissionDenied", "Unauthenticated", "BadRequest"}
 _MISSING_TEXT = ("NOT_FOUND", "DOES_NOT_EXIST", "does not exist", "PERMISSION_DENIED", "INVALID_PARAMETER_VALUE")
+TABLES_API = "/api/2.1/unity-catalog/tables"
+SCHEMAS_API = "/api/2.1/unity-catalog/schemas"
 
 
 def _missing(error: Exception) -> bool:
@@ -23,34 +30,31 @@ def _plain(name: str) -> str:
     return ".".join(part.strip("`") for part in name.split("."))
 
 
-def _value(item: Any) -> Any:
-    return getattr(item, "value", item)
-
-
-def table_record(info: Any) -> dict[str, Any]:
-    """The parts of a TableInfo that matching and Genie Code use."""
+def table_record(info: dict[str, Any]) -> dict[str, Any]:
+    """The parts of a Unity Catalog table answer that matching and Genie Code use."""
     primary_key: list[str] = []
     foreign_keys = []
-    for constraint in getattr(info, "table_constraints", None) or []:
-        if (primary := getattr(constraint, "primary_key_constraint", None)) is not None:
-            primary_key = list(primary.child_columns or [])
-        if (foreign := getattr(constraint, "foreign_key_constraint", None)) is not None:
+    for constraint in info.get("table_constraints") or []:
+        if primary := constraint.get("primary_key_constraint"):
+            primary_key = list(primary.get("child_columns") or [])
+        if foreign := constraint.get("foreign_key_constraint"):
             foreign_keys.append(
                 {
-                    "columns": list(foreign.child_columns or []),
-                    "references": foreign.parent_table,
-                    "referenced_columns": list(foreign.parent_columns or []),
+                    "columns": list(foreign.get("child_columns") or []),
+                    "references": foreign.get("parent_table"),
+                    "referenced_columns": list(foreign.get("parent_columns") or []),
                 }
             )
     return {
-        "table": info.full_name,
-        "name": info.name,
-        "schema": f"{info.catalog_name}.{info.schema_name}",
-        "table_type": str(_value(getattr(info, "table_type", None)) or ""),
-        "comment": getattr(info, "comment", None),
+        "table": info["full_name"],
+        "name": info.get("name") or info["full_name"].split(".")[-1],
+        "schema": f"{info.get('catalog_name')}.{info.get('schema_name')}",
+        "table_type": str(info.get("table_type") or ""),
+        "comment": info.get("comment"),
         "columns": [
-            {"name": column.name, "type": getattr(column, "type_text", None), "comment": getattr(column, "comment", None)}
-            for column in getattr(info, "columns", None) or []
+            {"name": column["name"], "type": column.get("type_text"), "comment": column.get("comment")}
+            for column in info.get("columns") or []
+            if column.get("name")
         ],
         "primary_key": primary_key,
         "foreign_keys": foreign_keys,
@@ -63,9 +67,12 @@ class UnityCatalog:
     def __init__(self, client: Any) -> None:
         self.client = client
 
+    def _get(self, path: str, query: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.client.api_client.do("GET", path, query=query) or {}
+
     def get_table(self, name: str) -> dict[str, Any] | None:
         try:
-            return table_record(self.client.tables.get(full_name=_plain(name)))
+            return table_record(self._get(f"{TABLES_API}/{quote(_plain(name), safe='')}"))
         except Exception as error:  # noqa: BLE001  (the SDK raises its own error types)
             if _missing(error):
                 return None
@@ -76,7 +83,7 @@ class UnityCatalog:
 
     def schema_exists(self, name: str) -> bool:
         try:
-            self.client.schemas.get(full_name=_plain(name))
+            self._get(f"{SCHEMAS_API}/{quote(_plain(name), safe='')}")
             return True
         except Exception as error:  # noqa: BLE001
             if _missing(error):
@@ -85,12 +92,20 @@ class UnityCatalog:
 
     def list_tables(self, schema: str) -> list[dict[str, Any]]:
         catalog_name, schema_name = _plain(schema).split(".", 1)
+        records: list[dict[str, Any]] = []
+        page_token = None
         try:
-            return [
-                table_record(info)
-                for info in self.client.tables.list(catalog_name=catalog_name, schema_name=schema_name)
-            ]
+            while True:
+                query = {"catalog_name": catalog_name, "schema_name": schema_name, "max_results": 0,
+                         "omit_properties": "true", "omit_username": "true"}
+                if page_token:
+                    query["page_token"] = page_token
+                answer = self._get(TABLES_API, query)
+                records.extend(table_record(info) for info in answer.get("tables") or [] if info.get("full_name"))
+                page_token = answer.get("next_page_token")
+                if not page_token:
+                    return records
         except Exception as error:  # noqa: BLE001
             if _missing(error):
-                return []
+                return records
             raise

@@ -22,7 +22,7 @@ from datasource_semantic_migration.sources.tableau.discovery import discover_inp
 from datasource_semantic_migration.sources.tableau.parser import write_asset_ir_result
 from datasource_semantic_migration.table_mapping import TABLE_LIST_FILE, check_table_mappings, problem_text
 from datasource_semantic_migration.table_matching import OUTCOME_LABELS, match_summary_text, run_table_matching
-from datasource_semantic_migration.unity_catalog import _plain
+from datasource_semantic_migration.unity_catalog import _plain, table_record
 
 
 class CliCatalog:
@@ -37,27 +37,9 @@ class CliCatalog:
         )
         return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
 
-    @staticmethod
-    def _record(info: dict[str, Any]) -> dict[str, Any]:
-        constraints = info.get("table_constraints") or []
-        primary = next(
-            (item["primary_key_constraint"].get("child_columns") or [] for item in constraints if item.get("primary_key_constraint")),
-            [],
-        )
-        return {
-            "table": info["full_name"],
-            "name": info["name"],
-            "schema": f"{info['catalog_name']}.{info['schema_name']}",
-            "table_type": info.get("table_type"),
-            "comment": info.get("comment"),
-            "columns": [{"name": column["name"], "type": column.get("type_text")} for column in info.get("columns") or []],
-            "primary_key": primary,
-            "foreign_keys": [],
-        }
-
     def get_table(self, name: str) -> dict[str, Any] | None:
         info = self._cli("tables", "get", _plain(name))
-        return self._record(info) if info else None
+        return table_record(info) if info else None
 
     def table_exists(self, name: str) -> bool:
         return self.get_table(name) is not None
@@ -67,7 +49,7 @@ class CliCatalog:
 
     def list_tables(self, schema: str) -> list[dict[str, Any]]:
         catalog_name, schema_name = _plain(schema).split(".", 1)
-        return [self._record(info) for info in self._cli("tables", "list", catalog_name, schema_name) or []]
+        return [table_record(info) for info in self._cli("tables", "list", catalog_name, schema_name) or []]
 
 
 def main() -> None:
