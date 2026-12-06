@@ -2,7 +2,7 @@
 
 Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
-Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 2 dropped), not deployed yet. Phases 2–7 are plan only.
+Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 2 dropped), not deployed yet. Phases 2–7 are plan only. **Focus now: step 2 table mapping** (phases 2 and 3: the table list, finding each datasource's tables, and the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
 
 ## The plan in simple steps
 
@@ -32,7 +32,7 @@ Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 
 - Genie Code builds each group's Metric View from its tables, with that grain and key, and decides columns and joins.
 - The number check compares the results with Tableau.
 
-**Step 3: check results and sign off**
+**Step 3: check results and sign off** (decide later: step 3 stays as it is today until then)
 
 - Per Metric View: its release gate, as today (Translation, Contract, Design, Parity, Performance, Certify, each with Pass, Review, Fix, or Not run), how many measures match Tableau, and only the differences automation could not settle, as choice cards.
 - **Repair and recheck** applies the answers and runs the gate again; **Sign off** completes the gate's Certify stage.
@@ -44,7 +44,7 @@ Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 
 2. Table list and automatic table matching, plus the example on the Upload page; grain and business keys worked out in the build.
 3. Step 2 table questions, applied by the migration.
 4. Grouping from Tableau only, group editing in step 2, and reporting a broken proposal instead of failing.
-5. Step 3 cleaned up: results, decisions, sign-off, read-only tables; the Table mapping editor removed.
+5. Decide later: step 3 cleaned up: release gate, results, decisions, sign-off, read-only tables; the Table mapping editor removed.
 6. Extras: row-count checks and a Genie Code suggestion for close calls; table names inside custom SQL.
 
 The sections below are the details.
@@ -256,7 +256,9 @@ Datasources whose tables were found are listed in a folded "Found automatically 
 
 The migration Job builds the groups and tables in the saved decisions: it writes each group's `mapping.yaml` from them (`build_semantic_groups` → `mapping_subset`) and builds as today. Because grouping no longer depends on tables, there is nothing to re-propose: a table choice cannot break a group.
 
-## 9. Step 3: check results and sign off
+## 9. Step 3: check results and sign off (decide later)
+
+**Decide later.** This section and its mockup are a draft to come back to after step 2 table mapping (phases 2 and 3). Until then step 3 stays as it is today: the release gate for each Metric View, the decisions, **Repair and recheck**, and the Table mapping editor. When it is decided, the release gate stays for each Metric View, with all six stages.
 
 Step 3 stays, smaller. Some things are only known after the build: whether the Metric View passes the release gate, whether the numbers match Tableau, which differences automation could not settle, and who vouches for the result. Step 3 keeps those and stops asking about inputs, which step 2 now settles.
 
@@ -280,7 +282,7 @@ Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `tab
 - *Wrong table* (for example, the numbers show the chosen table is an older copy): **Change the table…** opens the step 2 table picker, then **Rebuild this group**.
 - *Databricks setup problems* ("the SQL warehouse could not run the queries") stay in their own card, for whoever manages the workspace.
 
-**Sign off** stays a click, recorded with who and when, even when everything matches. It completes the release gate's Certify stage (today always "Not run"), so a signed-off Metric View shows "✓ Signed off" and Certify passes. It is enabled once no stage says Fix (to confirm, section 14). A rebuild reopens Certify (section 15). The UI is to be reviewed before it is final.
+**Sign off** stays a click, recorded with who and when, even when everything matches. It completes the release gate's Certify stage (today always "Not run"), so a signed-off Metric View shows "✓ Signed off" and Certify passes. It is enabled once no stage says Fix (decide later, section 14). A rebuild reopens Certify (section 15). The UI is to be reviewed before it is final.
 
 **Tables this Metric View reads** (read-only, folded): for each table, its row count, grain sentence, key, versioning and current rows, and the columns the Metric View reads. A **Change** link opens the step 2 table picker, then **Rebuild this group**. Nothing here is a question.
 
@@ -328,7 +330,7 @@ These fix the failed run and are needed by everything above.
 | 2 | Table list reading (section 3), `match_tables` (section 4), hints and notes for Genie Code, grain and business keys worked out in the build as information (section 4.6), the step 3 grain question removed, tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables, and step 3 asks no grain questions |
 | 3 | Step 2 table questions (section 7.2), saved decisions, migration applies them | unclear tables are settled before migrating |
 | 4 | Grouping from Tableau only, group editing in step 2 (section 7.1), broken proposals reported instead of failing | a wrong group is fixed in step 2 without a new Propose run |
-| 5 | Step 3 "Check results and sign off" (section 9): the release gate, results, and decisions per group, Sign off completing Certify, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
+| 5 | **Decide later.** Step 3 "Check results and sign off" (section 9): the release gate, results, and decisions per group, Sign off completing Certify, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
 | 6 | Adding Tableau files to a migration (section 15): only new and changed files are processed, new datasources are placed in existing groups or new ones, only affected groups are rebuilt | adding one workbook does not rebuild or re-ask anything else |
 | 7 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
 
@@ -355,7 +357,7 @@ People add Tableau files to the same migration folder later. Propose then works 
 
 **Why not Auto Loader.** Auto Loader is for streaming data files into Delta tables with a checkpoint of seen files. Here the files are few, are parsed as XML or zip in Python, and the state that matters is which files are in approved groups, not which were seen: a changed file must be processed again, and a removed one must be noticed. The content hashes already in the inventory answer that with one listing. If people want Propose to start on its own when files arrive, a Jobs file arrival trigger on the Volume folder can do it; by default a person starts it, so compute is spent only when asked.
 
-Phase: after phase 5 (it needs step 2 group editing and the step 3 redesign).
+Phase: after phase 5, which is decide later (it needs step 2 group editing and the step 3 redesign).
 
 ## 14. Decided and to confirm
 
@@ -366,12 +368,14 @@ Decided (2026-12-05):
 - Step 2 settles tables only; columns stay with Genie Code and step 3.
 - Grouping uses Tableau only; rule 2 (shared schema) is dropped; step 2 can fix groups.
 - Grain, business keys, and versioning are worked out in the group build when the mapping does not state them. They are information only, never a question: step 2 shows what table metadata says, step 3 shows the full information.
-- Step 3 stays, smaller: the release gate for each Metric View (all six stages, as today), results, decisions automation could not settle, sign-off, and read-only tables; the Table mapping editor is removed.
-- Sign off stays a click and completes the release gate's Certify stage; its UI is to be reviewed.
 
 Recommended, to confirm:
 
 1. **Genie Code and close calls (phase 7):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
 2. **Thresholds:** relative rather than fixed (section 4.4), tuned on the first real migrations.
 3. **Picking another table:** the step 2 dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 7.2).
-4. **When Sign off is enabled:** once no release gate stage says Fix; stages that say Review or Not run (Performance) do not block it (section 9, mockup).
+
+Decide later (step 3, section 9; until then step 3 stays as it is today):
+
+- Step 3 smaller: the release gate for each Metric View (all six stages, as today), results, decisions automation could not settle, sign-off, and read-only tables; the Table mapping editor removed.
+- Sign off as a click that completes the release gate's Certify stage, and when it is enabled (the mockup suggests: once no stage says Fix).
