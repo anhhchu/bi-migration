@@ -1,0 +1,438 @@
+"""Find which Databricks tables hold each datasource's data.
+
+The unit is the datasource, not the Tableau table: the Databricks tables may split one Tableau table (order lines,
+customers, products) or keep it at another grain. Column names are evidence for finding tables; they are never
+written as a column mapping. Genie Code decides columns, joins, and grain when it builds the Metric View, and the
+number check compares the result with Tableau.
+
+For each datasource:
+
+1. Lines of the table list come first: tables a line pairs with the datasource or one of its tables are used.
+2. Each listed table is scored by which of the datasource's columns it has, by name (case, spaces, ``_``, and
+   camelCase do not matter; ``Order ID`` also finds ``sales_order_id``).
+3. The smallest covering set: the table with the most columns not yet covered, then the next, while a table still
+   adds a fair share of what is left. Identifier columns alone do not count, so a lookup table that merely shares an
+   ``id`` is not added.
+4. The outcome: ``given`` (the table list or a detailed mapping names its tables), ``found`` (no other table could
+   replace one in the set about as well, and the set covers most columns or is clearly ahead of the next best),
+   ``needs_choice`` (a copy, archive, or view covers the same columns, or no set is clearly ahead), or ``not_found``.
+
+The rule is relative on purpose: migrated columns are often renamed, so even the right table may match only half of
+the columns by name; the table list narrows the search to a few schemas, so a set clearly ahead is strong evidence.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+from .semantic_groups import _relation_name
+
+# Starting values, to tune on the first real migrations (plan section 4.4).
+MIN_COLUMNS = 3  # a table must have this many of the datasource's columns to be a candidate at all
+COLUMN_SHARE = 0.10  # later tables must add 3 columns, or this share of what is left, whichever is smaller
+FOUND_COVERAGE = 0.80  # a set covering this share of the columns is found
+AHEAD_RATIO = 2.0  # or a set with twice the columns of the next best set ...
+AHEAD_COVERAGE = 0.30  # ... and at least this share of the columns
+SAME_AS = 0.90  # another table with this share of a member's columns could replace it
+
+# A column named only "id" or "key" says nothing about which table holds the data.
+BARE_IDENTIFIERS = {("id",), ("key",)}
+# Words Databricks column names often add to the Tableau name: city -> city_name, returned -> returned_flag,
+# discount -> discount_amount_cents. Dropped from Databricks names when comparing.
+SUFFIX_WORDS = {
+    "name", "code", "flag", "amount", "amt", "cents", "value", "val", "label", "text", "desc", "description",
+    "number", "num", "nbr", "no", "count", "cnt", "qty", "pct", "percent", "rate", "ind", "indicator", "type", "cd", "nm",
+}
+VERSION_COLUMNS = (
+    ("valid_from", "valid_to"),
+    ("effective_from", "effective_to"),
+    ("business_valid_from", "business_valid_to"),
+    ("system_recorded_from", "system_recorded_to"),
+    ("start_date", "end_date"),
+)
+CURRENT_FLAGS = ("is_current", "current_flag", "is_active")
+
+
+def column_words(name: Any) -> tuple[str, ...]:
+    """A column name as words: ``OrderDate``, ``Order Date``, and ``order_date`` are all ``(order, date)``."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(name or ""))
+    return tuple(re.findall(r"[a-z0-9]+", spaced.casefold()))
+
+
+def _inside(small: tuple[str, ...], large: tuple[str, ...]) -> bool:
+    """``small``'s words inside ``large``'s: a one-word name only as the last word (``region`` in ``sales region``,
+    never ``sales`` in ``sales order id``), longer names anywhere (``order id`` in ``sales order id``); words may be
+    joined differently (``sub category`` and ``subcategory``)."""
+    if small == large:
+        return True
+    joined = "".join(small)
+    for end in range(len(large), 0, -1):
+        for start in range(end):
+            piece = large[start:end]
+            if len(small) == 1 and end != len(large):
+                continue
+            if piece == small or ("".join(piece) == joined and (len(piece) > 1 or len(small) > 1)):
+                return True
+    return False
+
+
+def same_column(tableau: tuple[str, ...], databricks: tuple[str, ...]) -> bool:
+    """Whether a Tableau and a Databricks column name name the same thing: the same words, or one's words inside the
+    other's, also after dropping words Databricks names often add (``city`` and ``city_name``, ``returned`` and
+    ``returned_flag``)."""
+    if not tableau or not databricks:
+        return False
+    if tableau in BARE_IDENTIFIERS or databricks in BARE_IDENTIFIERS:
+        # A column named only "id" is every table's own key: it matches only another bare "id", never "Order ID".
+        return tableau == databricks
+    core = tuple(word for word in databricks if word not in SUFFIX_WORDS) or databricks
+    for other in dict.fromkeys((databricks, core)):
+        small, large = sorted((tableau, other), key=len)
+        if _inside(small, large):
+            return True
+    return False
+
+
+def _is_identifier(words: tuple[str, ...]) -> bool:
+    return words in BARE_IDENTIFIERS
+
+
+def _stem(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _name_score(table_name: str, tableau_tables: list[str]) -> float:
+    """How close a Databricks table's name is to one of the datasource's Tableau table names (0 to 1)."""
+    words = {_stem(word) for word in column_words(table_name)}
+    best = 0.0
+    for tableau in tableau_tables:
+        other = {_stem(word) for word in column_words(tableau)}
+        if words and other:
+            best = max(best, len(words & other) / len(words | other))
+    return best
+
+
+def table_metadata(table: dict[str, Any]) -> dict[str, Any]:
+    """What table metadata alone says, at no cost: a declared key, and whether the table looks versioned."""
+    names = {str(column["name"]).casefold(): column["name"] for column in table.get("columns") or []}
+    info: dict[str, Any] = {}
+    if table.get("primary_key"):
+        info["key"] = list(table["primary_key"])
+    for start, end in VERSION_COLUMNS:
+        if start in names and end in names:
+            info["versioned"] = {"from": names[start], "to": names[end], "current_rows": f"{names[end]} is null"}
+            break
+    else:
+        flag = next((names[name] for name in CURRENT_FLAGS if name in names), None)
+        if flag:
+            info["versioned"] = {"flag": flag, "current_rows": f"{flag} is true"}
+    return info
+
+
+def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
+    """The Tableau side of one datasource: its tables, their columns, and any schema or database they record."""
+    tables: dict[str, dict[str, Any]] = {}
+    for relation in datasource_ir.get("relations") or []:
+        key = _relation_name(relation.get("name") or relation.get("table"))
+        if not key:
+            continue
+        entry = tables.setdefault(
+            key, {"name": str(relation.get("name") or relation.get("table")), "columns": [], "schemas": []}
+        )
+        entry["columns"].extend(str(column.get("name")) for column in relation.get("columns") or [] if column.get("name"))
+        attributes = relation.get("attributes") or {}
+        entry["schemas"].extend(str(attributes[name]) for name in ("schema", "database", "catalog") if attributes.get(name))
+    for field in datasource_ir.get("fields") or []:
+        if field.get("kind") != "physical" or not field.get("remote_name"):
+            continue
+        key = _relation_name(field.get("relation_name"))
+        entry = tables.get(key) or (next(iter(tables.values())) if len(tables) == 1 else None)
+        if entry is not None:
+            entry["columns"].append(str(field["remote_name"]))
+    for entry in tables.values():
+        entry["columns"] = list(dict.fromkeys(entry["columns"]))
+        entry["schemas"] = list(dict.fromkeys(entry["schemas"]))
+    return {
+        "datasource_id": datasource_ir["datasource_id"],
+        "datasource_name": datasource_ir.get("datasource_name"),
+        "file_name": Path(str(datasource_ir.get("source_path") or "")).name,
+        "tables": tables,
+    }
+
+
+class _Datasource:
+    """One datasource's columns as words, and which Tableau tables have each."""
+
+    def __init__(self, columns: dict[str, Any]) -> None:
+        self.id = columns["datasource_id"]
+        self.name = columns.get("datasource_name")
+        self.tables = columns["tables"]
+        self.words: dict[tuple[str, ...], set[str]] = {}
+        self.labels: dict[tuple[str, ...], str] = {}
+        for key, table in self.tables.items():
+            for column in table["columns"]:
+                words = column_words(column)
+                if words:
+                    self.words.setdefault(words, set()).add(key)
+                    self.labels.setdefault(words, column)
+        self.schema_words = {
+            words for table in self.tables.values() for schema in table["schemas"] if (words := column_words(schema))
+        }
+
+    def coverage(self, table: dict[str, Any]) -> set[tuple[str, ...]]:
+        databricks = [column_words(column["name"]) for column in table.get("columns") or []]
+        return {words for words in self.words if any(same_column(words, other) for other in databricks)}
+
+
+def _cover(
+    datasource: _Datasource,
+    columns: set[tuple[str, ...]],
+    candidates: dict[str, dict[str, Any]],
+    coverages: dict[str, set[tuple[str, ...]]],
+    *,
+    started: bool = False,
+    excluded: set[str] = frozenset(),
+) -> list[tuple[str, set[tuple[str, ...]]]]:
+    """The smallest covering set for ``columns``: ``[(table, columns it adds)]``, greediest first."""
+    chosen: list[tuple[str, set[tuple[str, ...]]]] = []
+    covered: set[tuple[str, ...]] = set()
+    tableau_names = [table["name"] for table in datasource.tables.values()]
+    linked: set[str] = set()
+    while True:
+        remaining = columns - covered
+        if not remaining:
+            break
+        first = not chosen and not started
+        options = []
+        for name, table in candidates.items():
+            if name in excluded or any(name == item for item, _ in chosen):
+                continue
+            gain = coverages[name] & remaining
+            counted = gain if first else {words for words in gain if not _is_identifier(words)}
+            schema = column_words(table.get("schema", "").split(".")[-1])
+            options.append(
+                (
+                    len(counted),
+                    len(gain),
+                    _name_score(table.get("name") or name, tableau_names),
+                    schema in datasource.schema_words,
+                    name in linked,
+                    -len(table.get("columns") or []),
+                    name,
+                    gain,
+                )
+            )
+        threshold = (
+            min(MIN_COLUMNS, len(columns))
+            if first
+            else min(MIN_COLUMNS, max(1, math.ceil(COLUMN_SHARE * len(remaining))))
+        )
+        # A table counts when it adds enough columns, or (after the first) has half of what is left of one Tableau
+        # table, so the tables of small Tableau tables (Returns: Order ID, Returned) are found too.
+        counting = [
+            option
+            for option in options
+            if option[0] >= threshold or (not first and option[0] and _fills_a_table(datasource, option[7], remaining))
+        ]
+        if not counting:
+            break
+        best = sorted(counting, key=lambda item: (-item[0], -item[1], -item[2], -item[3], -item[4], -item[5], item[6]))[0]
+        chosen.append((best[6], best[7]))
+        covered |= best[7]
+        for key in candidates[best[6]].get("foreign_keys") or []:
+            linked.add(str(key.get("references")))
+        linked.update(
+            name
+            for name, table in candidates.items()
+            if any(str(key.get("references")) == best[6] for key in table.get("foreign_keys") or [])
+        )
+    return chosen
+
+
+def _fills_a_table(datasource: "_Datasource", gain: set[tuple[str, ...]], remaining: set[tuple[str, ...]]) -> bool:
+    """Whether ``gain`` holds at least half of what is left of one Tableau table, with a column that is not a bare id."""
+    if not any(not _is_identifier(words) for words in gain):
+        return False
+    for key in datasource.tables:
+        left = {words for words in remaining if key in datasource.words[words]}
+        if left and len(gain & left) * 2 >= len(left):
+            return True
+    return False
+
+
+def _tableau_table_for(datasource: _Datasource, covered: set[tuple[str, ...]], fallback: str | None = None) -> str:
+    """The Tableau table whose columns a Databricks table covers most, by its display name."""
+    counts: dict[str, int] = {}
+    for words in covered:
+        for key in datasource.words.get(words, ()):
+            counts[key] = counts.get(key, 0) + 1
+    order = list(datasource.tables)
+    if counts:
+        key = sorted(counts, key=lambda item: (-counts[item], order.index(item)))[0]
+    else:
+        key = fallback if fallback in datasource.tables else (order[0] if order else None)
+    return datasource.tables[key]["name"] if key else ""
+
+
+def match_datasource(
+    columns: dict[str, Any],
+    candidates: dict[str, dict[str, Any]],
+    *,
+    given: list[dict[str, Any]] | None = None,
+    mapped_tables: set[str] | None = None,
+    search_schemas: list[str] | None = None,
+) -> dict[str, Any]:
+    """Which Databricks tables hold one datasource's data.
+
+    ``columns`` is ``datasource_columns(ir)``; ``candidates`` maps each listed table's full name to its Unity
+    Catalog record. ``given`` are the table list's pairs for this datasource (``{table: Tableau table or None,
+    tables: [...]}``); ``mapped_tables`` are the normalized Tableau table names a detailed mapping already maps.
+    ``search_schemas`` limits the search to schemas the table list pairs with this datasource.
+    """
+    datasource = _Datasource(columns)
+    mapped = set(mapped_tables or ())
+    given = list(given or [])
+    all_columns = set(datasource.words)
+    result: dict[str, Any] = {
+        "datasource_id": datasource.id,
+        "datasource_name": datasource.name,
+        "column_count": len(all_columns),
+        "tables": [],
+        "alternatives": [],
+    }
+    coverages = {name: datasource.coverage(table) for name, table in candidates.items()}
+
+    given_tables: list[tuple[str, str | None]] = []
+    whole = False
+    for pair in given:
+        whole = whole or pair.get("table") is None
+        given_tables.extend((table, pair.get("table")) for table in pair.get("tables") or [] if table in candidates)
+    given_tables = list(dict.fromkeys(given_tables))
+    paired = mapped | {_relation_name(table) for _, table in given_tables if table}
+    covered: set[tuple[str, ...]] = set()
+    for table, tableau in given_tables:
+        covered |= coverages[table]
+        result["tables"].append(
+            {
+                "table": table,
+                "how": "given",
+                "tableau_table": (
+                    datasource.tables[_relation_name(tableau)]["name"]
+                    if tableau and _relation_name(tableau) in datasource.tables
+                    else _tableau_table_for(datasource, coverages[table])
+                ),
+                "columns": sorted(datasource.labels[words] for words in coverages[table]),
+                **table_metadata(candidates[table]),
+            }
+        )
+    whole = whole and bool(given_tables)
+    open_tables = [key for key in datasource.tables if key not in paired]
+    if not all_columns:
+        result.update(outcome="not_found", covered_count=0, coverage=0.0,
+                      reason="This datasource has no columns to match (a published datasource: upload its .tdsx).")
+        return result
+    if whole or (given_tables or mapped) and not open_tables:
+        covered_all = covered or set()
+        result.update(outcome="given", covered_count=len(covered_all), coverage=_share(covered_all, all_columns),
+                      reason="The table list names its tables.")
+        return result
+
+    search_columns = {words for words in all_columns if datasource.words[words] & set(open_tables)} - covered
+    pool = {
+        name: table
+        for name, table in candidates.items()
+        if name not in {table for table, _ in given_tables}
+        and (not search_schemas or table.get("schema") in search_schemas or name in set().union(*(pair.get("tables") or [] for pair in given)))
+    }
+    started = bool(given_tables or mapped)
+    chosen = _cover(datasource, search_columns, pool, coverages, started=started)
+    for table, adds in chosen:
+        covered |= adds
+        result["tables"].append(
+            {
+                "table": table,
+                "how": "found",
+                "tableau_table": _tableau_table_for(datasource, coverages[table]),
+                "columns": sorted(datasource.labels[words] for words in coverages[table] & all_columns),
+                **table_metadata(candidates[table]),
+            }
+        )
+    found_count = len(set().union(*(adds for _, adds in chosen))) if chosen else 0
+    result["covered_count"] = len(covered)
+    result["coverage"] = _share(covered, all_columns)
+
+    if not chosen:
+        if started:
+            result.update(outcome="given", reason="The table list names its tables.")
+        else:
+            result.update(
+                outcome="not_found",
+                reason=f"No listed table has {min(MIN_COLUMNS, len(all_columns))} or more of its columns.",
+            )
+        return result
+
+    chosen_names = {table for table, _ in chosen}
+    for table, adds in chosen:
+        for other, other_columns in coverages.items():
+            if other in chosen_names or other not in pool or not adds:
+                continue
+            if len(other_columns & adds) >= SAME_AS * len(adds):
+                result["alternatives"].append(
+                    {"instead_of": table, "table": other, "columns": len(other_columns & all_columns)}
+                )
+    # The next best set uses none of these tables: a copy in an archive schema, or a different set altogether.
+    runner_up = _cover(datasource, search_columns, pool, coverages, started=started, excluded=chosen_names)
+    next_count = len(set().union(*(adds for _, adds in runner_up))) if runner_up else 0
+    result["next_best"] = {"tables": [table for table, _ in runner_up], "covered_count": next_count}
+    coverage = _share(set().union(*(adds for _, adds in chosen)), search_columns)
+    ahead = found_count >= AHEAD_RATIO * next_count and coverage >= AHEAD_COVERAGE
+    if result["alternatives"]:
+        result.update(outcome="needs_choice", reason="Another listed table has the same columns.")
+    elif coverage >= FOUND_COVERAGE or ahead:
+        result.update(outcome="given" if started else "found", reason="Its columns were found in these tables.")
+    else:
+        result.update(outcome="needs_choice", reason="No set of listed tables is clearly ahead of the others.")
+    return result
+
+
+def _share(covered: set[Any], columns: set[Any]) -> float:
+    return round(len(covered & columns) / len(columns), 3) if columns else 0.0
+
+
+def mapping_rows(match: dict[str, Any]) -> list[dict[str, Any]]:
+    """Table mapping rows for a datasource's matched tables, one per (Tableau table, Databricks table).
+
+    No columns are written: Genie Code decides them. ``match`` records how the table was found.
+    """
+    rows = []
+    for table in match["tables"]:
+        rows.append(
+            {
+                "source": {"table": table["tableau_table"], "datasource": match["datasource_name"]},
+                "target": {"table": table["table"]},
+                "match": {
+                    "outcome": match["outcome"],
+                    "how": table["how"],
+                    "coverage": match.get("coverage"),
+                    "provisional": match["outcome"] == "needs_choice",
+                },
+            }
+        )
+    return rows
+
+
+def candidate_hints(match: dict[str, Any]) -> list[str]:
+    """Plain hints for Genie Code from one datasource's match; Genie Code may ignore them."""
+    hints = []
+    for table in match["tables"]:
+        shown = ", ".join(table["columns"][:12]) + (" …" if len(table["columns"]) > 12 else "")
+        if shown:
+            hints.append(f"Tableau columns {shown} were found by name in {table['table']}.")
+        if versioned := table.get("versioned"):
+            hints.append(f"{table['table']} looks versioned (current rows: {versioned['current_rows']}).")
+        if table.get("key"):
+            hints.append(f"{table['table']} declares the key {', '.join(table['key'])}.")
+    return hints

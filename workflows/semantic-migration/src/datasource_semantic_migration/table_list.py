@@ -1,0 +1,257 @@
+"""Read the table list: which Databricks schemas or tables hold the migration's data, in any wording.
+
+A table list is any ``.txt``, ``.csv``, ``.yaml``, ``.yml``, or ``.json`` file in ``mappings/``. It is read without
+Genie Code, because only two kinds of names matter and both can be checked:
+
+* **Databricks names** have a fixed shape: ``catalog.schema.table``, ``catalog.schema``, or ``catalog.schema.*``,
+  with backticks allowed. A name is kept only when it exists in Unity Catalog and the Job may read it; look-alikes
+  (``orders.csv``, a schema that does not exist) are listed as ignored.
+* **Tableau names** come from a known list: the datasources and tables in the uploaded Tableau files. A line that
+  names one of them says that it reads the Databricks tables on the same line.
+
+    main.sales                                            -> search main.sales
+    Superstore uses main.sales.orders and main.sales.customers
+    Returns: main.sales.order_returns
+
+YAML and JSON are read item by item (each list item, or each key with its values, is one line), so a one-line JSON
+file does not pair everything with everything. The files' text is also passed to Genie Code as the user's notes.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .table_mapping import _parse
+
+TABLE_LIST_SUFFIXES = {".txt", ".csv", ".yaml", ".yml", ".json"}
+NOTES_LIMIT = 20_000
+
+# A name part: backticked, or a word of at least two characters with a letter (so `e.g` and `1.0.0` are not names).
+_PART = r"(?:`[^`]+`|(?=[\w-]*[A-Za-z_])[\w-]{2,})"
+_DATABRICKS_NAME = re.compile(rf"(?<![\w.`/@-])({_PART})\.({_PART})(?:\.({_PART}|\*))?(?![\w`]|\.[\w`*])")
+
+
+def _bare(part: str) -> str:
+    bare = part[1:-1] if part.startswith("`") else part
+    return bare if re.fullmatch(r"\w+", bare) else f"`{bare}`"
+
+
+def databricks_names(text: str) -> list[tuple[str, str]]:
+    """The Databricks names in ``text``, each as ``(kind, name)``: ``("table", "main.sales.orders")`` or
+    ``("schema", "main.sales")`` for ``main.sales`` and ``main.sales.*``."""
+    names = []
+    for found in _DATABRICKS_NAME.finditer(text):
+        catalog, schema, table = found.groups()
+        prefix = f"{_bare(catalog)}.{_bare(schema)}"
+        names.append(("table", f"{prefix}.{_bare(table)}") if table and table != "*" else ("schema", prefix))
+    return names
+
+
+def _without_names(text: str) -> str:
+    return _DATABRICKS_NAME.sub(" ", text)
+
+
+def _flatten(value: Any) -> str:
+    """Every key and scalar of a YAML or JSON value on one line."""
+    if isinstance(value, dict):
+        return "; ".join(f"{key}: {_flatten(item)}" for key, item in value.items())
+    if isinstance(value, list):
+        return ", ".join(_flatten(item) for item in value)
+    return "" if value is None else str(value)
+
+
+def _structured_lines(document: Any, lines: dict[Any, Any]) -> list[tuple[str, str]]:
+    """``(where, text)`` lines of a parsed YAML or JSON document: each list item, and each key with its values."""
+
+    def where(list_name: Any, index: int) -> str:
+        item_lines = lines.get(list_name)
+        return f"line {item_lines[index]}" if item_lines and index < len(item_lines) else f"entry {index + 1}"
+
+    if isinstance(document, list):
+        return [(where(None, index), _flatten(item)) for index, item in enumerate(document)]
+    if not isinstance(document, dict):
+        return [("line 1", _flatten(document))] if document not in (None, "") else []
+    result = []
+    for key, value in document.items():
+        if isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value):
+            result.extend((where(key, index), f"{key}: {_flatten(item)}") for index, item in enumerate(value))
+        else:
+            line = lines.get(("key", key))
+            result.append((f"line {line}" if line else f"'{key}'", f"{key}: {_flatten(value)}"))
+    return result
+
+
+def _file_lines(path: Path) -> tuple[str, list[tuple[str, str]]]:
+    """The file's text and its ``(where, text)`` lines; YAML and JSON item by item, other files line by line."""
+    text = path.read_text(encoding="utf-8").lstrip("﻿")
+    suffix = path.suffix.casefold()
+    if suffix in {".yaml", ".yml", ".json"}:
+        try:
+            document, lines = _parse(text, suffix)
+            return text, _structured_lines(document, lines)
+        except (json.JSONDecodeError, yaml.YAMLError):
+            pass  # Read it as plain text.
+    if suffix == ".csv":
+        rows = csv.reader(io.StringIO(text))
+        return text, [(f"row {index}", ", ".join(row)) for index, row in enumerate(rows, start=1) if any(row)]
+    return text, [(f"line {index}", line) for index, line in enumerate(text.splitlines(), start=1) if line.strip()]
+
+
+def read_table_list(paths: Iterable[str | Path]) -> dict[str, Any]:
+    """Every line of the table list files that names a Databricks schema or table, before any name is checked.
+
+    Returns ``{"lines": [{file, where, names: [[kind, name]], rest}], "notes": [{file, text}], "unreadable": [...]}``;
+    ``rest`` is the line without its Databricks names, where Tableau names are looked for later.
+    """
+    document: dict[str, Any] = {"lines": [], "notes": [], "unreadable": []}
+    for path in (Path(item) for item in paths):
+        if path.suffix.casefold() not in TABLE_LIST_SUFFIXES or not path.is_file():
+            continue
+        try:
+            text, lines = _file_lines(path)
+        except UnicodeDecodeError:
+            document["unreadable"].append({"file": path.name, "where": "", "reason": "not a text file."})
+            continue
+        document["notes"].append({"file": path.name, "text": text[:NOTES_LIMIT]})
+        for where, line in lines:
+            names = databricks_names(line)
+            if names:
+                document["lines"].append(
+                    {"file": path.name, "where": where, "names": [list(name) for name in names], "rest": _without_names(line)}
+                )
+    return document
+
+
+def check_table_list(
+    document: dict[str, Any],
+    *,
+    table_exists: Callable[[str], bool],
+    schema_exists: Callable[[str], bool],
+    excluded_schemas: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Keep the Databricks names that exist and the Job may read; list the others as ignored.
+
+    ``excluded_schemas`` are the workflow's own schemas (candidate Metric Views, staging copies of Tableau extracts),
+    which are never searched: the extract copies would match every column and be wrong.
+    """
+    excluded = {name.casefold() for name in excluded_schemas}
+    found: dict[tuple[str, str], bool] = {}
+    schemas: list[str] = []
+    tables: list[str] = []
+    ignored: list[dict[str, Any]] = []
+    lines = []
+    for line in document["lines"]:
+        kept = []
+        for kind, name in line["names"]:
+            schema = name if kind == "schema" else name.rsplit(".", 1)[0]
+            if schema.casefold() in excluded:
+                ignored.append({**_place(line), "name": name, "reason": "is the workflow's own schema, never searched."})
+                continue
+            if (kind, name) not in found:
+                found[(kind, name)] = bool(table_exists(name) if kind == "table" else schema_exists(name))
+            if not found[(kind, name)]:
+                what = "table" if kind == "table" else "schema"
+                ignored.append(
+                    {**_place(line), "name": name, "reason": f"is not a {what} in Unity Catalog, or the Job cannot read it."}
+                )
+                continue
+            kept.append([kind, name])
+            (tables if kind == "table" else schemas).append(name)
+        if kept:
+            lines.append({**line, "names": kept})
+    return {
+        **document,
+        "lines": lines,
+        "schemas": list(dict.fromkeys(schemas)),
+        "tables": list(dict.fromkeys(tables)),
+        "ignored": ignored,
+    }
+
+
+def _place(line: dict[str, Any]) -> dict[str, Any]:
+    return {"file": line["file"], "where": line["where"]}
+
+
+def _words(text: str) -> str:
+    """Text compared word by word: lower case, every run of other characters one space, padded."""
+    return f" {' '.join(re.findall(r'[a-z0-9]+', text.casefold()))} "
+
+
+def tableau_names(datasources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Names a table list line may use for each datasource: its name, its file's name, and its tables' names.
+
+    Each datasource is ``{datasource_id, datasource_name, file_name, tables: [name, ...]}``; each name is
+    ``{words, datasource_id, table}`` with ``table`` None for the datasource itself.
+    """
+    names = []
+    for datasource in datasources:
+        for label in {datasource.get("datasource_name"), Path(str(datasource.get("file_name") or "")).stem}:
+            if label and _words(label).strip():
+                names.append({"words": _words(label), "datasource_id": datasource["datasource_id"], "table": None})
+        for table in datasource.get("tables") or []:
+            if _words(table).strip():
+                names.append({"words": _words(table), "datasource_id": datasource["datasource_id"], "table": table})
+    return names
+
+
+def pair_table_list(checked: dict[str, Any], names: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What each line says a datasource or Tableau table reads.
+
+    A line naming a datasource pairs it with the line's tables (or schemas, to search); naming a datasource and one
+    of its tables pairs that table; naming only a table name pairs it in every datasource that has a table by that
+    name. Returns ``[{file, where, datasource_id, table (None: the whole datasource), tables, schemas}]``.
+    """
+    pairs = []
+    for line in checked["lines"]:
+        matched = _named(line["rest"], names)
+        if not matched:
+            continue
+        tables = [name for kind, name in line["names"] if kind == "table"]
+        schemas = [name for kind, name in line["names"] if kind == "schema"]
+        datasource_ids = {name["datasource_id"] for name in matched if name["table"] is None}
+        table_names = {(name["datasource_id"], name["table"]) for name in matched if name["table"] is not None}
+        if datasource_ids:
+            scoped = {(source, table) for source, table in table_names if source in datasource_ids}
+            targets = scoped or {(source, None) for source in datasource_ids}
+        else:
+            targets = table_names
+        for datasource_id, table in sorted(targets, key=lambda item: (item[0], item[1] or "")):
+            pairs.append(
+                {**_place(line), "datasource_id": datasource_id, "table": table, "tables": tables, "schemas": schemas}
+            )
+    return pairs
+
+
+def _named(text: str, names: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The Tableau names a line uses. A name inside a longer one on the line does not count on its own ("Returns" in
+    "Returns Tracker"), and a datasource named like a table counts as the table (a line "Returns: ..." means the
+    Returns tables, also when a file is called Returns.tdsx)."""
+    words = re.findall(r"[a-z0-9]+", text.casefold())
+    spans = []
+    for name in names:
+        wanted = name["words"].split()
+        spans.extend(
+            (start, start + len(wanted), name)
+            for start in range(len(words) - len(wanted) + 1)
+            if words[start : start + len(wanted)] == wanted
+        )
+    kept = [
+        span
+        for span in spans
+        if not any(other[0] <= span[0] and span[1] <= other[1] and other[1] - other[0] > span[1] - span[0] for other in spans)
+    ]
+    table_spans = {(start, end) for start, end, name in kept if name["table"] is not None}
+    return [name for start, end, name in kept if name["table"] is not None or (start, end) not in table_spans]
+
+
+def table_list_notes(document: dict[str, Any]) -> str:
+    """The table list files' text, for Genie Code as the user's notes ("use only current rows")."""
+    return "\n\n".join(f"# {note['file']}\n{note['text'].strip()}" for note in document.get("notes") or [] if note["text"].strip())
