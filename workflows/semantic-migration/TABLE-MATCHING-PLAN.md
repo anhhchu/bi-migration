@@ -173,7 +173,23 @@ Changes:
 
 ## 7. Step 2: check the groups and tables
 
-The Approve step shows the groups as today, and asks only what the Job could not settle. Each item asks one question and each answer says what it changes.
+The Approve step is redesigned for someone with no migration background: they should see at a glance what is ready, what needs them, and what approving will do. It asks only what the Job could not settle; each item asks one question and each answer says what it changes.
+
+Mockup: `table-matching-step-2-mockup.html` (open in a browser), screenshot `table-matching-step-2-mockup.png`.
+
+![Step 2 mockup](table-matching-step-2-mockup.png)
+
+### 7.0 Look and feel
+
+- **One screen, top to bottom, plain words.** Title "Check and approve" and one sentence: how many datasources, how many groups, how many items need the person, and "Each group becomes one Metric View". No run IDs, folder paths, or full three-part table names on the page: tables show as `schema.table`, with the full name on hover.
+- **Three summary tiles at the top:** datasources ready (green ✓), tables to confirm (amber !), datasources without a table (red ✕). The same three colors and icons mark every group and row, and color is never used alone (always with an icon and a word).
+- **A card per group, a row per datasource:** the Tableau datasource with its workbook → its Databricks tables as chips → a status icon → a `⋯` menu (Change its tables · Move to another group · Leave it out). A group card shows its name with **Rename**, its status, and "N datasources · N tables"; "Why these belong together" is folded.
+- **Only what needs the person is open.** Rows that need an answer are highlighted with a colored left edge and show their question; every other row is one line.
+- **Questions are big choice cards,** not small dropdowns: the suggested answer is preselected with a "Suggested" tag; each table shows a bar for how many of the datasource's columns it has ("19 of 21 Shipments columns"); one line says what happens next; one **Confirm** button. A changed row shows "Changed by you" with **Undo** until approval.
+- **An approve bar that stays on screen:** one segment per group filling in as groups become ready, what is left in plain words ("Confirm 1 table and fix 1 missing table to continue"), and a button that says what it does ("Approve and build 3 Metric Views"), disabled until nothing is left.
+- **When nothing needs the person,** all tiles are green and the sentence says "Everything was matched. Approve to build 3 Metric Views."
+- **Technical details last:** run, start time, input and output folders, and choosing another run are folded under "Run details" at the bottom (the run picker at the top of today's step 2 moves there; the newest proposal waiting for approval opens by default).
+- **Keyboard and narrow screens:** choices, menus, and buttons are reachable by keyboard; on a narrow screen a row stacks the datasource above its tables.
 
 ### 7.1 Groups
 
@@ -241,7 +257,7 @@ These fix the failed run and are needed by everything above.
   The readiness check needs Tableau files and a table list (any of the accepted file types).
 - **Use existing Volume files:** the mapping field becomes "Table list file or folder", with the same example under it.
 - **Mapping guide:** rewritten around the table list; detailed mapping layouts move to a later section.
-- **Approve step:** "Check the groups and tables" (section 7), reusing the Unity Catalog table picker and save pattern of `MappingEditor`.
+- **Approve step:** redesigned as "Check and approve" (section 7, mockup), reusing the Unity Catalog table picker and save pattern of `MappingEditor`. It replaces today's layout (folder and run picker on top, a long rationale paragraph and full table names per group).
 - **Run browser:** a proposal with open questions says so in its status, so people know step 2 needs them.
 - **Step 3:** unchanged. The Table mapping editor keeps column fixes, with Genie Code's choices from the built Metric View as suggestions.
 
