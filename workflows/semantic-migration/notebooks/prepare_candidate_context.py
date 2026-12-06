@@ -153,7 +153,8 @@ for target_table in group_manifest["target_tables"]:
     statistics = dataframe.agg(
         F.count(F.lit(1)).alias("row_count"),
         *(
-            F.approx_count_distinct(F.struct(*map(column, key)) if len(key) > 1 else column(key[0])).alias(f"key_{index}")
+            # A multi-column key is counted by a hash of its columns, which approx_count_distinct always supports.
+            F.approx_count_distinct(F.xxhash64(*map(column, key)) if len(key) > 1 else column(key[0])).alias(f"key_{index}")
             for index, key in enumerate(candidates)
         ),
     ).first()

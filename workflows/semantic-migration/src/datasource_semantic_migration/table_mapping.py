@@ -527,6 +527,8 @@ def check_table_mappings(
         for path in structured
     }
     named_files = {line["file"] for line in table_list["lines"]}
+    # Genie Code gets the table lists' own words as notes; a detailed mapping is passed on as the mapping itself.
+    table_list["notes"] = [note for note in table_list.get("notes") or [] if not rows_by_file.get(note["file"])]
     skipped = [
         problem
         for problem in skipped

@@ -351,6 +351,17 @@ def test_a_table_list_alone_is_enough_and_its_unknown_names_are_listed(tmp_path)
         "databricks-tables.txt, line 3: main.sales.ordrs is not a table in Unity Catalog, or the Job cannot read it."
     ]
     assert yaml.safe_load((internal / "table-mapping.normalized.yaml").read_text(encoding="utf-8"))["table_mappings"] == []
-    assert json.loads((internal / "table-matching" / "table-list.json").read_text(encoding="utf-8"))["schemas"] == [
-        "main.sales", "main.finance"
-    ]
+    saved = json.loads((internal / "table-matching" / "table-list.json").read_text(encoding="utf-8"))
+    assert saved["schemas"] == ["main.sales", "main.finance"]
+    assert [note["file"] for note in saved["notes"]] == ["databricks-tables.txt", "schemas.csv"]
+
+
+def test_a_detailed_mappings_text_is_not_passed_as_notes(tmp_path):
+    mapping_file = write(tmp_path, "superstore.yaml", DASHBOARD_LAYOUT)
+    notes_file = write(tmp_path, "notes.txt", "main.superstore\namounts are in cents\n")
+    internal = tmp_path / "_internal"
+
+    check_table_mappings([str(mapping_file), str(notes_file)], mappings_path=str(tmp_path), internal_root=internal)
+
+    saved = json.loads((internal / "table-matching" / "table-list.json").read_text(encoding="utf-8"))
+    assert [note["file"] for note in saved["notes"]] == ["notes.txt"]
