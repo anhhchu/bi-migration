@@ -1,14 +1,54 @@
-# Table Matching Plan
+# Table Matching and Grouping Plan
 
-Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job reads the Tableau metadata, finds which Databricks tables hold each datasource's data, and asks a person only when that is unclear. Unclear cases are settled in step 2, before the groups are approved and migrated. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
+Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
 Status: plan only (branch `table-matching`). Nothing here is built yet.
+
+## The plan in simple steps
+
+**What the user does**
+
+1. Upload the Tableau files and a short table list file, in any wording.
+2. Click **Propose semantic groups**.
+3. In step 2, answer only what the Job could not settle, then approve.
+4. In step 3, review the built Metric Views, as today.
+
+**What the Job does in Propose**
+
+1. Reads the table list: keeps the Databricks names that exist, and notes which Tableau datasource or table each line names.
+2. Groups the datasources from Tableau only: tables read, fields, formulas, and Genie Code's judgment of the business subject. No Databricks table rules.
+3. Finds each datasource's Databricks tables: the smallest set of listed tables that has its columns. Close calls become questions.
+4. Reports problems instead of failing: a bad mapping line or a group that breaks a rule is listed for step 2; the rest carries on.
+
+**Step 2: check the groups and tables** (only what is unclear)
+
+- Groups: move a datasource to another group, make it its own group, leave it out, or rename a group.
+- Tables: untick a wrong table, tick another candidate, or **Add a table…** with Catalog → Schema → Table dropdowns that open on the listed schema.
+- **Approve** is enabled once every datasource has tables or is left out.
+
+**Migrate**
+
+- Before the build, the Job works out each table's grain and business key from the data: declared keys, columns that are unique, and versioned columns such as `valid_from`/`valid_to`.
+- Genie Code builds each group's Metric View from its tables, with that grain and key, and decides columns and joins.
+- The number check compares the results with Tableau; step 3 asks about a table's grain only when no unique key was found.
+
+**Build order**
+
+1. Fix today's failures: read any mapping layout, ignore metadata lines, skip and report bad files, check inputs in the first task, drop the shared-schema rule.
+2. Table list and automatic table matching, plus the example on the Upload page; grain and business keys worked out in the build.
+3. Step 2 table questions, applied by the migration.
+4. Grouping from Tableau only, group editing in step 2, and reporting a broken proposal instead of failing.
+5. Extras: row-count checks and a Genie Code suggestion for close calls; table names inside custom SQL.
+
+The sections below are the details.
 
 ## 1. Why
 
 Today every Tableau table needs a row in a table mapping file, and a row matches only when its Tableau table name is exactly right (`semantic_groups._mapping_targets`). Writing that file is the slowest part of starting a migration, and its layout is easy to get wrong: a mapping in another layout can fail the whole Propose Job (run 2026-12-05: rows under `dataset_mappings:` were read as a simple map, and `domain: superstore` was taken as a table pair).
 
 People often cannot write a correct mapping anyway. The new tables rarely have the Tableau table's grain: one Tableau table (Orders, one row per order line) may be split over several Databricks tables (order lines, customers, products), or kept in a versioned table with one row per recorded change. Matching columns one to one, by a person or by the Job, is the wrong question. The right one is: which Databricks tables hold this datasource's data? Genie Code already works out columns, joins, and grain when it builds the Metric View, and the number check compares the result with Tableau.
+
+Grouping also depends on the mapping today, more than it should (section 5), and a wrong group cannot be fixed in the App: step 2 approves the whole proposal or nothing.
 
 ## 2. What people provide
 
@@ -39,9 +79,9 @@ If real files later show wording that this misses (for example "don't use the ol
 
 The workflow's own schemas are never searched, even if listed: the candidate Metric View schema and the staging schema. The staging schema holds copies of the Tableau extracts, which would match every column and be wrong.
 
-## 4. Matching in the Propose Job
+## 4. Finding each datasource's tables
 
-A new task, `match_tables`, runs after `analyze_datasources` and before `prepare_semantic_grouping`. Grouping already depends on each datasource's Databricks tables (a datasource without target tables is not a business datasource), so matching has to come first.
+A new task, `match_tables`, runs after `analyze_datasources`. Grouping no longer depends on it (section 5); the group build and step 2 do.
 
 ### 4.1 Tableau side (already in the datasource IR)
 
@@ -56,7 +96,7 @@ For each datasource, all the physical tables it reads (`relations`):
 
 The task lists the tables of each listed schema, and gets each listed table, through the Unity Catalog API (`tables.list` and `tables.get`). Each answer includes the table's columns, comment, and declared keys, so no SQL warehouse is needed. The API shows only what the Job's identity may read, so a table it cannot read is never proposed. The result is saved as `_internal/table-matching/candidates.json`.
 
-### 4.3 Find each datasource's tables
+### 4.3 Find the tables
 
 The unit is the datasource, not the Tableau table, because the Databricks tables can be split or at another grain. The Job does not claim a Databricks table is equivalent to a Tableau table; it finds the tables that hold the datasource's data.
 
@@ -64,7 +104,7 @@ The unit is the datasource, not the Tableau table, because the Databricks tables
 2. **Columns as evidence.** For each candidate table, which of the datasource's columns it has, by normalized name (case, spaces, `_`, camelCase), or loosely when one name contains the other's words (`Order ID` and `sales_order_id` share `order_id`). Column names find tables; they are never written as a column mapping.
 3. **Smallest covering set.** Add the table that covers the most columns not yet covered, then the next, until adding tables stops helping. A table counts only if it covers a fair share of the columns that are left (starting value: 3 columns or 10%), so a lookup table that merely shares an `id` is not added.
 4. **Tie-breakers.** Table name close to a Tableau table name; Tableau schema or database equals the Databricks schema; a declared foreign key to a table already in the set (declared keys are often missing, so they only break ties).
-5. **Rows for grouping.** One mapping row per (Tableau table, Databricks table) pair, pairing each Databricks table with the Tableau table whose columns it covers most. A split table gives several rows with the same Tableau table, which the mapping already allows. No `columns` are written.
+5. **Rows for the build.** One mapping row per (Tableau table, Databricks table) pair, pairing each Databricks table with the Tableau table whose columns it covers most. A split table gives several rows with the same Tableau table, which the mapping already allows. No `columns` are written.
 
 ### 4.4 Outcome for each datasource
 
@@ -72,12 +112,12 @@ The unit is the datasource, not the Tableau table, because the Databricks tables
 |---|---|---|
 | **Given** | the table list pairs every Tableau table of the datasource | used |
 | **Found** | no other table could replace one in the set about as well, and the set either covers at least 80% of the datasource's columns or is clearly ahead: at least twice the columns of the next best set, and at least 30% | used; shown in step 2 as found, no question |
-| **Needs a choice** | another table covers the same columns about as well (a copy in another schema, an archive, a view over the same table), or no set is clearly ahead | proposed set used for grouping, marked provisional; question in step 2 |
-| **Not found** | no listed table has 3 or more of the datasource's columns | proposed without tables; question in step 2 |
+| **Needs a choice** | another table covers the same columns about as well (a copy in another schema, an archive, a view over the same table), or no set is clearly ahead | proposed set kept, marked provisional; question in step 2 |
+| **Not found** | no listed table has 3 or more of the datasource's columns | no tables; question in step 2 |
 
 The rule is relative on purpose. Migrated columns are often renamed (`Row ID` → `sales_line_id`, `Quantity` → `units_sold`, `Order Date` → `business_valid_from`), so even the right table may match only 40–50% of the columns by name. The table list already narrows the search to a few schemas, so a set that is clearly ahead of every other listed table is strong evidence.
 
-The rows become the normalized table mapping that grouping already reads (`table-mapping.normalized.yaml`), with one extra field per row: `match: {outcome, coverage, provisional}`. Grouping code does not change. The evidence is saved as `_internal/table-matching/matches.json` and summarized in the grouping review report.
+The rows become the normalized table mapping (`table-mapping.normalized.yaml`) that the group build reads, with one extra field per row: `match: {outcome, coverage, provisional}`. The evidence is saved as `_internal/table-matching/matches.json` and summarized in the grouping review report.
 
 ### 4.5 What Genie Code gets
 
@@ -88,57 +128,96 @@ Genie Code builds the Metric View as today: it decides which columns to read, ho
 
 Hints are not a mapping; Genie Code may ignore them. The number check then compares the Metric View with the Tableau extract, and remaining differences become step 3 items, as today.
 
-### 4.6 Hard cases
+### 4.6 Grain and business keys (worked out in the build)
+
+Today grain, business keys, and versioning come only from the mapping (`prepare_candidate_context.py` reads `business_keys` and `temporal_model`), and every table without a grain becomes a step 3 question, "What is one row of this table?" (`action_items.py`, kind `grain`). With only a table list, every table would get that question, and people often cannot answer it.
+
+So the group build works them out for each table, in the pass that already counts its rows (`prepare_candidate_context.py`), and writes them into the target profile Genie Code reads:
+
+1. **Business key.** A declared primary key, if there is one. Otherwise the smallest set of columns whose values are unique: first single columns that look like identifiers (`*_id`, `*_key`, `id`), then those with a version column (`valid_from`, `effective_date`, `system_recorded_from`). Checked with approximate distinct counts first, then exactly for the best candidate.
+2. **Versioning.** Columns such as `valid_from`/`valid_to`, `effective_from`/`effective_to`, `is_current`, or `system_recorded_from`/`system_recorded_to` mark the table as versioned, with the column that selects current rows.
+3. **Grain.** A sentence from the key: "one row per `sales_line_id`", or for a versioned table "one row per `customer_id` per version (current rows: `valid_to` is null)".
+
+A mapping that states grain, keys, or versioning still wins. Step 3 shows the worked-out grain in the Contract stage, with its evidence ("`sales_line_id` is unique across 9,994 rows"), and asks about a table's grain only when no unique key was found, offering the closest candidates as answers rather than asking people to type one.
+
+### 4.7 Hard cases
 
 - **Extract that is itself the source** (its table is named `Extract`): the name says nothing, so only columns count.
 - **Custom SQL**: its result columns count; table names inside the SQL are not parsed in the first version.
 - **Published datasources** (`sqlproxy`): there are no columns to match. The review says to upload the datasource's `.tdsx`, as today.
 - **Same tables in many datasources**: each datasource gets its own set; an answer for one does not change another.
 
-## 5. Cost
+## 5. Grouping from Tableau only
+
+Today (`semantic_groups.py`): code gathers evidence and a similarity score from the Tableau definitions (tables read 35%, formulas 30%, fields 20%, connection types 10%, metadata 5%); Genie Code proposes groups by business subject; code then checks the proposal with hard rules, and any broken rule fails the whole Job. Two of those rules depend on the Databricks tables:
+
+- **Rule 1:** a datasource with no mapped table cannot be a main member of a group, so it quietly becomes a helper and is not migrated.
+- **Rule 2:** a group's main members must share one Databricks schema.
+
+Rule 2 is too strict and protects nothing technically: schemas organized by layer (`gold`) make it say nothing, schemas organized by business area block valid groups (`sales.orders` with `crm.customers`), it needs one schema common to all members rather than a link between them, it contradicts the grouping prompt ("datasources may belong together when their target table sets differ"), and a Metric View can read tables from several schemas by full name.
+
+Changes:
+
+1. **Drop rule 2.** A shared schema is at most a hint for Genie Code, and only when the table list pairs the datasources with their tables.
+2. **Group from Tableau only.** Grouping decides which datasources describe the same business subject; it does not need their Databricks tables. Rule 1 moves from grouping to the build: a datasource without tables can be a main member, and step 2 asks for its tables. So a table choice in step 2 can never break a group.
+3. **Report instead of failing.** If Genie Code's proposal breaks a rule (a datasource in two groups, a missing datasource, low confidence), the valid groups are kept and the problem is listed in step 2, where a person places the datasource. The Job fails only when no valid group is left.
+
+## 6. Cost
 
 - **Discovery:** Unity Catalog API calls, one per listed schema or table, about a second each. They use no compute beyond the Propose task that is already running, and no SQL warehouse.
 - **Matching:** in-memory comparison of names; well under a second for hundreds of tables.
-- **Phase 3 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
-- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 3 suggestion for unclear cases goes into the grouping request.
+- **Grain and keys:** one aggregate query per table in the group build, in the pass that already counts rows; approximate distinct counts keep it cheap on large tables, and only the best candidate key is checked exactly.
+- **Phase 5 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
+- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 5 suggestion for unclear cases goes into the grouping request.
 - **The expensive outcome is a wrong match:** a group built against the wrong table costs a group build (about 25 minutes for Superstore) plus the fix. That is why unclear cases become a step 2 question instead of a guess.
 
-## 6. Step 2: check the tables
+## 7. Step 2: check the groups and tables
 
-The Approve step gets a new card above the groups, shown only when something needs a person:
+The Approve step shows the groups as today, and asks only what the Job could not settle. Each item asks one question and each answer says what it changes.
 
-**Check the tables each datasource reads**: one item per datasource that needs a choice or whose tables were not found. Each item asks one question and each answer says what it changes:
+### 7.1 Groups
+
+For each datasource in a group:
+
+- **Move to group…**: a dropdown of the proposed groups.
+- **Make it its own group.**
+- **Leave it out**: it is not migrated (also the answer for a navigation or display-only datasource).
+
+A group can be renamed. A datasource the proposal could not place (section 5) appears as *Which group does Returns belong to?* with the same answers. Approve builds exactly the groups shown; no new Propose run is needed.
+
+### 7.2 Tables
+
+One item per datasource that needs a choice or whose tables were not found:
 
 - *Which Databricks tables hold the data of Superstore?* The proposed set is checked:
   - ☑ `main.sales.order_lines`: has 15 of Orders' 21 columns
   - ☑ `main.sales.customers`: has 5 of Orders' 21 columns
   - ☐ `main.sales_archive.order_lines`: has the same columns as `main.sales.order_lines`
-  - **Add a table…**: opens the existing Unity Catalog table picker (no typing).
-  - **Leave this datasource out**: it is not migrated.
+  - **Add a table…**
+  - **Leave this datasource out**
 
   Saving says: "Genie Code builds the Metric View from these tables. It decides the columns, joins, and grain, and the number check compares the results with Tableau."
 - *No listed table has Returns' columns.* Answers: **Add a table…**, **Leave this datasource out**.
 
-Each table shows which Tableau columns it has, as evidence for the choice, read-only. Columns are not mapped in step 2. Fixing a column stays in step 3 (Table mapping), after the build and the number check show which columns are actually wrong.
+Fixing a wrong suggestion:
 
-**Fixing a wrong suggestion:**
-
-- **Untick** a proposed table to remove it.
-- **Tick** another candidate the Job found; each shows its evidence ("has 15 of Orders' 21 columns").
-- **Add a table…** opens the Catalog → Schema → Table dropdowns of the step 3 Table mapping editor (`MappingEditor`). They list only what the signed-in person can see, and mark views. Two changes for step 2:
-  - Catalog and Schema open on the schema from the table list, so usually only the Table dropdown needs a choice.
-  - The Table dropdown lists the datasource's best-covering tables first, each with its column count ("order_lines: 15 of 21 columns"), then the rest alphabetically.
+- **Untick** a proposed table to remove it; **tick** another candidate the Job found, each with its evidence.
+- **Add a table…** opens the Catalog → Schema → Table dropdowns of the step 3 Table mapping editor (`MappingEditor`). They list only what the signed-in person can see, and mark views. In step 2, Catalog and Schema open on the schema from the table list, and the Table dropdown lists the datasource's best-covering tables first, with their column counts ("order_lines: 15 of 21 columns"), then the rest alphabetically.
 - After approval, a table can still be changed in step 3's Table mapping editor with the same dropdowns, then **Rebuild this group**.
 
-Datasources whose tables were found are listed in a folded "Found automatically · N" line; opening one shows the same controls, so a person can still change it. **Approve and migrate** stays disabled until every item is answered. Answers are saved in the run folder as `table-matching/decisions.json` (who, when, tables per datasource), the same way mapping edits are saved today (`mapping-changes.json`).
+Each table shows which Tableau columns it has, as evidence for the choice, read-only. Columns are not mapped in step 2; fixing a column stays in step 3, after the build and the number check show which columns are actually wrong.
 
-## 7. Migrate with the approved tables
+Datasources whose tables were found are listed in a folded "Found automatically · N" line; opening one shows the same controls.
 
-The migration Job applies `decisions.json` when it writes each group's `mapping.yaml` (`build_semantic_groups` → `mapping_subset`). Before building, it re-checks the groups against the final tables with the existing proposal validation (`_validate_grouping_proposal`: target schemas compatible, every business datasource placed).
+### 7.3 Approve
 
-If a choice breaks a group, for example Superstore and Sales Pipeline were grouped because both read `main.sales`, and Superstore now reads `main.crm` tables, the migration stops before building anything. The App then asks first: "These choices change the groups. Propose again with these tables?" **Propose again** starts Propose with the decisions as table list lines; the person can instead go back and change the choice. It asks rather than proposing again on its own, because a new Propose run takes several minutes and changing the choice is sometimes the better fix. That case should be rare: most choices are between near-identical tables.
+**Approve and migrate** stays disabled until every datasource in a group has tables or is left out. Answers are saved in the run folder as `decisions/grouping-and-tables.json` (who, when, group membership and tables per datasource), the same way mapping edits are saved today (`mapping-changes.json`).
 
-## 8. Table mapping reader fixes (do first, small)
+## 8. Migrate with the approved groups and tables
+
+The migration Job builds the groups and tables in the saved decisions: it writes each group's `mapping.yaml` from them (`build_semantic_groups` → `mapping_subset`) and builds as today. Because grouping no longer depends on tables, there is nothing to re-propose: a table choice cannot break a group.
+
+## 9. Table mapping reader fixes (do first, small)
 
 These fix the failed run and are needed by everything above.
 
@@ -147,7 +226,7 @@ These fix the failed run and are needed by everything above.
 3. **Skip and report.** A file or row that cannot be read is left out, with its file, line, and reason, in the grouping review and the App. The Job fails only when nothing usable is left.
 4. **Check early.** Read the table list and any mappings in `inventory_inputs`, the first task, so input that cannot be used fails within a minute instead of after the datasources are analyzed.
 
-## 9. App changes
+## 10. App changes
 
 - **Upload files:** the file picker takes the table list with the Tableau files, as it takes mapping files today. Next to it, a short example of the file:
 
@@ -162,35 +241,42 @@ These fix the failed run and are needed by everything above.
   The readiness check needs Tableau files and a table list (any of the accepted file types).
 - **Use existing Volume files:** the mapping field becomes "Table list file or folder", with the same example under it.
 - **Mapping guide:** rewritten around the table list; detailed mapping layouts move to a later section.
-- **Approve step:** the "Check the tables each datasource reads" card (section 6), reusing the Unity Catalog table picker and save pattern of `MappingEditor`.
-- **Run browser:** a proposal with open table questions says so in its status, so people know step 2 needs them.
+- **Approve step:** "Check the groups and tables" (section 7), reusing the Unity Catalog table picker and save pattern of `MappingEditor`.
+- **Run browser:** a proposal with open questions says so in its status, so people know step 2 needs them.
 - **Step 3:** unchanged. The Table mapping editor keeps column fixes, with Genie Code's choices from the built Metric View as suggestions.
 
-## 10. Phases
+## 11. Phases
 
 | Phase | Scope | Proves |
 |---|---|---|
-| 0 | Reader fixes (section 8) | the failed run's files work; one bad file no longer fails the Job |
-| 1 | Table list reading (section 3), `match_tables` (columns as evidence, smallest covering set), hints and notes for Genie Code, tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables |
-| 2 | Step 2 card, `decisions.json`, migration applies decisions and re-checks groups | unclear tables are settled before migrating |
-| 3 | Stronger evidence for unclear cases only: row counts and simple column profiles of the Tableau extract against each candidate; Genie Code suggests a choice with a reason. Its pick settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's); otherwise the question stays, with its pick preselected | fewer questions for people |
-| 4 | Propose again with these tables; table names inside custom SQL | the rare cases |
+| 1 | Reader fixes (section 9); drop rule 2 (section 5) | the failed run's files work; one bad file no longer fails the Job; valid cross-schema groups are accepted |
+| 2 | Table list reading (section 3), `match_tables` (section 4), hints and notes for Genie Code, grain and business keys worked out in the build (section 4.6), tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables, and step 3 asks no grain questions |
+| 3 | Step 2 table questions (section 7.2), saved decisions, migration applies them | unclear tables are settled before migrating |
+| 4 | Grouping from Tableau only, group editing in step 2 (section 7.1), broken proposals reported instead of failing | a wrong group is fixed in step 2 without a new Propose run |
+| 5 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
 
-## 11. Tests
+## 12. Tests
 
 - Reader: each accepted layout, the dashboard layout, metadata lines ignored, a bad row skipped with its location, a bad file skipped, nothing usable → clear failure.
 - Table list: schemas, tables, `*`, backticks, each separator and plain wording, several tables for one Tableau name, names that do not exist ignored and listed, the workflow's own schemas never searched.
 - Matching: column name normalization; a split table found as a set; a lookup table sharing only an `id` left out; `Extract` tables matched on columns only; a copy in another schema → needs a choice; a table whose columns were renamed (as in the dashboard-style Superstore mapping) still found by being clearly ahead; each outcome's thresholds.
+- Grain and keys: a declared key used; a unique identifier column found; a versioned table's key found with its version column and current-row filter; a mapping's stated grain kept; no unique key → one step 3 question with candidate answers.
+- Grouping: members reading different schemas accepted; a datasource without tables can be a main member; a proposal with one bad group keeps the valid groups and lists the bad one.
 - End to end on the Superstore fixtures: only `main.superstore` listed → all found; the same tables copied to a second schema → needs a choice; a table removed → lower coverage or not found; a versioned table → hint passed to Genie Code.
-- App: readiness with a table list and no detailed mapping; the step 2 dropdowns open on the listed schema and sort by column coverage; the example shown on both input methods; the step 2 card disables Approve until every item is answered; saved decisions reach the migration Job.
+- App: readiness with a table list and no detailed mapping; the example shown on both input methods; moving a datasource between groups and leaving one out; the step 2 dropdowns open on the listed schema and sort by column coverage; Approve disabled until every datasource has tables or is left out; saved decisions reach the migration Job.
 
-## 12. Decided and open questions
+## 13. Decided and to confirm
 
-Decided (2026-12-05): a table list is required, and it is all that is needed; it is a file in any wording (no text box); step 2 settles tables only, columns stay with Genie Code and step 3; no Genie Code step reads the list.
+Decided (2026-12-05):
 
-Recommended (2026-12-05), to confirm:
+- A table list is required, and it is all that is needed; it is a file in any wording (no text box), with a short example on the Upload page.
+- No Genie Code step reads the list; its text is passed to Genie Code as notes.
+- Step 2 settles tables only; columns stay with Genie Code and step 3.
+- Grouping uses Tableau only; rule 2 (shared schema) is dropped; step 2 can fix groups.
+- Grain, business keys, and versioning are worked out in the group build when the mapping does not state them; step 3 asks only when no unique key is found.
 
-1. **Genie Code and close calls (phase 3):** its pick settles a needs-a-choice case on its own only when the data evidence agrees, such as the candidate's row count equaling the extract's; otherwise the question stays, with its pick preselected (section 10).
-2. **A step 2 choice that breaks a group:** the App asks first, "Propose again with these tables?", instead of proposing again on its own (section 7).
-3. **Thresholds:** relative rather than fixed: found when clearly ahead of every other listed table (twice the columns of the next best, at least 30%) or at 80% coverage; loose name matching for renamed columns; a table joins a set only if it adds 3 columns or 10% of those missing; not found below 3 columns. Tuned on the first real migrations (section 4.4).
-4. **Picking another table:** the step 2 Catalog → Schema → Table dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 6).
+Recommended, to confirm:
+
+1. **Genie Code and close calls (phase 5):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
+2. **Thresholds:** relative rather than fixed (section 4.4), tuned on the first real migrations.
+3. **Picking another table:** the step 2 dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 7.2).
