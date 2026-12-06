@@ -1431,7 +1431,7 @@ function TableListExample({ onOpenGuide }: { onOpenGuide: () => void }) {
         <code>databricks-tables.txt</code>:
       </p>
       <pre>{`main.sales
-Superstore uses main.sales.orders and main.sales.customers
+Superstore: main.sales.orders, main.sales.customers
 Returns: main.sales.order_returns`}</pre>
       <small>
         Schemas or tables, one per line. Add which Tableau datasource or table uses them if you know it; any wording

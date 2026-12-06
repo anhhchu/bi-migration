@@ -10,7 +10,7 @@ Genie Code, because only two kinds of names matter and both can be checked:
   names one of them says that it reads the Databricks tables on the same line.
 
     main.sales                                            -> search main.sales
-    Superstore uses main.sales.orders and main.sales.customers
+    Superstore: main.sales.orders, main.sales.customers
     Returns: main.sales.order_returns
 
 YAML and JSON are read item by item (each list item, or each key with its values, is one line), so a one-line JSON

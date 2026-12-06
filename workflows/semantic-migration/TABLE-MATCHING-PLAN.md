@@ -65,7 +65,7 @@ Tableau files as today, plus at least one **table list**: a file in `mappings/` 
 
 ```text
 main.sales
-Superstore uses main.sales.orders and main.sales.customers
+Superstore: main.sales.orders, main.sales.customers
 Returns: main.sales.order_returns
 ```
 
@@ -119,6 +119,12 @@ As built (phase 2), tuned on a Superstore migration whose columns were renamed (
 - Names also match after dropping words Databricks names often add (`name`, `code`, `flag`, `amount`, `cents`, …) and when words are joined differently (`sub category`, `subcategory`). A one-word name matches only as the last word (`Region` and `sales_region`, never `Sales` and `sales_order_id`). A bare `id` or `key` matches only another bare one.
 - After the first table, a table also counts when it has half of what is left of one Tableau table, so the tables of small Tableau tables (Returns: Order ID, Returned) are found. Bare `id` columns never count toward that.
 - "The next best set" uses none of the chosen tables, so a copy in an archive schema is the competitor it should be.
+- Checked locally on 17 real datasources against a real workspace's schemas (table list of 6 schemas and 5 tables), which first showed tables leaking across subjects. Now:
+  - A one-word generic Databricks name (`date`, `region`, `category`) matches only a Tableau column of exactly that name, never `Order Date`.
+  - After the first table, a table joins the set only when it shares a column with it (a shared generic column such as `date` counts only within one schema), has a declared foreign key to it, or holds every column of one of the datasource's Tableau tables (a map shape or scaffold table joins nothing).
+  - A close call needs a table the names cannot tell apart: `pos_transactions` and `web_transactions` have the same columns, but the datasource is named for one of them.
+  - A schema search never proposes Metric Views or views (copies of Tableau extracts are often kept as views); a view named on its own line is used.
+  - Result: every datasource got the tables of its hand-written mapping, and the five display helpers (clipboard, menu, annotations) got none. A table whose columns were all renamed (People: `Person` → `manager_name`) is found only when a line pairs it.
 5. **Rows for the build.** One mapping row per (Tableau table, Databricks table) pair, pairing each Databricks table with the Tableau table whose columns it covers most. A split table gives several rows with the same Tableau table, which the mapping already allows. No `columns` are written.
 
 ### 4.4 Outcome for each datasource
@@ -318,7 +324,7 @@ These fix the failed run and are needed by everything above.
   > **Add a file that lists the Databricks tables to use**, for example `databricks-tables.txt`:
   > ```text
   > main.sales
-  > Superstore uses main.sales.orders and main.sales.customers
+  > Superstore: main.sales.orders, main.sales.customers
   > Returns: main.sales.order_returns
   > ```
   > Schemas or tables, one per line. Add which Tableau datasource or table uses them if you know it; any wording works. [More examples](Mapping guide)

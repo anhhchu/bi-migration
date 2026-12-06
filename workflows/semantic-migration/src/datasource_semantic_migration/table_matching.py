@@ -40,6 +40,16 @@ SAME_AS = 0.90  # another table with this share of a member's columns could repl
 
 # A column named only "id" or "key" says nothing about which table holds the data.
 BARE_IDENTIFIERS = {("id",), ("key",)}
+# One-word Databricks names too generic to stand for a longer Tableau name ("date" is not "Order Date"); they still
+# match a Tableau column of exactly that name.
+GENERIC_WORDS = {
+    "date", "time", "timestamp", "name", "type", "code", "amount", "value", "category", "region", "status", "year",
+    "month", "day", "quarter", "week", "number", "count", "total", "description", "label", "flag", "key", "id",
+}
+# Shared one-word generic columns ("date", "id") tie tables together only within one schema; across schemas the
+# shared column must say more ("customer_id"). A shared "region" or "category" is often a real key, so it counts.
+UNLINKING_WORDS = GENERIC_WORDS - {"region", "category"}
+AUDIT_WORDS = {"created", "updated", "modified", "loaded", "ingested", "inserted", "etl", "batch", "rescued"}
 # Words Databricks column names often add to the Tableau name: city -> city_name, returned -> returned_flag,
 # discount -> discount_amount_cents. Dropped from Databricks names when comparing.
 SUFFIX_WORDS = {
@@ -54,6 +64,8 @@ VERSION_COLUMNS = (
     ("start_date", "end_date"),
 )
 CURRENT_FLAGS = ("is_current", "current_flag", "is_active")
+# Table types a schema search never proposes; a view named on its own table list line is still used.
+SEARCH_SKIPS = {"METRIC_VIEW", "VIEW"}
 
 
 def column_words(name: Any) -> tuple[str, ...]:
@@ -90,10 +102,27 @@ def same_column(tableau: tuple[str, ...], databricks: tuple[str, ...]) -> bool:
         return tableau == databricks
     core = tuple(word for word in databricks if word not in SUFFIX_WORDS) or databricks
     for other in dict.fromkeys((databricks, core)):
+        if other == tableau:
+            return True
+        if len(other) == 1 and other[0] in GENERIC_WORDS and len(tableau) > 1:
+            continue  # "date" does not stand for "Order Date"
         small, large = sorted((tableau, other), key=len)
         if _inside(small, large):
             return True
     return False
+
+
+def _link_words(table: dict[str, Any], *, generic: bool = False) -> set[tuple[str, ...]]:
+    """Column names that can tie a table to another, leaving out load bookkeeping: the specific ones, or with
+    ``generic`` the one-word generic ones ("date"), which count only between tables of one schema."""
+    words = set()
+    for column in table.get("columns") or []:
+        name = column_words(column["name"])
+        if not name or set(name) & AUDIT_WORDS:
+            continue
+        if (len(name) == 1 and name[0] in UNLINKING_WORDS) == generic:
+            words.add(name)
+    return words
 
 
 def _is_identifier(words: tuple[str, ...]) -> bool:
@@ -178,6 +207,7 @@ class _Datasource:
                 if words:
                     self.words.setdefault(words, set()).add(key)
                     self.labels.setdefault(words, column)
+        self.names = [table["name"] for table in self.tables.values()] + ([str(self.name)] if self.name else [])
         self.schema_words = {
             words for table in self.tables.values() for schema in table["schemas"] if (words := column_words(schema))
         }
@@ -199,8 +229,10 @@ def _cover(
     """The smallest covering set for ``columns``: ``[(table, columns it adds)]``, greediest first."""
     chosen: list[tuple[str, set[tuple[str, ...]]]] = []
     covered: set[tuple[str, ...]] = set()
-    tableau_names = [table["name"] for table in datasource.tables.values()]
+    tableau_names = datasource.names
     linked: set[str] = set()
+    links: set[tuple[str, ...]] = set()
+    schema_links: dict[str, set[tuple[str, ...]]] = {}
     while True:
         remaining = columns - covered
         if not remaining:
@@ -209,6 +241,16 @@ def _cover(
         options = []
         for name, table in candidates.items():
             if name in excluded or any(name == item for item, _ in chosen):
+                continue
+            if (
+                chosen
+                and name not in linked
+                and not _link_words(table) & links
+                and not _link_words(table, generic=True) & schema_links.get(str(table.get("schema")), set())
+                and not _holds_a_table(datasource, coverages[name])
+            ):
+                # Tables of one set share a column (a key) or a declared foreign key with the set, or hold all the
+                # columns of one of the datasource's Tableau tables (a map shape or scaffold table joins nothing).
                 continue
             gain = coverages[name] & remaining
             counted = gain if first else {words for words in gain if not _is_identifier(words)}
@@ -242,6 +284,10 @@ def _cover(
         best = sorted(counting, key=lambda item: (-item[0], -item[1], -item[2], -item[3], -item[4], -item[5], item[6]))[0]
         chosen.append((best[6], best[7]))
         covered |= best[7]
+        links |= _link_words(candidates[best[6]])
+        schema_links.setdefault(str(candidates[best[6]].get("schema")), set()).update(
+            _link_words(candidates[best[6]], generic=True)
+        )
         for key in candidates[best[6]].get("foreign_keys") or []:
             linked.add(str(key.get("references")))
         linked.update(
@@ -250,6 +296,16 @@ def _cover(
             if any(str(key.get("references")) == best[6] for key in table.get("foreign_keys") or [])
         )
     return chosen
+
+
+def _holds_a_table(datasource: "_Datasource", coverage: set[tuple[str, ...]]) -> bool:
+    """Whether ``coverage`` holds every column of one Tableau table, one of them more than a generic word."""
+    for key in datasource.tables:
+        columns = {words for words, tables in datasource.words.items() if key in tables}
+        specific = any(not (len(words) == 1 and words[0] in GENERIC_WORDS) for words in columns)
+        if columns and specific and columns <= coverage:
+            return True
+    return False
 
 
 def _fills_a_table(datasource: "_Datasource", gain: set[tuple[str, ...]], remaining: set[tuple[str, ...]]) -> bool:
@@ -376,8 +432,12 @@ def match_datasource(
 
     chosen_names = {table for table, _ in chosen}
     for table, adds in chosen:
+        name_score = _name_score(candidates[table].get("name") or table, datasource.names)
         for other, other_columns in coverages.items():
             if other in chosen_names or other not in pool or not adds:
+                continue
+            # A copy, archive, or view the names cannot tell apart (pos_transactions is not web_transactions).
+            if _name_score(candidates[other].get("name") or other, datasource.names) < name_score:
                 continue
             if len(other_columns & adds) >= SAME_AS * len(adds):
                 result["alternatives"].append(
@@ -469,9 +529,13 @@ def run_table_matching(
     candidates: dict[str, dict[str, Any]] = {}
     for schema in table_list.get("schemas") or []:
         for record in catalog.list_tables(schema):
-            candidates[_plain_name(record["table"])] = record
+            # A schema search proposes tables only: Metric Views are outputs, and a Metric View is never built on a
+            # view unless a person names it (copies of Tableau extracts are often kept as views).
+            if str(record.get("table_type") or "").upper() not in SEARCH_SKIPS:
+                candidates[_plain_name(record["table"])] = record
     for name in table_list.get("tables") or []:
-        if _plain_name(name) not in candidates and (record := catalog.get_table(name)) is not None:
+        record = catalog.get_table(name) if _plain_name(name) not in candidates else None
+        if record is not None and str(record.get("table_type") or "").upper() != "METRIC_VIEW":
             candidates[_plain_name(name)] = record
 
     rows: list[dict[str, Any]] = []

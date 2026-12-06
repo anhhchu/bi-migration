@@ -368,3 +368,78 @@ def test_genie_code_gets_the_groups_hints_and_the_users_notes(tmp_path):
     assert any("return_event_bitemporal" in hint for hint in context["matching_hints"])
     assert genie_context(tmp_path, ["another"])["matching_hints"] == []
     assert genie_context(tmp_path / "older-run", ["ds-superstore"]) == {"matching_hints": [], "user_notes": ""}
+
+
+def test_a_schema_search_never_proposes_metric_views_or_views_but_a_named_view_is_used():
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    extract_view = table("main.superstore", "v_superstore_order_lines", "Row ID", "Order ID", "Order Date", "Customer ID",
+                         "Product ID", "Sales", "Quantity", "Discount", "Profit", "Region", "City", table_type="VIEW")
+    metric_view = table("main.superstore", "superstore_metrics", "Sales", "Profit", "Order Date", "Region",
+                        table_type="METRIC_VIEW")
+    real = [dict(item, table_type="MANAGED") for item in renamed_superstore()]
+    catalog = FakeCatalog(*real, extract_view, metric_view)
+    empty = {"version": "1.0", "table_mappings": [], "relationships": []}
+
+    _, searched = run_table_matching(
+        datasource_irs=[superstore_ir()], catalog=catalog, mapping=empty,
+        table_list={"lines": [], "schemas": ["main.superstore"], "tables": [], "ignored": [], "notes": []},
+    )
+    _, named = run_table_matching(
+        datasource_irs=[superstore_ir()], catalog=catalog, mapping=empty,
+        table_list={"lines": [], "schemas": [], "tables": [extract_view["table"], metric_view["table"]], "ignored": [],
+                    "notes": []},
+    )
+
+    assert searched["candidate_count"] == 5
+    assert searched["datasources"][0]["outcome"] == "found"
+    assert named["candidate_count"] == 1
+    assert [item["table"] for item in named["datasources"][0]["tables"]] == [extract_view["table"]]
+
+
+def test_tables_of_other_subjects_are_not_pulled_in_by_generic_columns(superstore):
+    """A table elsewhere that shares only generic names (date, category, segment) with the datasource is not added."""
+    candidates = by_name(
+        *renamed_superstore(),
+        table("main.rentals", "transactions_log", "transaction_id", "date", "resort", "category", "customer_segment"),
+        table("main.finance", "finance_data", "date", "year", "region", "account_category", "amount"),
+    )
+
+    match = match_datasource(superstore, candidates)
+
+    assert {item["table"].split(".")[1] for item in match["tables"]} == {"superstore"}
+    assert match["outcome"] == "found"
+
+
+def test_same_columns_with_names_that_tell_them_apart_is_not_a_close_call():
+    columns = {
+        "datasource_id": "ds-pos", "datasource_name": "international_pos_transactions_10k", "file_name": "Sales.twbx",
+        "tables": {"international_pos_transactions_10k.csv": {
+            "name": "international_pos_transactions_10k.csv",
+            "columns": ["Transaction ID", "Store", "Amount", "Payment Method"], "schemas": []}},
+    }
+    shared = ("transaction_id", "store", "amount", "payment_method")
+    candidates = by_name(table("main.tx", "pos_transactions", *shared), table("main.tx", "web_transactions", *shared))
+
+    match = match_datasource(columns, candidates)
+
+    assert match["outcome"] == "found"
+    assert tables_of(match) == [("tx.pos_transactions", "international_pos_transactions_10k.csv")]
+
+
+def test_a_table_holding_a_whole_tableau_table_is_found_without_sharing_a_key():
+    columns = {
+        "datasource_id": "ds-ops", "datasource_name": "Daily Ops", "file_name": "Ops.twbx",
+        "tables": {
+            "daily": {"name": "Daily", "columns": ["Date", "Resort", "Snowfall", "Rented Units", "Daily Revenue"], "schemas": []},
+            "poly": {"name": "Poly", "columns": ["shapeId", "pointX", "pointY", "source"], "schemas": []},
+        },
+    }
+    candidates = by_name(
+        table("main.ski", "daily_ops", "date", "resort", "snowfall", "rented_units", "daily_revenue"),
+        table("main.ski", "poly_shapes", "shapeid", "pointx", "pointy", "source"),
+    )
+
+    match = match_datasource(columns, candidates)
+
+    assert [name for name, _ in tables_of(match)] == ["ski.daily_ops", "ski.poly_shapes"]

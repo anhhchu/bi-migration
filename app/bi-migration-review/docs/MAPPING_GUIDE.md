@@ -8,7 +8,7 @@ Put a `.txt`, `.csv`, `.yaml`, `.yml`, or `.json` file in the migration's `mappi
 
 ```text
 main.sales
-Superstore uses main.sales.orders and main.sales.customers
+Superstore: main.sales.orders, main.sales.customers
 Returns: main.sales.order_returns
 ```
 
@@ -17,7 +17,7 @@ Returns: main.sales.order_returns
 - **A datasource and one of its tables on a line** pair that table only: `Superstore Returns: main.sales.order_returns`.
 - **Anything else you write is passed to Genie Code as your notes**, for example "use only current rows" or "amounts are in cents".
 
-A name is used only if it exists in Unity Catalog and the Job may read it. Names that do not (a typo, `orders.csv`) are left out and listed, with their file and line, in step 2 and in the grouping review. The workflow's own schemas (the candidate Metric Views and the staging copies of Tableau extracts) are never searched.
+A name is used only if it exists in Unity Catalog and the Job may read it. Names that do not (a typo, `orders.csv`) are left out and listed, with their file and line, in step 2 and in the grouping review. The workflow's own schemas (the candidate Metric Views and the staging copies of Tableau extracts) are never searched. A schema search proposes tables only, never views or Metric Views: copies of Tableau extracts are often kept as views. To use a view, name it on its own line.
 
 YAML and JSON are read item by item, so this works too:
 
