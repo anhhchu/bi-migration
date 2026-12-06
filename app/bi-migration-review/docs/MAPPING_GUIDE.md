@@ -42,7 +42,9 @@ table_mappings:
     target: { table: main.sales.orders, grain: one row per order line, business_keys: [order_id] }
 ```
 
-Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Optional details such as `datasource`, `grain`, `business_keys`, and relationships improve the result. The workflow accepts incomplete documents but records missing evidence as unresolved instead of inventing joins or calculations. If a row is missing a table, the run stops with the file and row to fix.
+Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Rows can sit under any list name (`table_mappings`, `mappings`, `dataset_mappings`, …); other top-level keys such as `domain` or `owner` are ignored. A row's columns can be a map (`{Order ID: order_id}`) or a list (`[{source_column: Order ID, target_column: order_id}]`), and a CSV can have one row per column; a column given as an expression (`net_amount_cents / 100.0`) is read as a conversion. Optional details such as `datasource`, `grain`, `business_keys` (or `keys`), and relationships improve the result. The workflow accepts incomplete documents but records missing evidence as unresolved instead of inventing joins or calculations.
+
+The mapping is read in the first step of **Propose semantic groups**. A row that cannot be used (a missing table, a name that is not `catalog.schema.table`, or a table the Job cannot find or read) or a file that cannot be read is left out and listed, with its file and line, in step 2 and in the grouping review; the rest is used. The run stops only when no usable row is left.
 
 **Extracts built outside Tableau (for example Alteryx):** their table is always named `Extract`, so a row `source: { table: Extract }` would apply to every such datasource. Give each its own row with `datasource`, for example `source: { table: Extract, datasource: Sales Output }`. If one row without `datasource` matches datasources that read different extracts, the run stops before grouping and names the datasources.
 

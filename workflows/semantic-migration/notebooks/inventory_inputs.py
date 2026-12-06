@@ -7,6 +7,7 @@ from datasource_semantic_migration.config import WorkflowConfig
 from datasource_semantic_migration.sources.tableau.discovery import discover_inputs, write_inventory
 from datasource_semantic_migration.manifest import build_workflow_manifest
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
+from datasource_semantic_migration.table_mapping import check_table_mappings, problem_text, spark_table_exists
 
 
 for widget_name in (
@@ -58,6 +59,16 @@ inventory_path = write_inventory(
     inventory,
     Path(manifest["runtime"]["internal_path"]) / "inventory" / "input-inventory.json",
 )
+# Read the table mapping now, so a mapping that cannot be used stops the run within a minute. Rows that cannot be
+# used are left out and listed; later steps read the normalized mapping written here.
+mapping_check = check_table_mappings(
+    [item["path"] for item in inventory["mapping_files"]],
+    mappings_path=inventory["mappings_path"],
+    internal_root=manifest["runtime"]["internal_path"],
+    table_exists=spark_table_exists(spark),
+)
+for problem in mapping_check["skipped"]:
+    print(f"Left out of the table mapping: {problem_text(problem)}")
 manifest["status"] = "RUNNING"
 manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 analysis_batches = build_analysis_batches(inventory, config.analysis_batch_size)
@@ -72,6 +83,8 @@ result = {
     "analysis_file_count": inventory["summary"]["unique_count"],
     "analysis_batch_size": config.analysis_batch_size,
     "summary": inventory["summary"],
+    "table_mapping_rows": mapping_check["row_count"],
+    "table_mapping_left_out": len(mapping_check["skipped"]),
 }
 print("\n=== Inventory Inputs ===")
 print(format_notebook_result(result))

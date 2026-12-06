@@ -10,7 +10,14 @@ import {
   type MappingRequest,
   type TableMapping,
 } from './MappingEditor';
-import { changesForItem, mappingChangeFor, type ColumnRead, type MappingFix } from './lib/mapping';
+import {
+  changesForItem,
+  mappingChangeFor,
+  skippedMappingText,
+  type ColumnRead,
+  type MappingFix,
+  type SkippedMappingRow,
+} from './lib/mapping';
 import { MeasureDetails, MeasureDetailsToggle, type BucketRef, type MeasureBucket } from './MeasureDetails';
 import { isOutdatedReport, missingReportParts } from './lib/report-version';
 import { SqlBlock } from './SqlBlock';
@@ -243,6 +250,7 @@ type SemanticRun = {
   headline: string;
   totals: Record<string, number>;
   groups: SemanticRunGroup[];
+  mappingSkipped?: SkippedMappingRow[];
   reportPath: string;
 };
 
@@ -2651,6 +2659,9 @@ function SemanticRunBrowser({
           </aside>
 
           <div className="run-browser__detail">
+            {stage === 2 && selectedRun?.mappingSkipped?.length ? (
+              <SkippedMappingRows rows={selectedRun.mappingSkipped} />
+            ) : null}
             {loadingGroup ? <DetailLoadingState /> : null}
             {!loadingGroup && groupReview ? (
               <SemanticGroupReviewPanel
@@ -2672,6 +2683,34 @@ function SemanticRunBrowser({
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** Table mapping files or rows the Propose run could not use: listed, so a missing table is not a surprise. */
+function SkippedMappingRows({ rows }: { rows: SkippedMappingRow[] }) {
+  const shown = 6;
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded ? rows : rows.slice(0, shown);
+  return (
+    <Alert className="skipped-mapping-rows">
+      <AlertCircle className="size-4" />
+      <AlertTitle>
+        {rows.length === 1 ? '1 table mapping line was left out' : `${rows.length} table mapping lines were left out`}
+      </AlertTitle>
+      <AlertDescription>
+        <p>They could not be used. If a datasource is missing its tables, fix these lines and propose again.</p>
+        <ul>
+          {visible.map((row) => (
+            <li key={skippedMappingText(row)}>{skippedMappingText(row)}</li>
+          ))}
+        </ul>
+        {rows.length > shown ? (
+          <Button variant="link" size="sm" onClick={() => setExpanded(!expanded)}>
+            {expanded ? 'Show fewer' : `Show ${rows.length - shown} more`}
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   );
 }
 

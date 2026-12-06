@@ -46,6 +46,26 @@ def test_grouping_review_renders_membership_targets_and_approval_handoff():
     assert "Run now with different parameters" in html
     assert "databricks jobs run-now 456" in html
     assert "force_rerun=true" in html
+    assert review["table_mapping_skipped"] == []
+    assert "Left out of the table mapping" not in html
+
+
+def test_grouping_review_lists_table_mapping_rows_that_were_left_out():
+    review = build_grouping_review(
+        workflow_run_id="123",
+        groups_index_path="/Volumes/main/bi/runs/123/_internal/semantic-groups-index.json",
+        grouping_proposal_path="/Volumes/main/bi/runs/123/_internal/semantic-grouping-proposal.json",
+        groups=[],
+        excluded_helpers=[],
+        table_mapping_skipped=[
+            {"file": "superstore.yaml", "where": "line 9", "reason": "main.sales.peple was not found in Unity Catalog."}
+        ],
+    )
+    html = render_grouping_review_html(review)
+
+    assert review["table_mapping_skipped"][0]["where"] == "line 9"
+    assert "Left out of the table mapping" in html
+    assert "<td>superstore.yaml</td><td>line 9</td><td>main.sales.peple was not found" in html
 
 
 def test_workflow_review_surfaces_actions_and_translation_evidence():

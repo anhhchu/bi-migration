@@ -1,6 +1,6 @@
 """Read a Tableau → Databricks table mapping written in any reasonable shape.
 
-The workflow only needs, for each Tableau table, the Databricks table that replaces it.
+The workflow only needs, for each Tableau table, the Databricks tables that replace it.
 Users can write that as YAML, JSON, or CSV, with flexible key or column names, in one or
 several files. Everything is normalized to one internal document:
 
@@ -8,10 +8,21 @@ several files. Everything is normalized to one internal document:
 
 Accepted shapes include:
 
-* the full format: ``table_mappings: [{source: {table: ...}, target: {table: ...}}]``
+* rows under any list whose items name a source and a target table: ``table_mappings``, ``mappings``,
+  ``tables``, the dashboard workflow's ``dataset_mappings``, or a list under another name
 * a list of flat rows: ``[{source_table: Orders, target_table: main.sales.orders}]``
 * a simple map: ``{Orders: main.sales.orders}``
-* a CSV with columns such as ``source_table,target_table`` (header names are flexible)
+* a CSV with columns such as ``source_table,target_table`` (header names are flexible), with one row
+  per table or one row per column
+
+A row's ``columns`` may be a map (``{Order ID: order_id}``) or a list of column rows
+(``[{source_column: Order ID, target_column: order_id}]``); a column given as an expression becomes a
+unit conversion. Rows for the same pair of tables are merged. A row's ``relationship`` is passed on as it is.
+
+A file or row that cannot be used is left out and listed with its file, place, and reason; reading
+fails only when no usable row is left. Metadata such as ``domain: superstore`` is never read as a table
+pair: a target counts only when it is a full Databricks name and, when the caller can check, a table that
+exists.
 """
 
 from __future__ import annotations
@@ -20,6 +31,7 @@ import csv
 import io
 import json
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +52,33 @@ TARGET_FIELD_KEYS = {
     "grain": ("target_grain", "grain"),
     "business_keys": ("business_keys", "keys", "target_keys", "primary_keys"),
     "event_date": ("event_date", "date_column"),
-    "temporal_model": ("temporal_model",),
+    "temporal_model": ("temporal_model", "temporal_mode"),
+}
+# A flat row may also name one column pair (one CSV row per column) or a column computed by an expression.
+ROW_COLUMN_SOURCE_KEYS = ("source_field", "source_column", "tableau_field", "tableau_column", "legacy_field")
+ROW_COLUMN_TARGET_KEYS = ("target_field", "target_column", "databricks_field", "databricks_column")
+# The same inside a row's list of columns, where source and target mean columns.
+COLUMN_SOURCE_KEYS = (*ROW_COLUMN_SOURCE_KEYS, "source", "from", "tableau", "field", "column")
+COLUMN_TARGET_KEYS = (*ROW_COLUMN_TARGET_KEYS, "target", "to", "databricks")
+COLUMN_EXPRESSION_KEYS = ("target_expression", "expression")
+COLUMN_NOTE_KEYS = ("conversion", "notes")
+# Other names for fields a source or target block holds.
+BLOCK_ALIASES = {
+    "keys": "business_keys",
+    "primary_keys": "business_keys",
+    "target_keys": "business_keys",
+    "temporal_mode": "temporal_model",
+    "date_column": "event_date",
 }
 SUPPORTED_VERSIONS = {"1", "1.0"}
+NOT_A_TABLE = "is not a full Databricks table name (catalog.schema.table)"
+NOT_FOUND = "was not found in Unity Catalog, or the Job cannot read it"
+
+_NAME_PART = r"(?:`[^`]+`|[\w-]*[A-Za-z_][\w-]*)"
+_DATABRICKS_TABLE = re.compile(rf"({_NAME_PART})\.({_NAME_PART})\.({_NAME_PART})")
+_PLAIN_COLUMN = re.compile(r"`?([A-Za-z_]\w*)`?")
+# A column name, possibly with spaces or backticks; anything else (operators, quotes, brackets) is an expression.
+_COLUMN_NAME = re.compile(r"`[^`]+`|[\w ]+")
 
 
 class TableMappingError(ValueError):
@@ -61,6 +97,11 @@ def _first(row: dict[str, Any], names: tuple[str, ...]) -> Any:
     return None
 
 
+def _text(value: Any) -> str | None:
+    text = str(value).strip() if value not in (None, "") else ""
+    return text or None
+
+
 def _keys_list(value: Any) -> list[str] | None:
     if value in (None, ""):
         return None
@@ -72,100 +113,444 @@ def _keys_list(value: Any) -> list[str] | None:
 def _table_name(value: Any) -> str | None:
     if isinstance(value, dict):
         value = value.get("table") or value.get("name")
-    text = str(value).strip() if value not in (None, "") else ""
-    return text or None
+    return _text(value)
 
 
-def _entry_from_row(row: dict[str, Any], where: str) -> dict[str, Any]:
-    """One mapping entry from either the full shape or a flat row."""
+def databricks_table_name(value: Any) -> str | None:
+    """``value`` as a full Databricks table name, ``catalog.schema.table``, or None when it is not one.
+
+    Backticks are dropped from plain parts. Look-alikes such as ``1.0.0``, ``orders.csv``, or a word are not names.
+    """
+    found = _DATABRICKS_TABLE.fullmatch(value.strip()) if isinstance(value, str) else None
+    if not found:
+        return None
+    parts = []
+    for part in found.groups():
+        bare = part[1:-1] if part.startswith("`") else part
+        parts.append(bare if re.fullmatch(r"\w+", bare) else f"`{bare}`")
+    return ".".join(parts)
+
+
+def problem_text(problem: dict[str, Any]) -> str:
+    """One skipped row or file as a sentence: ``superstore.yaml, line 9: ...``."""
+    place = ", ".join(part for part in (problem.get("file"), problem.get("where")) if part)
+    return f"{place}: {problem['reason']}" if place else str(problem["reason"])
+
+
+def _block(value: Any) -> dict[str, Any]:
+    """A source or target block, with fields this workflow reads under their usual names."""
+    block = dict(value) if isinstance(value, dict) else {"table": value}
+    for alias, name in BLOCK_ALIASES.items():
+        if alias in block:
+            aliased = block.pop(alias)
+            block.setdefault(name, aliased)
+    if "business_keys" in block:
+        keys = _keys_list(block["business_keys"])
+        if keys:
+            block["business_keys"] = keys
+        else:
+            block.pop("business_keys")
+    block["table"] = _table_name(block.get("table"))
+    return block
+
+
+def _add_column(
+    pairs: dict[str, str],
+    conversions: list[dict[str, Any]],
+    source: Any,
+    target: Any,
+    expression: Any,
+    notes: dict[str, Any],
+) -> None:
+    """One Tableau column read from a Databricks column, or computed by an expression (a unit conversion)."""
+    source, target, expression = _text(source), _text(target), _text(expression)
+    if not source:
+        return
+    if target is not None and not _COLUMN_NAME.fullmatch(target):
+        # A target column written as an expression ("net_amount_cents / 100.0") is a conversion.
+        target, expression = None, expression or target
+    if target is None and expression and (plain := _PLAIN_COLUMN.fullmatch(expression)):
+        target = plain.group(1)
+    if target is not None:
+        pairs.setdefault(source, target)
+    elif expression and all(item.get("source_field") != source for item in conversions):
+        conversions.append({"source_field": source, "target_expression": expression, **notes})
+
+
+def _columns(value: Any) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """A row's column pairs and unit conversions, from a map or from a list of column rows."""
+    pairs: dict[str, str] = {}
+    conversions: list[dict[str, Any]] = []
+    if isinstance(value, dict):
+        for source, target in value.items():
+            if isinstance(target, (str, int, float)):
+                _add_column(pairs, conversions, source, target, None, {})
+    elif isinstance(value, list):
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            flat = {_key(name): column for name, column in item.items()}
+            notes = {name: str(note).strip() for name in COLUMN_NOTE_KEYS if _text(note := flat.get(name))}
+            _add_column(
+                pairs,
+                conversions,
+                _first(flat, COLUMN_SOURCE_KEYS),
+                _first(flat, COLUMN_TARGET_KEYS),
+                _first(flat, COLUMN_EXPRESSION_KEYS),
+                notes,
+            )
+    return pairs, conversions
+
+
+def _entry_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One mapping entry from either the full shape or a flat row; raises when the row has no usable table pair."""
+    pairs: dict[str, str] = {}
+    conversions: list[dict[str, Any]] = []
     if isinstance(row.get("source"), dict) or isinstance(row.get("target"), dict):
-        source = dict(row.get("source") or {}) if isinstance(row.get("source"), dict) else {"table": row.get("source")}
-        target = dict(row.get("target") or {}) if isinstance(row.get("target"), dict) else {"table": row.get("target")}
-        entry = {key: value for key, value in row.items() if key not in {"source", "target"}}
+        source = _block(row.get("source"))
+        target = _block(row.get("target"))
+        extra = {key: value for key, value in row.items() if key not in {"source", "target"}}
+        pairs, conversions = _columns(extra.pop("columns", None))
+        for conversion in extra.pop("unit_conversions", None) or []:
+            if (
+                isinstance(conversion, dict)
+                and conversion.get("source_field")
+                and all(item.get("source_field") != conversion["source_field"] for item in conversions)
+            ):
+                conversions.append(conversion)
     else:
         flat = {_key(name): value for name, value in row.items()}
-        source = {"table": _first(flat, SOURCE_TABLE_KEYS)}
-        target = {"table": _first(flat, TARGET_TABLE_KEYS)}
+        source = {"table": _table_name(_first(flat, SOURCE_TABLE_KEYS))}
+        target = {"table": _table_name(_first(flat, TARGET_TABLE_KEYS))}
         for field, names in SOURCE_FIELD_KEYS.items():
             if (value := _first(flat, names)) is not None:
                 source[field] = str(value).strip()
         for field, names in TARGET_FIELD_KEYS.items():
             if (value := _first(flat, names)) is not None:
                 target[field] = _keys_list(value) if field == "business_keys" else str(value).strip()
-        entry = {}
-    source["table"] = _table_name(source.get("table"))
-    target["table"] = _table_name(target.get("table"))
+        notes = {name: str(note).strip() for name in COLUMN_NOTE_KEYS if _text(note := flat.get(name))}
+        _add_column(
+            pairs,
+            conversions,
+            _first(flat, ROW_COLUMN_SOURCE_KEYS),
+            _first(flat, ROW_COLUMN_TARGET_KEYS),
+            _first(flat, COLUMN_EXPRESSION_KEYS),
+            notes,
+        )
+        extra = {}
     if not source["table"] or not target["table"]:
         missing = "Tableau (source) table" if not source["table"] else "Databricks (target) table"
-        raise TableMappingError(f"{where}: missing the {missing}. Each row needs both a source and a target table.")
-    if target["table"].count(".") != 2:
-        raise TableMappingError(
-            f"{where}: target '{target['table']}' must be a full Databricks name, catalog.schema.table."
-        )
-    entry.update({"source": source, "target": target})
+        raise TableMappingError(f"missing the {missing}. Each row needs both a source and a target table.")
+    name = databricks_table_name(target["table"])
+    if not name:
+        raise TableMappingError(f"'{target['table']}' {NOT_A_TABLE}.")
+    target["table"] = name
+    entry: dict[str, Any] = {"source": source, "target": target}
+    if pairs:
+        entry["columns"] = pairs
+    if conversions:
+        entry["unit_conversions"] = conversions
+    entry.update(extra)
     return entry
 
 
-def _rows_from_document(document: Any, label: str) -> tuple[list[tuple[dict[str, Any], str]], list[Any]]:
-    """Mapping rows (with a location label) and any relationships from a parsed YAML/JSON document."""
-    relationships: list[Any] = []
-    if isinstance(document, dict):
-        version = document.get("version")
-        if version is not None and str(version).strip() not in SUPPORTED_VERSIONS:
-            raise TableMappingError(f"{label}: unsupported mapping version '{version}'; this workflow reads version 1.")
-        relationships = list(document.get("relationships") or [])
-        rows = next(
-            (document[key] for key in ("table_mappings", "mappings", "tables") if isinstance(document.get(key), list)),
-            None,
+def _merge_entry(entry: dict[str, Any], other: dict[str, Any]) -> None:
+    """Fold a second row for the same tables into ``entry``: columns and fields it does not have yet."""
+    for side in ("source", "target"):
+        for field, value in other[side].items():
+            entry[side].setdefault(field, value)
+    columns = entry.setdefault("columns", {})
+    for source, target in (other.get("columns") or {}).items():
+        columns.setdefault(source, target)
+    if not columns:
+        entry.pop("columns")
+    conversions = entry.setdefault("unit_conversions", [])
+    for conversion in other.get("unit_conversions") or []:
+        if all(item.get("source_field") != conversion.get("source_field") for item in conversions):
+            conversions.append(conversion)
+    if not conversions:
+        entry.pop("unit_conversions")
+    for field, value in other.items():
+        if field not in {"source", "target", "columns", "unit_conversions"}:
+            entry.setdefault(field, value)
+
+
+def _relationship(item: Any) -> dict[str, Any]:
+    """A top-level join between two Databricks tables, checked so the build can profile it."""
+    if not isinstance(item, dict):
+        raise TableMappingError("a relationship needs a left and a right table.")
+    sides = {}
+    for side in ("left", "right"):
+        block = item.get(side)
+        table = databricks_table_name(block.get("table")) if isinstance(block, dict) else None
+        if not table:
+            raise TableMappingError(f"the relationship's {side} side needs a full Databricks table name.")
+        columns = _keys_list(block.get("columns"))
+        if not columns:
+            raise TableMappingError(f"the relationship's {side} side needs the columns it joins on.")
+        sides[side] = {**block, "table": table, "columns": columns}
+    if len(sides["left"]["columns"]) != len(sides["right"]["columns"]):
+        raise TableMappingError("the relationship joins a different number of columns on each side.")
+    name = _text(item.get("name")) or (
+        f"{sides['left']['table'].split('.')[-1]}_to_{sides['right']['table'].split('.')[-1]}"
+    )
+    return {**item, "name": name, **sides, "cardinality": _text(item.get("cardinality")) or "many_to_one"}
+
+
+def _parse(text: str, suffix: str) -> tuple[Any, dict[Any, Any]]:
+    """The parsed YAML or JSON document and, for YAML, the line of each list item and top-level key."""
+    if suffix == ".json":
+        return json.loads(text), {}
+    loader = yaml.SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        document = loader.construct_document(node) if node is not None else None
+    finally:
+        loader.dispose()
+    lines: dict[Any, Any] = {}
+    if isinstance(node, yaml.SequenceNode):
+        lines[None] = [item.start_mark.line + 1 for item in node.value]
+    elif isinstance(node, yaml.MappingNode):
+        for key_node, value_node in node.value:
+            key = getattr(key_node, "value", None)
+            lines[("key", key)] = key_node.start_mark.line + 1
+            if isinstance(value_node, yaml.SequenceNode):
+                lines[key] = [item.start_mark.line + 1 for item in value_node.value]
+    return document, lines
+
+
+def _where(lines: dict[Any, Any], list_name: str | None, index: int) -> str:
+    item_lines = lines.get(list_name)
+    if item_lines and index < len(item_lines):
+        return f"line {item_lines[index]}"
+    return f"{list_name} entry {index + 1}" if list_name else f"entry {index + 1}"
+
+
+def _looks_like_row(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if "source" in item and "target" in item:
+        return True
+    names = {_key(name) for name in item}
+    return bool(names & set(SOURCE_TABLE_KEYS)) and bool(names & set(TARGET_TABLE_KEYS))
+
+
+def _document_rows(document: Any, lines: dict[Any, Any]) -> tuple[list[tuple[Any, str]], list[tuple[Any, str]]]:
+    """Rows and top-level relationships of a parsed document, each with where it is in the file."""
+    if isinstance(document, list):
+        return [(row, _where(lines, None, index)) for index, row in enumerate(document) if isinstance(row, dict)], []
+    if not isinstance(document, dict):
+        return [], []
+    relationship_items = document.get("relationships") if isinstance(document.get("relationships"), list) else []
+    relationships = [(item, _where(lines, "relationships", index)) for index, item in enumerate(relationship_items)]
+    row_lists = [
+        (name, items)
+        for name, items in document.items()
+        if name != "relationships" and isinstance(items, list) and any(_looks_like_row(item) for item in items)
+    ]
+    if row_lists:
+        rows = [
+            (row, _where(lines, name, index))
+            for name, items in row_lists
+            for index, row in enumerate(items)
+            if isinstance(row, dict)
+        ]
+        return rows, relationships
+    # A simple map, {Orders: main.sales.orders}: every scalar value, or block with a table, is a candidate pair.
+    rows = []
+    for name, value in document.items():
+        if name in {"version", "relationships"} or isinstance(value, list):
+            continue
+        if isinstance(value, dict) and not _table_name(value):
+            continue
+        line = lines.get(("key", name))
+        rows.append(
+            (
+                {"source": {"table": name}, "target": value if isinstance(value, dict) else {"table": value}},
+                f"line {line}" if line else f"'{name}'",
+            )
         )
-        if rows is None:
-            simple = {
-                key: value
-                for key, value in document.items()
-                if key not in {"version", "relationships"} and isinstance(value, (str, dict))
-            }
-            return [({"source": {"table": key}, "target": value if isinstance(value, dict) else {"table": value}},
-                     f"{label}, '{key}'") for key, value in simple.items()], relationships
-    elif isinstance(document, list):
-        rows = document
-    else:
-        raise TableMappingError(f"{label}: no mappings found.")
-    return [(row, f"{label}, entry {index}") for index, row in enumerate(rows, start=1) if isinstance(row, dict)], relationships
+    return rows, relationships
 
 
-def read_mapping_text(text: str, *, suffix: str, label: str) -> dict[str, Any]:
+def _file_rows(path: Path) -> tuple[list[tuple[Any, str]], list[tuple[Any, str]]]:
+    """Rows and relationships of one mapping file; raises when the file cannot be read at all."""
+    suffix = path.suffix.casefold()
+    if suffix not in MAPPING_SUFFIXES:
+        raise TableMappingError("use a .yaml, .yml, .json, or .csv file.")
+    try:
+        text = path.read_text(encoding="utf-8").lstrip("﻿")
+    except UnicodeDecodeError as error:
+        raise TableMappingError("not a text file.") from error
     if suffix == ".csv":
-        reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-        rows = [({name: value for name, value in row.items() if name}, f"{label}, row {index}")
-                for index, row in enumerate(reader, start=2)
-                if any((value or "").strip() for value in row.values())]
-        relationships: list[Any] = []
-    else:
-        try:
-            document = json.loads(text) if suffix == ".json" else yaml.safe_load(text)
-        except (json.JSONDecodeError, yaml.YAMLError) as error:
-            raise TableMappingError(f"{label}: not valid {suffix.lstrip('.').upper()} ({error}).") from error
-        rows, relationships = _rows_from_document(document or {}, label)
-    entries = [_entry_from_row(row, where) for row, where in rows]
-    return {"version": "1.0", "table_mappings": entries, "relationships": relationships}
+        reader = csv.DictReader(io.StringIO(text))
+        rows = [
+            ({name: value for name, value in row.items() if name}, f"row {index}")
+            for index, row in enumerate(reader, start=2)
+            if any(str(value or "").strip() for value in row.values())
+        ]
+        return rows, []
+    try:
+        document, lines = _parse(text, suffix)
+    except (json.JSONDecodeError, yaml.YAMLError) as error:
+        raise TableMappingError(f"not valid {suffix.lstrip('.').upper()} ({error}).") from error
+    if isinstance(document, dict) and (version := document.get("version")) is not None:
+        if str(version).strip() not in SUPPORTED_VERSIONS:
+            raise TableMappingError(f"unsupported mapping version '{version}'; this workflow reads version 1.")
+    return _document_rows(document, lines)
 
 
-def load_table_mapping(paths: str | Path | list[str | Path]) -> dict[str, Any]:
-    """Load and merge one or more mapping files into the internal mapping document."""
-    path_list = [Path(path) for path in (paths if isinstance(paths, list) else [paths])]
-    merged: dict[str, Any] = {"version": "1.0", "table_mappings": [], "relationships": []}
+def read_table_mappings(
+    paths: str | Path | Iterable[str | Path],
+    *,
+    table_exists: Callable[[str], bool] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The usable rows of one or more mapping files, merged, and what was left out.
+
+    Returns the internal mapping document and the skipped files and rows, each ``{file, where, reason}``.
+    ``table_exists``, when given, is asked once per Databricks table; a row whose table it does not find is left out.
+    """
+    path_list = [Path(paths)] if isinstance(paths, (str, Path)) else [Path(path) for path in paths]
+    mapping: dict[str, Any] = {"version": "1.0", "table_mappings": [], "relationships": []}
+    skipped: list[dict[str, Any]] = []
+    by_tables: dict[tuple[str, str, str], dict[str, Any]] = {}
+    found: dict[str, bool] = {}
     for path in path_list:
         if not path.is_file():
-            raise FileNotFoundError(f"Table mapping does not exist: {path}")
-        suffix = path.suffix.casefold()
-        if suffix not in MAPPING_SUFFIXES:
-            raise TableMappingError(f"{path.name}: use a .yaml, .yml, .json, or .csv file.")
-        document = read_mapping_text(path.read_text(encoding="utf-8"), suffix=suffix, label=path.name)
-        merged["table_mappings"].extend(document["table_mappings"])
-        merged["relationships"].extend(document["relationships"])
-    if not merged["table_mappings"]:
+            skipped.append({"file": path.name, "where": "", "reason": "the file does not exist."})
+            continue
+        try:
+            rows, relationships = _file_rows(path)
+        except TableMappingError as error:
+            skipped.append({"file": path.name, "where": "", "reason": str(error)})
+            continue
+        for row, where in rows:
+            try:
+                entry = _entry_from_row(row)
+            except TableMappingError as error:
+                skipped.append({"file": path.name, "where": where, "reason": str(error)})
+                continue
+            table = entry["target"]["table"]
+            if table_exists is not None:
+                if table not in found:
+                    found[table] = bool(table_exists(table))
+                if not found[table]:
+                    skipped.append({"file": path.name, "where": where, "reason": f"{table} {NOT_FOUND}."})
+                    continue
+            key = (_key(entry["source"]["table"]), _key(entry["source"].get("datasource") or ""), table.casefold())
+            if key in by_tables:
+                _merge_entry(by_tables[key], entry)
+            else:
+                by_tables[key] = entry
+                mapping["table_mappings"].append(entry)
+        for item, where in relationships:
+            try:
+                mapping["relationships"].append(_relationship(item))
+            except TableMappingError as error:
+                skipped.append({"file": path.name, "where": where, "reason": str(error)})
+    return mapping, skipped
+
+
+def no_usable_mapping_message(skipped: list[dict[str, Any]], limit: int = 5) -> str:
+    message = (
+        "No table mappings found. Each entry needs a Tableau source table and a Databricks target table, e.g. "
+        "'source_table,target_table' in CSV or 'Orders: main.sales.orders' in YAML."
+    )
+    if skipped:
+        listed = " | ".join(problem_text(problem) for problem in skipped[:limit])
+        more = f" (and {len(skipped) - limit} more)" if len(skipped) > limit else ""
+        message += f" Left out: {listed}{more}"
+    return message
+
+
+def load_table_mapping(
+    paths: str | Path | Iterable[str | Path],
+    *,
+    table_exists: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Load and merge one or more mapping files into the internal mapping document.
+
+    Rows that cannot be used are left out; it raises only when no usable row is left.
+    """
+    mapping, skipped = read_table_mappings(paths, table_exists=table_exists)
+    if not mapping["table_mappings"]:
+        raise TableMappingError(no_usable_mapping_message(skipped))
+    return mapping
+
+
+NORMALIZED_MAPPING_FILE = "table-mapping.normalized.yaml"
+MAPPING_CHECK_FILE = "table-mapping-check.json"
+# Errors that mean the Job cannot see a table, so it is not a usable target.
+_NOT_READABLE = (
+    "PERMISSION_DENIED",
+    "INSUFFICIENT_PERMISSIONS",
+    "NO_SUCH_CATALOG",
+    "CATALOG_NOT_FOUND",
+    "SCHEMA_NOT_FOUND",
+    "TABLE_OR_VIEW_NOT_FOUND",
+    "does not exist",
+)
+
+
+def spark_table_exists(spark: Any) -> Callable[[str], bool]:
+    """Whether the Job can see a Databricks table, from Spark's catalog; a table it may not read counts as missing."""
+
+    def exists(name: str) -> bool:
+        try:
+            return bool(spark.catalog.tableExists(name))
+        except Exception as error:  # noqa: BLE001  (Spark raises its own error types)
+            if any(code in str(error) for code in _NOT_READABLE):
+                return False
+            raise
+
+    return exists
+
+
+def check_table_mappings(
+    mapping_files: list[str],
+    *,
+    mappings_path: str,
+    internal_root: str | Path,
+    table_exists: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Read the mapping files once, when a run starts: save the usable rows and what was left out.
+
+    Writes ``table-mapping.normalized.yaml``, which every later step reads, and ``table-mapping-check.json``. Raises
+    when there is no mapping file or no usable row, so a run without a usable mapping stops within a minute.
+    """
+    if not mapping_files:
         raise TableMappingError(
-            "No table mappings found. Each entry needs a Tableau source table and a Databricks target table, e.g. "
-            "'source_table,target_table' in CSV or 'Orders: main.sales.orders' in YAML."
+            f"No table mapping found at {mappings_path}. Add a YAML, JSON, or CSV table mapping there."
         )
-    return merged
+    mapping, skipped = read_table_mappings(mapping_files, table_exists=table_exists)
+    check = {
+        "schema_version": "1.0",
+        "files": [Path(path).name for path in mapping_files],
+        "row_count": len(mapping["table_mappings"]),
+        "relationship_count": len(mapping["relationships"]),
+        "target_tables": sorted({entry["target"]["table"] for entry in mapping["table_mappings"]}),
+        "skipped": skipped,
+    }
+    root = Path(internal_root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / MAPPING_CHECK_FILE).write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
+    if not mapping["table_mappings"]:
+        raise TableMappingError(no_usable_mapping_message(skipped))
+    (root / NORMALIZED_MAPPING_FILE).write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
+    return check
+
+
+def normalized_mapping_path(internal_root: str | Path, mapping_files: list[str]) -> Path:
+    """The run's normalized mapping. Runs started before the first task wrote it read the mapping files now."""
+    path = Path(internal_root) / NORMALIZED_MAPPING_FILE
+    if not path.is_file():
+        path.write_text(yaml.safe_dump(load_table_mapping(mapping_files), sort_keys=False), encoding="utf-8")
+    return path
+
+
+def skipped_mapping_rows(internal_root: str | Path) -> list[dict[str, Any]]:
+    """What the run's first task left out of the table mapping, or nothing for runs started before it checked."""
+    path = Path(internal_root) / MAPPING_CHECK_FILE
+    if not path.is_file():
+        return []
+    return list(json.loads(path.read_text(encoding="utf-8")).get("skipped") or [])

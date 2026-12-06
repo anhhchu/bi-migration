@@ -3398,3 +3398,17 @@ button,
   align-items: center;
   gap: var(--db-space-sm);
 }
+
+.skipped-mapping-rows {
+  margin-bottom: 16px;
+}
+
+.skipped-mapping-rows ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+}
+
+.skipped-mapping-rows li {
+  overflow-wrap: anywhere;
+}

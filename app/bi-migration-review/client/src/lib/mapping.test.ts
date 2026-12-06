@@ -10,6 +10,7 @@ import {
   matchKeys,
   proposalsFor,
   readColumns,
+  skippedMappingText,
   splitTableName,
   type ColumnRead,
 } from './mapping';
@@ -211,5 +212,17 @@ describe('mapping form', () => {
       'State reads state_name (was state_code)',
     ]);
     expect(changesForItem(changes, undefined, undefined)).toEqual([]);
+  });
+});
+
+describe('skippedMappingText', () => {
+  it('names the file and place of a left-out row', () => {
+    expect(
+      skippedMappingText({ file: 'superstore.yaml', where: 'line 9', reason: 'main.sales.peple was not found.' })
+    ).toBe('superstore.yaml, line 9: main.sales.peple was not found.');
+    expect(skippedMappingText({ file: 'broken.yaml', where: '', reason: 'not valid YAML.' })).toBe(
+      'broken.yaml: not valid YAML.'
+    );
+    expect(skippedMappingText({})).toBe('could not be read.');
   });
 });

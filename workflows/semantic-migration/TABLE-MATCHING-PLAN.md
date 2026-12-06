@@ -2,7 +2,7 @@
 
 Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
-Status: plan only (branch `table-matching`). Nothing here is built yet.
+Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 2 dropped), not deployed yet. Phases 2–7 are plan only.
 
 ## The plan in simple steps
 

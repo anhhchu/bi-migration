@@ -45,6 +45,7 @@ def build_grouping_review(
     migration_job_id: str | None = None,
     migration_job_url: str | None = None,
     run_folder: str | None = None,
+    table_mapping_skipped: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     handoff = build_handoff(
         workflow_run_id=workflow_run_id,
@@ -63,6 +64,8 @@ def build_grouping_review(
         "grouping_proposal_path": grouping_proposal_path,
         "groups": groups,
         "excluded_helpers": excluded_helpers,
+        # Mapping files and rows the run could not use, each with its file, place, and reason.
+        "table_mapping_skipped": list(table_mapping_skipped or []),
         "migration_job_id": migration_job_id,
         "migration_job_url": migration_job_url,
         "handoff": handoff,
@@ -95,6 +98,20 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         f"<td>{escape(str(item.get('reason', '—')))}</td></tr>"
         for item in review["excluded_helpers"]
     ) or "<tr><td colspan='2'>No ungrouped UI helpers.</td></tr>"
+    skipped = review.get("table_mapping_skipped") or []
+    skipped_html = (
+        "<section><h2>Left out of the table mapping</h2><p class='muted'>These files or rows could not be used, so "
+        "they were left out. Fix them in the mapping files and propose again if a datasource is missing its tables."
+        "</p><table><thead><tr><th>File</th><th>Where</th><th>Reason</th></tr></thead><tbody>"
+        + "".join(
+            f"<tr><td>{escape(str(item.get('file') or '—'))}</td><td>{escape(str(item.get('where') or '—'))}</td>"
+            f"<td>{escape(str(item.get('reason') or ''))}</td></tr>"
+            for item in skipped
+        )
+        + "</tbody></table></section>"
+        if skipped
+        else ""
+    )
     migration_job_id = review.get("migration_job_id")
     migration_job_url = review.get("migration_job_url") or (f"/jobs/{migration_job_id}" if migration_job_id else None)
     migration_link = (
@@ -134,7 +151,7 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         ".muted{color:#5d6b70}</style>"
         "</head><body><main>"
         f"<p class='eyebrow'>Workflow {escape(review['workflow_run_id'])}</p><h1>Review semantic groups</h1>"
-        f"<p>{escape(review['headline'])}</p>{handoff_html}{''.join(sections)}"
+        f"<p>{escape(review['headline'])}</p>{handoff_html}{skipped_html}{''.join(sections)}"
         f"<section><h2>Excluded UI helpers</h2><table><thead><tr><th>Datasource ID</th><th>Reason</th></tr>"
         f"</thead><tbody>{helper_rows}</tbody></table></section></main></body></html>\n"
     )

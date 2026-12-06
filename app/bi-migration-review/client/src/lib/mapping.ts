@@ -248,3 +248,13 @@ export function changesForItem(
     .filter((change) => change.item_id === itemId && (!reportBuiltAt || change.changed_at > reportBuiltAt))
     .flatMap((change) => mappingDiff(change.before, change.after));
 }
+
+/** A table mapping file or row the Propose run left out (the workflow's table-mapping check). */
+export type SkippedMappingRow = { file?: string; where?: string; reason?: string };
+
+/** One left-out file or row as a sentence: "superstore.yaml, line 9: main.sales.peple was not found …". */
+export function skippedMappingText(row: SkippedMappingRow): string {
+  const place = [row.file, row.where].filter(Boolean).join(', ');
+  const reason = row.reason ?? 'could not be read.';
+  return place ? `${place}: ${reason}` : reason;
+}

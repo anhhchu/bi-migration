@@ -7,10 +7,8 @@ from datasource_semantic_migration.notebook_results import (
     render_volume_links_html,
     summarize_semantic_groups,
 )
-import yaml
-
 from datasource_semantic_migration.semantic_groups import build_semantic_groups
-from datasource_semantic_migration.table_mapping import load_table_mapping
+from datasource_semantic_migration.table_mapping import normalized_mapping_path, skipped_mapping_rows
 from datasource_semantic_migration.artifacts import write_json_artifact
 
 
@@ -35,13 +33,8 @@ metric_ir_index_path = Path(dbutils.widgets.get("metric_ir_index_path"))
 grouping_proposal_path = Path(dbutils.widgets.get("grouping_proposal_path"))
 datasource_ir_index = json.loads(datasource_ir_index_path.read_text(encoding="utf-8"))
 metric_ir_index = json.loads(metric_ir_index_path.read_text(encoding="utf-8"))
-mapping_files = [item["path"] for item in inventory["mapping_files"]]
-if not mapping_files:
-    raise ValueError(f"No table mapping found at {inventory['mappings_path']}. Add a YAML, JSON, or CSV table mapping there.")
-# Merge every mapping file into one normalized document that Genie and later steps read.
-mapping_path = internal_root / "table-mapping.normalized.yaml"
-mapping_path.write_text(yaml.safe_dump(load_table_mapping(mapping_files), sort_keys=False), encoding="utf-8")
-mapping_path = mapping_path.as_posix()
+# The mapping files merged into one normalized document by the first task.
+mapping_path = normalized_mapping_path(internal_root, [item["path"] for item in inventory["mapping_files"]]).as_posix()
 groups_index = build_semantic_groups(
     inventory=inventory,
     datasource_ir_index=datasource_ir_index,
@@ -52,6 +45,8 @@ groups_index = build_semantic_groups(
     candidate_catalog=dbutils.widgets.get("candidate_catalog"),
     candidate_schema=dbutils.widgets.get("candidate_schema"),
 )
+# Mapping rows the first task left out, so the grouping review and the App can list them.
+groups_index["table_mapping_skipped"] = skipped_mapping_rows(internal_root)
 groups_index_path = write_json_artifact(groups_index, internal_root / "semantic-groups-index.json")
 dbutils.jobs.taskValues.set(key="groups_index_path", value=str(groups_index_path))
 result = {

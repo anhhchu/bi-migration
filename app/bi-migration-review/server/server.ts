@@ -904,9 +904,11 @@ await createApp({
                   created_at?: string;
                   input?: { input_volume_path?: string };
                 }>(`${entryPath}/manifest.json`),
-                readJson<{ groups?: SemanticRunGroup[]; summary?: Record<string, number> }>(
-                  `${entryPath}/_internal/semantic-groups-index.json`
-                ),
+                readJson<{
+                  groups?: SemanticRunGroup[];
+                  summary?: Record<string, number>;
+                  table_mapping_skipped?: Array<{ file?: string; where?: string; reason?: string }>;
+                }>(`${entryPath}/_internal/semantic-groups-index.json`),
                 readJson<{ status?: string; headline?: string; totals?: Record<string, number> }>(
                   `${entryPath}/reports/index.json`
                 ),
@@ -948,6 +950,8 @@ await createApp({
                   review?.headline ?? `${groups.length} proposed semantic group${groups.length === 1 ? '' : 's'}.`,
                 totals: review?.totals ?? groupsIndex?.summary ?? {},
                 groups,
+                // Mapping files and rows the Propose run could not use, so step 2 can list them.
+                mappingSkipped: groupsIndex?.table_mapping_skipped ?? [],
                 reportPath: `${entryPath}/reports/index.json`,
                 approval: approval
                   ? {
