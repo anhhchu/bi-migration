@@ -12,7 +12,6 @@ from datasource_semantic_migration.table_mapping import (
     problem_text,
     read_table_mappings,
     skipped_mapping_rows,
-    spark_table_exists,
 )
 
 
@@ -312,7 +311,7 @@ def test_run_check_fails_early_when_nothing_is_usable(tmp_path):
     mapping_file = write(tmp_path, "tables.yaml", "domain: superstore\n")
     internal = tmp_path / "_internal"
 
-    with pytest.raises(TableMappingError, match="No table mapping found at /Volumes/x/mappings"):
+    with pytest.raises(TableMappingError, match="No table list found at /Volumes/x/mappings"):
         check_table_mappings([], mappings_path="/Volumes/x/mappings", internal_root=internal)
     with pytest.raises(TableMappingError, match="Left out: tables.yaml, line 1: 'superstore' is not a full"):
         check_table_mappings([str(mapping_file)], mappings_path=str(tmp_path), internal_root=internal)
@@ -330,24 +329,28 @@ def test_runs_started_before_the_check_read_the_mapping_files_when_needed(tmp_pa
     assert skipped_mapping_rows(internal) == []
 
 
-class FakeCatalog:
-    def __init__(self, error=None):
-        self.error = error
+def test_a_table_list_alone_is_enough_and_its_unknown_names_are_listed(tmp_path):
+    table_list = write(tmp_path, "databricks-tables.txt", "main.sales\nReturns: main.sales.order_returns\nmain.sales.ordrs\n")
+    csv_list = write(tmp_path, "schemas.csv", "schema\nmain.finance\n")
+    internal = tmp_path / "_internal"
 
-    def tableExists(self, name):  # noqa: N802  (Spark's name)
-        if self.error:
-            raise self.error
-        return name == "main.sales.orders"
+    check = check_table_mappings(
+        [str(table_list), str(csv_list)],
+        mappings_path=str(tmp_path),
+        internal_root=internal,
+        table_exists=lambda name: name != "main.sales.ordrs",
+        schema_exists=lambda name: name in {"main.sales", "main.finance"},
+        excluded_schemas=["main.bi_migration"],
+    )
 
-
-class FakeSpark:
-    def __init__(self, error=None):
-        self.catalog = FakeCatalog(error)
-
-
-def test_spark_lookup_counts_a_table_the_job_may_not_read_as_missing():
-    assert spark_table_exists(FakeSpark())("main.sales.orders") is True
-    assert spark_table_exists(FakeSpark())("main.sales.people") is False
-    assert spark_table_exists(FakeSpark(RuntimeError("[INSUFFICIENT_PERMISSIONS] no USE SCHEMA")))("main.hr.x") is False
-    with pytest.raises(RuntimeError, match="connection reset"):
-        spark_table_exists(FakeSpark(RuntimeError("connection reset")))("main.sales.orders")
+    assert check["row_count"] == 0
+    assert check["listed_schemas"] == ["main.sales", "main.finance"]
+    assert check["listed_tables"] == ["main.sales.order_returns"]
+    # The CSV is a table list, not a broken mapping: its rows are not reported.
+    assert reasons(check["skipped"]) == [
+        "databricks-tables.txt, line 3: main.sales.ordrs is not a table in Unity Catalog, or the Job cannot read it."
+    ]
+    assert yaml.safe_load((internal / "table-mapping.normalized.yaml").read_text(encoding="utf-8"))["table_mappings"] == []
+    assert json.loads((internal / "table-matching" / "table-list.json").read_text(encoding="utf-8"))["schemas"] == [
+        "main.sales", "main.finance"
+    ]

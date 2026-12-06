@@ -262,7 +262,7 @@ def test_discovery_rejects_a_mapping_file_of_an_unsupported_type(tmp_path):
     mapping = tmp_path / "table-mapping.md"
     mapping.write_text("# tables\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="must be a .yaml, .yml, .json, or .csv file"):
+    with pytest.raises(ValueError, match="must be a .txt, .yaml, .yml, .json, or .csv file"):
         discover_inputs(
             datasources_path=datasources,
             mappings_path=mapping,

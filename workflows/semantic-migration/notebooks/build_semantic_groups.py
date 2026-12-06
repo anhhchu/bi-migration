@@ -9,6 +9,7 @@ from datasource_semantic_migration.notebook_results import (
 )
 from datasource_semantic_migration.semantic_groups import build_semantic_groups
 from datasource_semantic_migration.table_mapping import normalized_mapping_path, skipped_mapping_rows
+from datasource_semantic_migration.table_matching import table_match_summary
 from datasource_semantic_migration.artifacts import write_json_artifact
 
 
@@ -47,6 +48,8 @@ groups_index = build_semantic_groups(
 )
 # Mapping rows the first task left out, so the grouping review and the App can list them.
 groups_index["table_mapping_skipped"] = skipped_mapping_rows(internal_root)
+# Each datasource's Databricks tables and how they were found, for the grouping review and step 2.
+groups_index["table_matches"] = table_match_summary(internal_root)
 groups_index_path = write_json_artifact(groups_index, internal_root / "semantic-groups-index.json")
 dbutils.jobs.taskValues.set(key="groups_index_path", value=str(groups_index_path))
 result = {

@@ -52,9 +52,19 @@ resources:
                   asset_indexes: '{{input}}'
                   analysis_batch_workers: ${var.analysis_batch_workers}
               environment_key: workflow
-        - task_key: prepare_semantic_grouping
+        # Finds each datasource's Databricks tables from the table list, through the Unity Catalog API.
+        - task_key: match_tables
           depends_on:
             - task_key: analyze_datasources
+          notebook_task:
+            notebook_path: ../notebooks/match_tables.py
+            base_parameters:
+              manifest_path: '{{tasks.inventory_inputs.values.manifest_path}}'
+              inventory_path: '{{tasks.inventory_inputs.values.inventory_path}}'
+          environment_key: workflow
+        - task_key: prepare_semantic_grouping
+          depends_on:
+            - task_key: match_tables
           notebook_task:
             notebook_path: ../notebooks/prepare_semantic_grouping.py
             base_parameters:

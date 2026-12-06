@@ -453,8 +453,8 @@ def read_table_mappings(
 
 def no_usable_mapping_message(skipped: list[dict[str, Any]], limit: int = 5) -> str:
     message = (
-        "No table mappings found. Each entry needs a Tableau source table and a Databricks target table, e.g. "
-        "'source_table,target_table' in CSV or 'Orders: main.sales.orders' in YAML."
+        "No table mappings found. List the Databricks schemas or tables to use (a line 'main.sales'), or give each "
+        "Tableau table its Databricks table, e.g. 'source_table,target_table' in CSV or 'Orders: main.sales.orders' in YAML."
     )
     if skipped:
         listed = " | ".join(problem_text(problem) for problem in skipped[:limit])
@@ -480,30 +480,7 @@ def load_table_mapping(
 
 NORMALIZED_MAPPING_FILE = "table-mapping.normalized.yaml"
 MAPPING_CHECK_FILE = "table-mapping-check.json"
-# Errors that mean the Job cannot see a table, so it is not a usable target.
-_NOT_READABLE = (
-    "PERMISSION_DENIED",
-    "INSUFFICIENT_PERMISSIONS",
-    "NO_SUCH_CATALOG",
-    "CATALOG_NOT_FOUND",
-    "SCHEMA_NOT_FOUND",
-    "TABLE_OR_VIEW_NOT_FOUND",
-    "does not exist",
-)
-
-
-def spark_table_exists(spark: Any) -> Callable[[str], bool]:
-    """Whether the Job can see a Databricks table, from Spark's catalog; a table it may not read counts as missing."""
-
-    def exists(name: str) -> bool:
-        try:
-            return bool(spark.catalog.tableExists(name))
-        except Exception as error:  # noqa: BLE001  (Spark raises its own error types)
-            if any(code in str(error) for code in _NOT_READABLE):
-                return False
-            raise
-
-    return exists
+TABLE_LIST_FILE = "table-matching/table-list.json"
 
 
 def check_table_mappings(
@@ -512,29 +489,69 @@ def check_table_mappings(
     mappings_path: str,
     internal_root: str | Path,
     table_exists: Callable[[str], bool] | None = None,
+    schema_exists: Callable[[str], bool] | None = None,
+    excluded_schemas: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Read the mapping files once, when a run starts: save the usable rows and what was left out.
+    """Read the table list and any detailed mappings once, when a run starts: save what is usable and what was left out.
 
-    Writes ``table-mapping.normalized.yaml``, which every later step reads, and ``table-mapping-check.json``. Raises
-    when there is no mapping file or no usable row, so a run without a usable mapping stops within a minute.
+    Every file is read as a table list (the Databricks schemas and tables it names, checked in Unity Catalog), and
+    YAML, JSON, and CSV files also as a detailed mapping. A file with no usable mapping row is a table list, so its
+    rows are not reported as broken. Writes ``table-mapping.normalized.yaml`` (the detailed rows; table matching adds
+    the rest), ``table-matching/table-list.json``, and ``table-mapping-check.json``. Raises when nothing names a
+    usable Databricks table or schema, so such a run stops within a minute.
     """
+    from .table_list import check_table_list, read_table_list  # table_list reads YAML with this module's parser
+
     if not mapping_files:
         raise TableMappingError(
-            f"No table mapping found at {mappings_path}. Add a YAML, JSON, or CSV table mapping there."
+            f"No table list found at {mappings_path}. Add a file that lists the Databricks schemas or tables to use, "
+            "for example a line 'main.sales'."
         )
-    mapping, skipped = read_table_mappings(mapping_files, table_exists=table_exists)
+    found: dict[str, bool] = {}
+
+    def cached_exists(name: str) -> bool:
+        if name not in found:
+            found[name] = bool(table_exists(name)) if table_exists is not None else True
+        return found[name]
+
+    structured = [path for path in mapping_files if Path(path).suffix.casefold() in MAPPING_SUFFIXES]
+    mapping, skipped = read_table_mappings(structured, table_exists=cached_exists)
+    table_list = check_table_list(
+        read_table_list(mapping_files),
+        table_exists=cached_exists,
+        schema_exists=schema_exists or (lambda name: True),
+        excluded_schemas=excluded_schemas,
+    )
+    rows_by_file = {
+        Path(path).name: len(read_table_mappings([path], table_exists=cached_exists)[0]["table_mappings"])
+        for path in structured
+    }
+    named_files = {line["file"] for line in table_list["lines"]}
+    skipped = [
+        problem
+        for problem in skipped
+        if rows_by_file.get(problem["file"]) or problem["file"] not in named_files
+    ] + [
+        # A detailed mapping's rows already report its tables that cannot be used.
+        {"file": item["file"], "where": item["where"], "reason": f"{item['name']} {item['reason']}"}
+        for item in table_list["ignored"]
+        if not rows_by_file.get(item["file"])
+    ] + list(table_list.get("unreadable") or [])
     check = {
         "schema_version": "1.0",
         "files": [Path(path).name for path in mapping_files],
         "row_count": len(mapping["table_mappings"]),
         "relationship_count": len(mapping["relationships"]),
         "target_tables": sorted({entry["target"]["table"] for entry in mapping["table_mappings"]}),
+        "listed_schemas": table_list["schemas"],
+        "listed_tables": table_list["tables"],
         "skipped": skipped,
     }
     root = Path(internal_root)
-    root.mkdir(parents=True, exist_ok=True)
+    (root / "table-matching").mkdir(parents=True, exist_ok=True)
     (root / MAPPING_CHECK_FILE).write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
-    if not mapping["table_mappings"]:
+    (root / TABLE_LIST_FILE).write_text(json.dumps(table_list, indent=2) + "\n", encoding="utf-8")
+    if not mapping["table_mappings"] and not table_list["schemas"] and not table_list["tables"]:
         raise TableMappingError(no_usable_mapping_message(skipped))
     (root / NORMALIZED_MAPPING_FILE).write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
     return check

@@ -7,7 +7,10 @@ from datasource_semantic_migration.config import WorkflowConfig
 from datasource_semantic_migration.sources.tableau.discovery import discover_inputs, write_inventory
 from datasource_semantic_migration.manifest import build_workflow_manifest
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
-from datasource_semantic_migration.table_mapping import check_table_mappings, problem_text, spark_table_exists
+from databricks.sdk import WorkspaceClient
+
+from datasource_semantic_migration.table_mapping import check_table_mappings, problem_text
+from datasource_semantic_migration.unity_catalog import UnityCatalog
 
 
 for widget_name in (
@@ -61,13 +64,20 @@ inventory_path = write_inventory(
     inventory,
     Path(manifest["runtime"]["internal_path"]) / "inventory" / "input-inventory.json",
 )
-# Read the table mapping now, so a mapping that cannot be used stops the run within a minute. Rows that cannot be
-# used are left out and listed; later steps read the normalized mapping written here.
+# Read the table list and any detailed mapping now, so input that cannot be used stops the run within a minute.
+# Names that do not exist and rows that cannot be used are left out and listed; later steps read what is written here.
+catalog = UnityCatalog(WorkspaceClient())
 mapping_check = check_table_mappings(
     [item["path"] for item in inventory["mapping_files"]],
     mappings_path=inventory["mappings_path"],
     internal_root=manifest["runtime"]["internal_path"],
-    table_exists=spark_table_exists(spark),
+    table_exists=catalog.table_exists,
+    schema_exists=catalog.schema_exists,
+    # The workflow's own schemas are never searched: the staging copies of Tableau extracts would match every column.
+    excluded_schemas=[
+        f"{config.candidate_catalog}.{config.candidate_schema}",
+        f"{config.candidate_catalog}.{config.staging_schema}",
+    ],
 )
 for problem in mapping_check["skipped"]:
     print(f"Left out of the table mapping: {problem_text(problem)}")
@@ -86,6 +96,8 @@ result = {
     "analysis_batch_size": config.analysis_batch_size,
     "summary": inventory["summary"],
     "table_mapping_rows": mapping_check["row_count"],
+    "listed_schemas": mapping_check["listed_schemas"],
+    "listed_tables": len(mapping_check["listed_tables"]),
     "table_mapping_left_out": len(mapping_check["skipped"]),
 }
 print("\n=== Inventory Inputs ===")

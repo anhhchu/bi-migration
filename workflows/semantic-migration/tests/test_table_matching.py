@@ -237,3 +237,111 @@ def test_hints_for_genie_code_name_the_evidence(superstore):
 
     assert "Tableau columns Order ID, Returned were found by name in main.superstore.return_event_bitemporal." in hints
     assert "main.superstore.customer_bitemporal looks versioned (current rows: business_valid_to is null)." in hints
+
+
+class FakeCatalog:
+    def __init__(self, *tables):
+        self.tables = {item["table"]: item for item in tables}
+        self.calls = []
+
+    def list_tables(self, schema):
+        self.calls.append(("list", schema))
+        return [item for item in self.tables.values() if item["schema"] == schema]
+
+    def get_table(self, name):
+        self.calls.append(("get", name))
+        return self.tables.get(name)
+
+
+def superstore_ir():
+    source = sample_file("Superstore.tds")
+    return parse_tableau_datasource(
+        tds_path=source,
+        source_path="/Volumes/main/bi/uploads/demo/datasources/Superstore.tds",
+        document_path="Superstore.tds",
+        workflow_run_id="run-1",
+        package_hash=sha256_file(source),
+        datasource_id="ds-superstore",
+        created_at="2026-12-05T00:00:00Z",
+        inventory_hash="0" * 64,
+    )
+
+
+def test_a_run_with_only_a_schema_listed_finds_every_table_and_adds_rows():
+    from datasource_semantic_migration.table_list import check_table_list, read_table_list
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    catalog = FakeCatalog(*renamed_superstore(), table("main.other", "unrelated", "a", "b"))
+    table_list = {"lines": [], "schemas": ["main.superstore"], "tables": [], "ignored": [],
+                  "notes": [{"file": "tables.txt", "text": "main.superstore\nuse only current rows"}]}
+    mapping = {"version": "1.0", "table_mappings": [], "relationships": []}
+
+    mapping, evidence = run_table_matching(
+        datasource_irs=[superstore_ir()], table_list=table_list, mapping=mapping, catalog=catalog
+    )
+
+    assert evidence["summary"] == {"found": 1}
+    assert evidence["candidate_count"] == 5
+    assert [row["target"]["table"].split(".")[-1] for row in mapping["table_mappings"]] == [
+        "sales_order_line_bitemporal", "customer_bitemporal", "product_bitemporal", "return_event_bitemporal",
+        "regional_manager_assignment_bitemporal",
+    ]
+    assert {row["source"]["datasource"] for row in mapping["table_mappings"]} == {"Sample - Superstore"}
+    assert "use only current rows" in evidence["user_notes"]
+    assert ("list", "main.superstore") in catalog.calls
+
+
+def test_a_detailed_mapping_keeps_its_rows_and_is_not_matched_again():
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    detailed = {
+        "version": "1.0",
+        "table_mappings": [
+            {"source": {"table": name}, "target": {"table": f"main.gold.{name.lower()}"}, "columns": {"Order ID": "id"}}
+            for name in ("Orders", "Returns", "People")
+        ],
+        "relationships": [],
+    }
+    catalog = FakeCatalog(*renamed_superstore())
+    table_list = {"lines": [], "schemas": ["main.superstore"], "tables": [], "ignored": [], "notes": []}
+
+    mapping, evidence = run_table_matching(
+        datasource_irs=[superstore_ir()], table_list=table_list, mapping=detailed, catalog=catalog
+    )
+
+    assert mapping["table_mappings"] == detailed["table_mappings"]
+    assert evidence["datasources"][0]["outcome"] == "given"
+    assert evidence["datasources"][0]["detailed_mapping_tables"] == ["orders", "people", "returns"]
+
+
+def test_a_table_list_line_naming_the_datasource_gives_its_tables():
+    from datasource_semantic_migration.table_list import check_table_list, read_table_list
+    from datasource_semantic_migration.table_matching import run_table_matching
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "tables.txt"
+        path.write_text(
+            "Superstore uses main.superstore.sales_order_line_bitemporal and main.superstore.customer_bitemporal\n",
+            encoding="utf-8",
+        )
+        table_list = check_table_list(
+            read_table_list([path]), table_exists=lambda name: True, schema_exists=lambda name: True
+        )
+    catalog = FakeCatalog(*renamed_superstore())
+
+    mapping, evidence = run_table_matching(
+        datasource_irs=[superstore_ir()],
+        table_list=table_list,
+        mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+        catalog=catalog,
+    )
+
+    match = evidence["datasources"][0]
+    assert match["outcome"] == "given"
+    assert [item["table"].split(".")[-1] for item in match["tables"]] == [
+        "sales_order_line_bitemporal", "customer_bitemporal"
+    ]
+    assert match["table_list_lines"] == [{"file": "tables.txt", "where": "line 1"}]
+    assert [row["match"]["how"] for row in mapping["table_mappings"]] == ["given", "given"]

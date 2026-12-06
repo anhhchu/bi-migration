@@ -436,3 +436,117 @@ def candidate_hints(match: dict[str, Any]) -> list[str]:
         if table.get("key"):
             hints.append(f"{table['table']} declares the key {', '.join(table['key'])}.")
     return hints
+
+
+def _plain_name(name: str) -> str:
+    return ".".join(part.strip("`") for part in str(name).split("."))
+
+
+def run_table_matching(
+    *,
+    datasource_irs: list[dict[str, Any]],
+    table_list: dict[str, Any],
+    mapping: dict[str, Any],
+    catalog: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Find every datasource's tables and add them to the normalized mapping.
+
+    ``table_list`` is the checked table list (``table_list.check_table_list``); ``mapping`` holds the detailed rows,
+    which stay as they are; ``catalog`` is a ``unity_catalog.UnityCatalog``. Returns the mapping with a row per
+    matched (Tableau table, Databricks table) pair, and the evidence for ``matches.json``.
+    """
+    from .semantic_groups import _mapping_targets
+    from .table_list import pair_table_list, table_list_notes, tableau_names
+
+    columns = [datasource_columns(ir) for ir in datasource_irs]
+    names = tableau_names(
+        [
+            {**item, "tables": [table["name"] for table in item["tables"].values()]}
+            for item in columns
+        ]
+    )
+    pairs = pair_table_list(table_list, names)
+    candidates: dict[str, dict[str, Any]] = {}
+    for schema in table_list.get("schemas") or []:
+        for record in catalog.list_tables(schema):
+            candidates[_plain_name(record["table"])] = record
+    for name in table_list.get("tables") or []:
+        if _plain_name(name) not in candidates and (record := catalog.get_table(name)) is not None:
+            candidates[_plain_name(name)] = record
+
+    rows: list[dict[str, Any]] = []
+    matches = []
+    for ir, item in zip(datasource_irs, columns, strict=True):
+        selected, _ = _mapping_targets(mapping, ir)
+        mapped = {_relation_name(entry["source"]["table"]) for entry in selected}
+        mine = [
+            {**pair, "tables": [_plain_name(table) for table in pair["tables"]]}
+            for pair in pairs
+            if pair["datasource_id"] == item["datasource_id"]
+        ]
+        search_schemas = sorted({schema for pair in mine for schema in pair["schemas"]})
+        match = match_datasource(
+            item, candidates, given=mine, mapped_tables=mapped, search_schemas=search_schemas or None
+        )
+        match["table_list_lines"] = [{"file": pair["file"], "where": pair["where"]} for pair in mine]
+        match["detailed_mapping_tables"] = sorted(mapped)
+        rows.extend(row for row in mapping_rows(match) if _relation_name(row["source"]["table"]) not in mapped)
+        matches.append(match)
+
+    summary: dict[str, int] = {}
+    for match in matches:
+        summary[match["outcome"]] = summary.get(match["outcome"], 0) + 1
+    evidence = {
+        "schema_version": "1.0",
+        "summary": summary,
+        "searched_schemas": list(table_list.get("schemas") or []),
+        "listed_tables": list(table_list.get("tables") or []),
+        "candidate_count": len(candidates),
+        "datasources": matches,
+        "user_notes": table_list_notes(table_list),
+    }
+    return {**mapping, "table_mappings": [*mapping.get("table_mappings", []), *rows]}, evidence
+
+
+def match_summary_text(evidence: dict[str, Any]) -> str:
+    """One plain sentence about the matches: "4 datasources: 3 found, 1 needs a choice"."""
+    labels = {"given": "given", "found": "found", "needs_choice": "need a choice", "not_found": "not found"}
+    total = sum(evidence["summary"].values())
+    parts = [f"{count} {labels.get(outcome, outcome)}" for outcome, count in sorted(evidence["summary"].items())]
+    return f"{total} datasource{'s' if total != 1 else ''}: " + ", ".join(parts)
+
+
+MATCHES_FILE = "table-matching/matches.json"
+OUTCOME_LABELS = {
+    "needs_choice": "Needs a choice",
+    "not_found": "Not found",
+    "found": "Found",
+    "given": "Named in the table list",
+}
+
+
+def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
+    """Each datasource's tables and how they were found, unclear ones first, for the grouping review and the App."""
+    path = Path(internal_root) / MATCHES_FILE
+    if not path.is_file():
+        return []
+    import json
+
+    evidence = json.loads(path.read_text(encoding="utf-8"))
+    order = list(OUTCOME_LABELS)
+    items = [
+        {
+            "datasource_id": match["datasource_id"],
+            "datasource_name": match["datasource_name"],
+            "outcome": match["outcome"],
+            "coverage": match.get("coverage"),
+            "column_count": match.get("column_count"),
+            "covered_count": match.get("covered_count"),
+            "tables": [{"table": table["table"], "how": table["how"]} for table in match["tables"]],
+            "alternatives": [item["table"] for item in match.get("alternatives") or []],
+            "reason": match.get("reason"),
+        }
+        for match in evidence.get("datasources") or []
+    ]
+    return sorted(items, key=lambda item: (order.index(item["outcome"]) if item["outcome"] in order else 9,
+                                           str(item["datasource_name"]).casefold()))

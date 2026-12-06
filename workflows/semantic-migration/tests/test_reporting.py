@@ -465,3 +465,24 @@ def test_the_design_stage_counts_number_matches_and_ignores_findings_closed_by_d
     # The removed measure is left out on purpose too, so nothing blocks and every acceptance check is met.
     assert design["status"] != "FAIL", design
     assert design["summary"] == "All 3 measures in the Metric View pass the checks."
+
+
+def test_grouping_review_lists_each_datasources_tables_and_how_they_were_found():
+    review = build_grouping_review(
+        workflow_run_id="123",
+        groups_index_path="/Volumes/main/bi/runs/123/_internal/semantic-groups-index.json",
+        grouping_proposal_path="/Volumes/main/bi/runs/123/_internal/semantic-grouping-proposal.json",
+        groups=[],
+        excluded_helpers=[],
+        table_matches=[
+            {"datasource_name": "Shipments", "outcome": "needs_choice", "covered_count": 19, "column_count": 21,
+             "tables": [{"table": "main.logistics.shipments", "how": "found"}],
+             "alternatives": ["main.logistics_archive.shipments"], "reason": "Another listed table has the same columns."},
+        ],
+    )
+    html = render_grouping_review_html(review)
+
+    assert "Databricks tables for each datasource" in html
+    assert "<code>main.logistics.shipments</code>" in html
+    assert "Also possible: main.logistics_archive.shipments" in html
+    assert "Needs a choice" in html and "19 of 21" in html

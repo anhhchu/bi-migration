@@ -24,8 +24,9 @@ from .workbooks import (
 SUPPORTED_DATASOURCE_SUFFIXES = {".tds", ".tdsx", ".twb", ".twbx"}
 # The definition each package kind holds; it is the only member discovery unzips.
 PACKAGE_DEFINITION_SUFFIXES = {".tdsx": ".tds", ".twbx": ".twb"}
-# Any YAML, JSON, or CSV file in mappings/ is read as table mapping; several files are merged.
-SUPPORTED_MAPPING_SUFFIXES = {".yaml", ".yml", ".json", ".csv"}
+# Any text, YAML, JSON, or CSV file in mappings/ is read as a table list (and YAML, JSON, CSV also as a detailed
+# table mapping); several files are merged.
+SUPPORTED_MAPPING_SUFFIXES = {".txt", ".yaml", ".yml", ".json", ".csv"}
 EMBEDDED_EXTRACT_SUFFIXES = {".hyper", ".tde"}
 
 
@@ -228,7 +229,7 @@ def _mapping_inventory(mappings_path: Path) -> list[dict[str, Any]]:
         return []
     if mappings_path.is_file():
         if mappings_path.suffix.casefold() not in SUPPORTED_MAPPING_SUFFIXES:
-            raise ValueError(f"Table mapping must be a .yaml, .yml, .json, or .csv file: {mappings_path}")
+            raise ValueError(f"The table list must be a .txt, .yaml, .yml, .json, or .csv file: {mappings_path}")
         candidates = [mappings_path]
     elif mappings_path.is_dir():
         candidates = sorted(mappings_path.iterdir(), key=lambda item: item.name.casefold())

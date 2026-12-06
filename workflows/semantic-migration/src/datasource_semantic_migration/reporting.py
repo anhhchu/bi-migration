@@ -28,6 +28,7 @@ from .repair_history import history_for_report, load_history, requesters, saved_
 from .source_systems import fill_source, source_label, source_system_of
 from .report_html import render_workflow_html  # noqa: F401  (re-exported for notebooks)
 from .proposal_handoff import build_handoff
+from .table_matching import OUTCOME_LABELS
 
 # The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
 # changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
@@ -46,6 +47,7 @@ def build_grouping_review(
     migration_job_url: str | None = None,
     run_folder: str | None = None,
     table_mapping_skipped: list[dict[str, Any]] | None = None,
+    table_matches: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     handoff = build_handoff(
         workflow_run_id=workflow_run_id,
@@ -66,6 +68,8 @@ def build_grouping_review(
         "excluded_helpers": excluded_helpers,
         # Mapping files and rows the run could not use, each with its file, place, and reason.
         "table_mapping_skipped": list(table_mapping_skipped or []),
+        # Each datasource's Databricks tables and how they were found (table matching).
+        "table_matches": list(table_matches or []),
         "migration_job_id": migration_job_id,
         "migration_job_url": migration_job_url,
         "handoff": handoff,
@@ -74,6 +78,20 @@ def build_grouping_review(
             f"proposal_run_id={workflow_run_id} so it migrates exactly this proposal."
         ),
     }
+
+
+
+def _table_match_row(item: dict[str, Any]) -> str:
+    """One datasource's tables in the grouping review: the tables, how they were found, and the columns found."""
+    tables = "".join(f"<code>{escape(str(table['table']))}</code><br>" for table in item.get("tables") or []) or "—"
+    if item.get("alternatives"):
+        tables += f"<small>Also possible: {escape(', '.join(item['alternatives'][:3]))}</small>"
+    outcome = OUTCOME_LABELS.get(str(item.get("outcome")), str(item.get("outcome")))
+    return (
+        f"<tr><td>{escape(str(item.get('datasource_name') or ''))}</td><td>{tables}</td>"
+        f"<td>{escape(outcome)}<br><small>{escape(str(item.get('reason') or ''))}</small></td>"
+        f"<td>{item.get('covered_count', 0)} of {item.get('column_count', 0)}</td></tr>"
+    )
 
 
 def render_grouping_review_html(review: dict[str, Any]) -> str:
@@ -110,6 +128,16 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         )
         + "</tbody></table></section>"
         if skipped
+        else ""
+    )
+    matches = review.get("table_matches") or []
+    matches_html = (
+        "<section><h2>Databricks tables for each datasource</h2><p class='muted'>Found from the table list by column "
+        "names. Genie Code decides the columns, joins, and grain when it builds each Metric View.</p><table><thead><tr>"
+        "<th>Datasource</th><th>Tables</th><th>How</th><th>Columns found</th></tr></thead><tbody>"
+        + "".join(_table_match_row(item) for item in matches)
+        + "</tbody></table></section>"
+        if matches
         else ""
     )
     migration_job_id = review.get("migration_job_id")
@@ -151,7 +179,7 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         ".muted{color:#5d6b70}</style>"
         "</head><body><main>"
         f"<p class='eyebrow'>Workflow {escape(review['workflow_run_id'])}</p><h1>Review semantic groups</h1>"
-        f"<p>{escape(review['headline'])}</p>{handoff_html}{skipped_html}{''.join(sections)}"
+        f"<p>{escape(review['headline'])}</p>{handoff_html}{skipped_html}{matches_html}{''.join(sections)}"
         f"<section><h2>Excluded UI helpers</h2><table><thead><tr><th>Datasource ID</th><th>Reason</th></tr>"
         f"</thead><tbody>{helper_rows}</tbody></table></section></main></body></html>\n"
     )
