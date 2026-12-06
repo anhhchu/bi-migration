@@ -179,8 +179,8 @@ Changes:
 - **Discovery:** Unity Catalog API calls, one per listed schema or table, about a second each. They use no compute beyond the Propose task that is already running, and no SQL warehouse.
 - **Matching:** in-memory comparison of names; well under a second for hundreds of tables.
 - **Grain and keys:** one aggregate query per table in the group build, in the pass that already counts rows; approximate distinct counts keep it cheap on large tables, and only the best candidate key is checked exactly.
-- **Phase 6 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
-- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 6 suggestion for unclear cases goes into the grouping request.
+- **Phase 7 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
+- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 7 suggestion for unclear cases goes into the grouping request.
 - **The expensive outcome is a wrong match:** a group built against the wrong table costs a group build (about 25 minutes for Superstore) plus the fix. That is why unclear cases become a step 2 question instead of a guess.
 
 ## 7. Step 2: check the groups and tables
@@ -330,7 +330,8 @@ These fix the failed run and are needed by everything above.
 | 3 | Step 2 table questions (section 7.2), saved decisions, migration applies them | unclear tables are settled before migrating |
 | 4 | Grouping from Tableau only, group editing in step 2 (section 7.1), broken proposals reported instead of failing | a wrong group is fixed in step 2 without a new Propose run |
 | 5 | Step 3 "Check results and sign off" (section 9): results and decisions per group, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
-| 6 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
+| 6 | Adding Tableau files to a migration (section 15): only new and changed files are processed, new datasources are placed in existing groups or new ones, only affected groups are rebuilt | adding one workbook does not rebuild or re-ask anything else |
+| 7 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
 
 ## 13. Tests
 
@@ -343,6 +344,19 @@ These fix the failed run and are needed by everything above.
 - Busy screens: items with the same question become one table with per-row and for-all answers; folded lines carry the right counts; filters and "Show N more" keep lists short; the step 3 side list shows each Metric View's status.
 - Step 3: a group with nothing to decide shows its result and Sign off; each decision kind's answers act (Genie Code fix, keep, remove, exact column pair, change the table then rebuild); the tables panel is read-only apart from Change; no Table mapping editor.
 - App: readiness with a table list and no detailed mapping; the example shown on both input methods; moving a datasource between groups and leaving one out; the step 2 dropdowns open on the listed schema and sort by column coverage; Approve disabled until every datasource has tables or is left out; saved decisions reach the migration Job.
+
+## 15. Adding Tableau files to a migration (incremental)
+
+People add Tableau files to the same migration folder later. Propose then works only on what changed, and the existing groups, Metric Views, decisions, and sign-offs stay as they are.
+
+1. **Find what changed, by content.** Discovery already records each file's sha256 (`asset_id`). Propose compares it with the last approved run of the same input: **new** (hash not seen), **changed** (same file name, new hash), **removed** (seen before, gone now), **unchanged**. Only new and changed datasources are analyzed and matched to tables, using the same table list.
+2. **Place new datasources.** Genie Code gets the approved groups as fixed context and proposes, for each new datasource, an existing group or a new one. Existing groups are never regrouped unless a person moves a datasource in step 2.
+3. **Step 2 shows only the changes:** "3 new datasources" with **Add to Sales** (suggested) · **New group** · **Leave it out**, their table questions, and "2 removed: remove from Wholesale?" Unchanged groups are one line each.
+4. **Approve builds only what is affected:** groups that gained, changed, or lost a datasource are rebuilt (the existing group Job); new groups are built; other Metric Views are untouched. A rebuilt group keeps its decisions (carried forward as today) and loses its sign-off until a person signs again.
+
+**Why not Auto Loader.** Auto Loader is for streaming data files into Delta tables with a checkpoint of seen files. Here the files are few, are parsed as XML or zip in Python, and the state that matters is which files are in approved groups, not which were seen: a changed file must be processed again, and a removed one must be noticed. The content hashes already in the inventory answer that with one listing. If people want Propose to start on its own when files arrive, a Jobs file arrival trigger on the Volume folder can do it; by default a person starts it, so compute is spent only when asked.
+
+Phase: after phase 5 (it needs step 2 group editing and the step 3 redesign).
 
 ## 14. Decided and to confirm
 
@@ -358,6 +372,6 @@ Decided (2026-12-05):
 
 Recommended, to confirm:
 
-1. **Genie Code and close calls (phase 6):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
+1. **Genie Code and close calls (phase 7):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
 2. **Thresholds:** relative rather than fixed (section 4.4), tuned on the first real migrations.
 3. **Picking another table:** the step 2 dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 7.2).
