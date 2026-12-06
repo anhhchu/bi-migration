@@ -99,7 +99,8 @@ let dashboardMigrationName = defaultMigrationName;
 const defaultTargetCatalog = process.env.BI_MIGRATION_TARGET_CATALOG ?? 'main';
 const defaultTargetSchema = process.env.BI_MIGRATION_TARGET_SCHEMA ?? 'superstore';
 const volumeRoot = process.env.DATABRICKS_VOLUME_FILES?.replace(/\/$/, '') ?? '';
-let activeVolumeRoot = volumeRoot;
+// The upload Volume this App was installed with. Requests never change it, so one page cannot move everyone's uploads.
+const activeVolumeRoot = volumeRoot;
 const namespaceSchema = z.string().min(1).max(255);
 const migrationNameSchema = z
   .string()
@@ -755,7 +756,6 @@ await createApp({
         const requestedVolume =
           typeof request.query.volume === 'string' ? volumePathFromName(request.query.volume) : '';
         const selectedVolume = requestedVolume || activeVolumeRoot;
-        if (selectedVolume) activeVolumeRoot = selectedVolume;
         const migrationName = requestMigrationName(request.query.migration);
         const migrationMode = requestMigrationMode(request.query.mode);
         if (!migrationName) {
@@ -2598,7 +2598,6 @@ await createApp({
         const volume = volumeHandle(request);
         const volumePath = `${migrationInputsRoot(selectedVolume, migrationName, migrationMode)}/${inputDirectory}/${storageFileName}`;
         await volume.upload(volumePath, contents, { overwrite: true });
-        activeVolumeRoot = selectedVolume;
         response.status(201).json({
           name: storageFileName,
           originalName: fileName,

@@ -1477,8 +1477,8 @@ function UploadPanel({
       ? processingRunKey('upload', selectedVolume, migrationName)
       : processingRunKey('volume', datasourcePath, mappingPath);
   const currentRun = processingRuns[runKey] ?? null;
+  // The server names the upload Volume (the one the App was installed with); the page follows it.
   const uploadsQuery = new URLSearchParams({
-    volume: selectedVolume,
     migration: migrationName,
     mode: migrationMode,
   }).toString();
@@ -1501,9 +1501,7 @@ function UploadPanel({
     // Drop a reply for a migration this page has since switched away from.
     if (query !== latestUploadsQuery.current) return;
     setUploads({ ...payload, files: payload.files ?? [], detectedNamespaces: payload.detectedNamespaces ?? [] });
-    if (payload.uploadDestination?.fullName) {
-      setSelectedVolume((current) => current || payload.uploadDestination?.fullName || '');
-    }
+    setSelectedVolume(payload.uploadDestination?.fullName ?? '');
     if (!migrationName && payload.migrationName) {
       // A first visit starts with the App's default migration name.
       setMigrationName(payload.migrationName);
