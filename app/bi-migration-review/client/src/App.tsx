@@ -19,6 +19,7 @@ import {
   type SkippedMappingRow,
 } from './lib/mapping';
 import { MeasureDetails, MeasureDetailsToggle, type BucketRef, type MeasureBucket } from './MeasureDetails';
+import { TableChoicesPanel, type TableChoiceInput, type TableChoicesView } from './TableChoices';
 import { isOutdatedReport, missingReportParts } from './lib/report-version';
 import { SqlBlock } from './SqlBlock';
 import { BusinessQuestionsCard } from './BusinessQuestions';
@@ -2133,6 +2134,11 @@ function SemanticRunBrowser({
   );
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [groupReview, setGroupReview] = useState<SemanticGroupReview | null>(null);
+  // Step 2: each datasource's tables and the questions only a person can answer.
+  const [tableChoices, setTableChoices] = useState<(TableChoicesView & { runId: string }) | null>(null);
+  const [savingChoice, setSavingChoice] = useState(false);
+  const [loadingChoices, setLoadingChoices] = useState(false);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
   const [loadingRuns, setLoadingRuns] = useState(true);
   const [loadingGroup, setLoadingGroup] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -2405,6 +2411,49 @@ function SemanticRunBrowser({
         }
       : undefined;
 
+  useEffect(() => {
+    if (stage !== 2 || !selectedRunId || !root) return;
+    let cancelled = false;
+    setChoiceError(null);
+    setLoadingChoices(true);
+    fetch(`/api/semantic-runs/${selectedRunId}/tables?root=${encodeURIComponent(root)}`)
+      .then(async (response) => (response.ok ? ((await response.json()) as TableChoicesView) : null))
+      .then((view) => {
+        if (!cancelled) setTableChoices(view ? { ...view, runId: selectedRunId } : null);
+      })
+      .catch(() => {
+        if (!cancelled) setTableChoices(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChoices(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, selectedRunId, root]);
+
+  const chooseTables = async (input: TableChoiceInput): Promise<boolean> => {
+    if (!selectedRunId) return false;
+    setSavingChoice(true);
+    setChoiceError(null);
+    try {
+      const response = await fetch(`/api/semantic-runs/${selectedRunId}/tables`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...input, root }),
+      });
+      const payload = (await response.json()) as TableChoicesView & { error?: string; detail?: string };
+      if (!response.ok) throw new Error(payload.error ?? 'The answer was not saved.');
+      setTableChoices({ ...payload, runId: selectedRunId });
+      return true;
+    } catch (error) {
+      setChoiceError(error instanceof Error ? error.message : 'The answer was not saved.');
+      return false;
+    } finally {
+      setSavingChoice(false);
+    }
+  };
+
   const startMigration = async () => {
     if (!selectedRunId || submitting) return;
     setSubmitting(true);
@@ -2463,6 +2512,8 @@ function SemanticRunBrowser({
   const awaitingApproval = Boolean(
     selectedRun && !selectedRun.supersededBy && PENDING_APPROVAL_STATUSES.has(selectedRun.status)
   );
+  const choices = stage === 2 && tableChoices?.available && tableChoices.runId === selectedRunId ? tableChoices : null;
+  const checkingTables = stage === 2 && loadingChoices && !choices;
 
   return (
     <section className="run-browser" aria-label="Semantic migration runs">
@@ -2608,22 +2659,37 @@ function SemanticRunBrowser({
                   {stage === 2 &&
                   awaitingApproval &&
                   (!migrationForSelectedRun || migrationForSelectedRun.approval === 'rejected') ? (
-                    <div className="run-next-step">
-                      <strong>Next step: approve</strong>
-                      <p>
-                        Check each group&apos;s datasources and target tables, then approve. This starts the Migrate
-                        approved semantic groups Job for exactly this run.
-                      </p>
-                      <Button onClick={() => void startMigration()} disabled={submitting}>
-                        <Play className="size-4" aria-hidden="true" />
-                        {submitting
-                          ? 'Starting…'
-                          : `Approve and migrate ${selectedRun.groups.length} ${
-                              selectedRun.groups.length === 1 ? 'group' : 'groups'
-                            }`}
-                      </Button>
-                      <small>Approval is recorded as {sessionUser?.displayName ?? 'the signed-in user'}.</small>
-                    </div>
+                    checkingTables ? (
+                      <div className="run-next-step run-next-step--muted">
+                        <strong>Checking the tables…</strong>
+                      </div>
+                    ) : choices ? (
+                      <div className="run-next-step">
+                        <strong>Next step: check the tables</strong>
+                        <p>
+                          {choices.open
+                            ? `Answer ${choices.open} ${choices.open === 1 ? 'question' : 'questions'} on the right, then approve there.`
+                            : 'Every datasource has its tables. Approve on the right to build the Metric Views.'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="run-next-step">
+                        <strong>Next step: approve</strong>
+                        <p>
+                          Check each group&apos;s datasources and target tables, then approve. This starts the Migrate
+                          approved semantic groups Job for exactly this run.
+                        </p>
+                        <Button onClick={() => void startMigration()} disabled={submitting}>
+                          <Play className="size-4" aria-hidden="true" />
+                          {submitting
+                            ? 'Starting…'
+                            : `Approve and migrate ${selectedRun.groups.length} ${
+                                selectedRun.groups.length === 1 ? 'group' : 'groups'
+                              }`}
+                        </Button>
+                        <small>Approval is recorded as {sessionUser?.displayName ?? 'the signed-in user'}.</small>
+                      </div>
+                    )
                   ) : null}
                   {migrationForSelectedRun ? (
                     <Alert variant={migrationForSelectedRun.approval === 'rejected' ? 'destructive' : 'default'}>
@@ -2665,7 +2731,7 @@ function SemanticRunBrowser({
               </Card>
             ) : null}
 
-            {selectedRun?.groups.length ? (
+            {selectedRun?.groups.length && !choices ? (
               <Card className="workspace-card">
                 <CardHeader>
                   <CardTitle>Semantic groups · {selectedRun.groups.length}</CardTitle>
@@ -2701,8 +2767,23 @@ function SemanticRunBrowser({
             {stage === 2 && selectedRun?.mappingSkipped?.length ? (
               <SkippedMappingRows rows={selectedRun.mappingSkipped} />
             ) : null}
-            {loadingGroup ? <DetailLoadingState /> : null}
-            {!loadingGroup && groupReview ? (
+            {choices ? (
+              <TableChoicesPanel
+                view={choices}
+                saving={savingChoice}
+                error={choiceError}
+                onChoose={chooseTables}
+                approving={submitting}
+                onApprove={
+                  awaitingApproval && (!migrationForSelectedRun || migrationForSelectedRun.approval === 'rejected')
+                    ? () => void startMigration()
+                    : undefined
+                }
+                approverName={sessionUser?.displayName ?? 'the signed-in user'}
+              />
+            ) : null}
+            {checkingTables || (!choices && loadingGroup) ? <DetailLoadingState /> : null}
+            {!choices && !checkingTables && !loadingGroup && groupReview ? (
               <SemanticGroupReviewPanel
                 review={groupReview}
                 awaitingApproval={awaitingApproval}

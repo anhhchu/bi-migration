@@ -2,7 +2,7 @@
 
 Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
-Status: phases 1 and 2 and readable run names (section 16) are built on branch `table-matching`, not deployed yet: the mapping reader fixes and rule 2 dropped; the table list, `match_tables`, hints and notes for Genie Code, grain and keys worked out in the build, and the Upload page example. Phases 3–7 are plan only. **Focus now: step 2 table mapping** (phase 3: the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
+Status: phases 1, 2, and 3 and readable run names (section 16) are built on branch `table-matching`, not deployed yet: the mapping reader fixes and rule 2 dropped; the table list, `match_tables`, hints and notes for Genie Code, grain and keys worked out in the build, and the Upload page example; step 2 "Check the tables" (each datasource's tables, choice cards with candidates and column counts, Add a table…, Leave it out, Undo, approve only when settled, answers in `decisions/grouping-and-tables.json` applied by the migration Job). Not yet in step 2: the batched answers for the same question, the search box, and group editing (phase 4). Phases 4–7 are plan only. **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
 
 ## The plan in simple steps
 

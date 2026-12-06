@@ -1,0 +1,603 @@
+/**
+ * Step 2 "Check and approve": each datasource's Databricks tables, the questions only a person can answer, and the
+ * approve bar. The server builds the view (server/table-choices.ts); each answer is saved at once and the view comes
+ * back updated. Columns are never mapped here: Genie Code decides them when it builds the Metric View.
+ */
+import { useMemo, useState } from 'react';
+import { Button } from '@databricks/appkit-ui/react';
+import { AlertCircle, CheckCircle2, CircleX, Play } from 'lucide-react';
+import { useJson } from './lib/use-json';
+
+export type TableEvidence = {
+  table: string;
+  how?: string;
+  columns?: number;
+  tableau_table?: string;
+  table_type?: string | null;
+  versioned?: { current_rows?: string } | null;
+  key?: string[];
+};
+export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out';
+export type DatasourceChoice = {
+  datasourceId: string;
+  name: string;
+  file: string;
+  outcome: 'given' | 'found' | 'needs_choice' | 'not_found';
+  reason: string;
+  columnCount: number;
+  coveredCount: number;
+  proposed: TableEvidence[];
+  candidates: TableEvidence[];
+  fromMapping: boolean;
+  decision: { tables?: string[]; left_out?: boolean; decided_by?: string; decided_at?: string } | null;
+  tables: string[];
+  state: ChoiceState;
+};
+export type GroupChoices = {
+  groupId: string;
+  displayName: string;
+  datasources: DatasourceChoice[];
+  helperCount: number;
+  open: number;
+  tableCount: number;
+};
+export type TableChoicesView = {
+  available: boolean;
+  editable: boolean;
+  groups: GroupChoices[];
+  notMigrated: DatasourceChoice[];
+  summary: { ready: number; confirm: number; missing: number; leftOut: number };
+  open: number;
+  settled: boolean;
+  searchedSchemas: string[];
+};
+export type TableChoiceInput = { datasourceId: string; tables?: string[]; leftOut?: true; reset?: true };
+
+const SHOWN_ROWS = 6;
+const SHOWN_CHIPS = 3;
+
+/** A table as people read it: schema.table, with the full name on hover. */
+const shortName = (table: string) => table.split('.').slice(1).join('.');
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function TableChip({ table, evidence }: { table: string; evidence?: TableEvidence }) {
+  const notes = [
+    evidence?.versioned?.current_rows ? `versioned · current rows: ${evidence.versioned.current_rows}` : null,
+    evidence?.key?.length ? `key: ${evidence.key.join(', ')}` : null,
+  ].filter(Boolean);
+  return (
+    <span className="table-chip" title={[table, ...notes].join('\n')}>
+      {shortName(table)}
+      {notes.length ? <small>{notes.join(' · ')}</small> : null}
+    </span>
+  );
+}
+
+function StatePill({ state }: { state: ChoiceState }) {
+  if (state === 'ready')
+    return (
+      <span className="choice-pill choice-pill--ok">
+        <CheckCircle2 aria-hidden="true" /> Ready
+      </span>
+    );
+  if (state === 'confirm')
+    return (
+      <span className="choice-pill choice-pill--todo">
+        <AlertCircle aria-hidden="true" /> Confirm
+      </span>
+    );
+  if (state === 'missing')
+    return (
+      <span className="choice-pill choice-pill--no">
+        <CircleX aria-hidden="true" /> No table
+      </span>
+    );
+  return <span className="choice-pill">Left out</span>;
+}
+
+/** Catalog, then schema, then table, as the signed-in user can see them; opens on the table list's schema. */
+function TablePicker({
+  defaultSchema,
+  candidates,
+  onPick,
+  onCancel,
+}: {
+  defaultSchema: string | undefined;
+  candidates: TableEvidence[];
+  onPick: (table: string) => void;
+  onCancel: () => void;
+}) {
+  const [catalog, setCatalog] = useState(defaultSchema?.split('.')[0] ?? '');
+  const [schema, setSchema] = useState(defaultSchema?.split('.')[1] ?? '');
+  const [table, setTable] = useState('');
+  const catalogs = useJson<{ catalogs: Array<{ name: string }> }>('/api/databricks/catalogs');
+  const schemas = useJson<{ schemas: Array<{ name: string }> }>(
+    catalog ? `/api/databricks/schemas?catalog=${encodeURIComponent(catalog)}` : null
+  );
+  const tables = useJson<{ tables: Array<{ fullName: string; name: string; tableType: string }> }>(
+    catalog && schema
+      ? `/api/databricks/targets?catalog=${encodeURIComponent(catalog)}&schema=${encodeURIComponent(schema)}`
+      : null
+  );
+  // The datasource's best-covering tables first, with their column counts; then the rest by name.
+  const counts = new Map(candidates.map((item) => [item.table.toLowerCase(), item.columns ?? 0]));
+  const choices = (tables.data?.tables ?? [])
+    .filter((item) => item.tableType !== 'METRIC_VIEW')
+    .sort(
+      (left, right) =>
+        (counts.get(right.fullName.toLowerCase()) ?? -1) - (counts.get(left.fullName.toLowerCase()) ?? -1) ||
+        left.name.localeCompare(right.name)
+    );
+  return (
+    <div className="table-picker">
+      <label>
+        Catalog
+        <select
+          value={catalog}
+          onChange={(event) => {
+            setCatalog(event.target.value);
+            setSchema('');
+            setTable('');
+          }}
+        >
+          <option value="">Choose a catalog</option>
+          {catalog && !catalogs.data?.catalogs.some((item) => item.name === catalog) ? (
+            <option value={catalog}>{catalog}</option>
+          ) : null}
+          {(catalogs.data?.catalogs ?? []).map((item) => (
+            <option key={item.name} value={item.name}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Schema
+        <select
+          value={schema}
+          disabled={!catalog}
+          onChange={(event) => {
+            setSchema(event.target.value);
+            setTable('');
+          }}
+        >
+          <option value="">Choose a schema</option>
+          {schema && !schemas.data?.schemas.some((item) => item.name === schema) ? (
+            <option value={schema}>{schema}</option>
+          ) : null}
+          {(schemas.data?.schemas ?? []).map((item) => (
+            <option key={item.name} value={item.name}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Table
+        <select value={table} disabled={!schema || tables.loading} onChange={(event) => setTable(event.target.value)}>
+          <option value="">{tables.loading ? 'Loading…' : 'Choose a table'}</option>
+          {choices.map((item) => {
+            const count = counts.get(item.fullName.toLowerCase());
+            return (
+              <option key={item.fullName} value={item.fullName}>
+                {item.name}
+                {count !== undefined ? ` · ${plural(count, 'column')} found` : ''}
+                {item.tableType === 'VIEW' ? ' (view)' : ''}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      {catalogs.error || schemas.error || tables.error ? (
+        <small className="action-decision__error">{catalogs.error ?? schemas.error ?? tables.error}</small>
+      ) : null}
+      <div className="table-picker__actions">
+        <Button size="sm" disabled={!table} onClick={() => onPick(table)}>
+          Add this table
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** "Which Databricks tables hold the data of …?": the candidates as a ticked list, Add a table…, Leave it out. */
+function TableQuestion({
+  item,
+  searchedSchemas,
+  saving,
+  onChoose,
+  onClose,
+}: {
+  item: DatasourceChoice;
+  searchedSchemas: string[];
+  saving: boolean;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  onClose?: () => void;
+}) {
+  const proposed = new Set(item.proposed.map((table) => table.table));
+  const [ticked, setTicked] = useState<string[]>(item.tables);
+  const [added, setAdded] = useState<string[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const options = useMemo(() => {
+    const seen = new Set<string>();
+    const list: TableEvidence[] = [];
+    for (const table of [...item.proposed, ...item.candidates, ...added.map((name) => ({ table: name }))]) {
+      if (seen.has(table.table)) continue;
+      seen.add(table.table);
+      list.push(table);
+    }
+    return list;
+  }, [item.proposed, item.candidates, added]);
+  const visible = showAll ? options : options.slice(0, 4);
+  const defaultSchema =
+    (item.proposed[0]?.table ?? item.candidates[0]?.table)?.split('.').slice(0, 2).join('.') ?? searchedSchemas[0];
+  const question =
+    item.state === 'missing'
+      ? `No listed table has ${item.name}'s columns. Which tables hold its data?`
+      : `Which Databricks tables hold the data of ${item.name}?`;
+  const toggle = (table: string) =>
+    setTicked((current) => (current.includes(table) ? current.filter((name) => name !== table) : [...current, table]));
+  return (
+    <div className="table-question">
+      <h4>{question}</h4>
+      {item.state === 'confirm' ? (
+        <p>
+          Several listed tables have these columns, for example a copy of the Tableau extract, an archive, or a test
+          copy. Tick the tables your team maintains as the source of this data.
+        </p>
+      ) : item.reason && item.state !== 'ready' ? (
+        <p>{item.reason}</p>
+      ) : null}
+      {options.length ? (
+        <div className="table-question__choices">
+          {visible.map((table) => {
+            const share = item.columnCount ? Math.round(((table.columns ?? 0) / item.columnCount) * 100) : 0;
+            return (
+              <label
+                key={table.table}
+                className={ticked.includes(table.table) ? 'table-choice table-choice--picked' : 'table-choice'}
+              >
+                <input type="checkbox" checked={ticked.includes(table.table)} onChange={() => toggle(table.table)} />
+                <span className="table-choice__name">
+                  <strong title={table.table}>{shortName(table.table)}</strong>
+                  {table.columns !== undefined ? (
+                    <small>
+                      <span className="table-choice__bar" aria-hidden="true">
+                        <i style={{ width: `${Math.min(100, share)}%` }} />
+                      </span>
+                      {table.columns} of {item.columnCount} columns
+                      {table.table_type === 'VIEW' ? ' · a view' : ''}
+                      {table.versioned?.current_rows
+                        ? ` · versioned (current rows: ${table.versioned.current_rows})`
+                        : ''}
+                    </small>
+                  ) : (
+                    <small>Added by you</small>
+                  )}
+                </span>
+                {proposed.has(table.table) ? <span className="table-choice__tag">Suggested</span> : null}
+              </label>
+            );
+          })}
+          {options.length > visible.length ? (
+            <button type="button" className="table-question__link" onClick={() => setShowAll(true)}>
+              Show {options.length - visible.length} more
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {picking ? (
+        <TablePicker
+          defaultSchema={defaultSchema}
+          candidates={item.candidates}
+          onCancel={() => setPicking(false)}
+          onPick={(table) => {
+            setAdded((current) => (current.includes(table) ? current : [...current, table]));
+            setTicked((current) => (current.includes(table) ? current : [...current, table]));
+            setPicking(false);
+            setShowAll(true);
+          }}
+        />
+      ) : (
+        <button type="button" className="table-question__link" onClick={() => setPicking(true)}>
+          Add a table…
+        </button>
+      )}
+      <p className="table-question__next">
+        Genie Code builds the Metric View from these tables. It decides the columns, joins, and grain, and the number
+        check compares the results with Tableau.
+      </p>
+      <div className="table-question__actions">
+        <Button
+          size="sm"
+          disabled={saving || !ticked.length}
+          onClick={() =>
+            void onChoose({ datasourceId: item.datasourceId, tables: ticked }).then((ok) => ok && onClose?.())
+          }
+        >
+          {saving ? 'Saving…' : ticked.length ? `Use ${plural(ticked.length, 'table')}` : 'Tick a table'}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={() =>
+            void onChoose({ datasourceId: item.datasourceId, leftOut: true }).then((ok) => ok && onClose?.())
+          }
+        >
+          Leave {item.name} out
+        </Button>
+        {onClose ? (
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function DatasourceRow({
+  item,
+  editable,
+  searchedSchemas,
+  saving,
+  onChoose,
+}: {
+  item: DatasourceChoice;
+  editable: boolean;
+  searchedSchemas: string[];
+  saving: boolean;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+}) {
+  const [changing, setChanging] = useState(false);
+  const open = editable && (item.state === 'confirm' || item.state === 'missing');
+  const evidence = new Map([...item.proposed, ...item.candidates].map((table) => [table.table, table]));
+  const chips = item.tables.slice(0, SHOWN_CHIPS);
+  return (
+    <div className={`choice-row choice-row--${item.state}`}>
+      <div className="choice-row__line">
+        <div className="choice-row__side">
+          <strong>{item.name}</strong>
+          {item.file ? <small>{item.file}</small> : null}
+        </div>
+        <span className="choice-row__arrow" aria-hidden="true">
+          →
+        </span>
+        <div className="choice-row__chips">
+          {item.state === 'left_out' ? <span className="table-chip table-chip--muted">Not migrated</span> : null}
+          {item.state !== 'left_out' && !item.tables.length && item.fromMapping ? (
+            <span className="table-chip">From your table mapping</span>
+          ) : null}
+          {item.state === 'missing' ? (
+            <span className="table-chip table-chip--muted">No listed table has its columns</span>
+          ) : null}
+          {item.state === 'confirm' ? (
+            <span className="table-chip table-chip--muted">Several tables look alike</span>
+          ) : null}
+          {item.state !== 'confirm'
+            ? chips.map((table) => <TableChip key={table} table={table} evidence={evidence.get(table)} />)
+            : null}
+          {item.state !== 'confirm' && item.tables.length > SHOWN_CHIPS ? (
+            <span className="table-chip table-chip--muted">+{item.tables.length - SHOWN_CHIPS} more</span>
+          ) : null}
+        </div>
+        <StatePill state={item.state} />
+        {editable && !open && !changing ? (
+          <span className="choice-row__actions">
+            {item.decision ? (
+              <>
+                <small>Changed by you</small>
+                <button
+                  type="button"
+                  className="table-question__link"
+                  disabled={saving}
+                  onClick={() => void onChoose({ datasourceId: item.datasourceId, reset: true })}
+                >
+                  Undo
+                </button>
+              </>
+            ) : null}
+            {!item.fromMapping || item.tables.length ? (
+              <button type="button" className="table-question__link" onClick={() => setChanging(true)}>
+                Change its tables
+              </button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      {open || changing ? (
+        <TableQuestion
+          item={item}
+          searchedSchemas={searchedSchemas}
+          saving={saving}
+          onChoose={onChoose}
+          onClose={changing ? () => setChanging(false) : undefined}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function GroupCard({
+  group,
+  editable,
+  searchedSchemas,
+  saving,
+  onChoose,
+}: {
+  group: GroupChoices;
+  editable: boolean;
+  searchedSchemas: string[];
+  saving: boolean;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+}) {
+  const [expanded, setExpanded] = useState(group.open > 0);
+  const [showAll, setShowAll] = useState(false);
+  const openRows = group.datasources.filter((item) => item.state === 'confirm' || item.state === 'missing');
+  const otherRows = group.datasources.filter((item) => item.state !== 'confirm' && item.state !== 'missing');
+  const shownOther = showAll ? otherRows : otherRows.slice(0, Math.max(0, SHOWN_ROWS - openRows.length));
+  return (
+    <section className={group.open ? 'choice-group choice-group--open' : 'choice-group'}>
+      <button
+        type="button"
+        className="choice-group__head"
+        onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
+      >
+        <span className="choice-group__chev" aria-hidden="true">
+          {expanded ? '▾' : '▸'}
+        </span>
+        <h3>{group.displayName}</h3>
+        {group.open ? (
+          <span className="choice-pill choice-pill--todo">
+            <AlertCircle aria-hidden="true" /> {group.open} to answer
+          </span>
+        ) : (
+          <span className="choice-pill choice-pill--ok">
+            <CheckCircle2 aria-hidden="true" /> Ready
+          </span>
+        )}
+        <small>
+          {plural(group.datasources.length, 'datasource')} · {plural(group.tableCount, 'table')}
+          {group.helperCount ? ` · ${plural(group.helperCount, 'display helper')}` : ''}
+        </small>
+      </button>
+      {expanded ? (
+        <div className="choice-group__rows">
+          {[...openRows, ...shownOther].map((item) => (
+            <DatasourceRow
+              key={item.datasourceId}
+              item={item}
+              editable={editable}
+              searchedSchemas={searchedSchemas}
+              saving={saving}
+              onChoose={onChoose}
+            />
+          ))}
+          {otherRows.length > shownOther.length ? (
+            <button type="button" className="choice-group__more" onClick={() => setShowAll(true)}>
+              {plural(otherRows.length - shownOther.length, 'more datasource')} ready
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function TableChoicesPanel({
+  view,
+  saving,
+  error,
+  onChoose,
+  approving,
+  onApprove,
+  approverName,
+}: {
+  view: TableChoicesView;
+  saving: boolean;
+  error: string | null;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  approving: boolean;
+  onApprove?: () => void;
+  approverName: string;
+}) {
+  const [showNotMigrated, setShowNotMigrated] = useState(false);
+  const datasourceCount = view.groups.reduce((total, group) => total + group.datasources.length, 0);
+  const buildable = view.groups.filter((group) => group.datasources.some((item) => item.state === 'ready')).length;
+  const lead = view.open
+    ? `We put ${plural(datasourceCount, 'Tableau datasource')} into ${plural(view.groups.length, 'group')} and found their tables. ${plural(view.open, 'question needs', 'questions need')} you; everything else is ready.`
+    : `Every datasource has its tables. Approve to build ${plural(buildable, 'Metric View')}.`;
+  return (
+    <div className="table-choices">
+      <div className="table-choices__intro">
+        <h2>Check the tables</h2>
+        <p>{lead} Each group becomes one Metric View.</p>
+      </div>
+      <div className="choice-tiles">
+        <div className="choice-tile">
+          <CheckCircle2 className="choice-tile__ok" aria-hidden="true" />
+          <b>{view.summary.ready}</b> {view.summary.ready === 1 ? 'datasource' : 'datasources'} ready
+        </div>
+        <div className="choice-tile">
+          <AlertCircle className="choice-tile__todo" aria-hidden="true" />
+          <b>{view.summary.confirm}</b> {view.summary.confirm === 1 ? 'table' : 'tables'} to confirm
+        </div>
+        <div className="choice-tile">
+          <CircleX className="choice-tile__no" aria-hidden="true" />
+          <b>{view.summary.missing}</b> without a table
+        </div>
+      </div>
+      {error ? <p className="action-decision__error">{error}</p> : null}
+      {view.groups.map((group) => (
+        <GroupCard
+          key={group.groupId}
+          group={group}
+          editable={view.editable}
+          searchedSchemas={view.searchedSchemas}
+          saving={saving}
+          onChoose={onChoose}
+        />
+      ))}
+      {view.notMigrated.length ? (
+        <section className="choice-group">
+          <button
+            type="button"
+            className="choice-group__head"
+            onClick={() => setShowNotMigrated(!showNotMigrated)}
+            aria-expanded={showNotMigrated}
+          >
+            <span className="choice-group__chev" aria-hidden="true">
+              {showNotMigrated ? '▾' : '▸'}
+            </span>
+            <h3>Not migrated · {view.notMigrated.length}</h3>
+            <small>Display helpers (menus, notes) and datasources without tables are not in a group.</small>
+          </button>
+          {showNotMigrated ? (
+            <div className="choice-group__rows">
+              <p className="choice-group__note">
+                To migrate one, add the schema or tables that hold its data to the table list and propose again.
+              </p>
+              {view.notMigrated.map((item) => (
+                <div key={item.datasourceId} className="choice-row">
+                  <div className="choice-row__line">
+                    <div className="choice-row__side">
+                      <strong>{item.name}</strong>
+                    </div>
+                    <small>{item.reason || 'Not in a group.'}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+      {view.editable && onApprove ? (
+        <div className="choice-approve">
+          <div className="choice-approve__steps" aria-hidden="true">
+            {view.groups.map((group) => (
+              <i key={group.groupId} className={group.open ? undefined : 'done'} />
+            ))}
+          </div>
+          <p>
+            <strong>
+              {view.open
+                ? `Answer ${plural(view.open, 'question')} to approve`
+                : `${plural(view.groups.length - view.groups.filter((group) => group.open).length, 'group')} ready`}
+            </strong>
+            <small>Approval is recorded as {approverName}. Approving builds one Metric View per group.</small>
+          </p>
+          <Button onClick={onApprove} disabled={!view.settled || approving || saving}>
+            <Play className="size-4" aria-hidden="true" />
+            {approving ? 'Starting…' : `Approve and build ${plural(buildable, 'Metric View')}`}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

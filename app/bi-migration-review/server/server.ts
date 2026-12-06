@@ -15,6 +15,16 @@ import {
   inputFilesInFolder,
   migrationNameFromInput,
 } from './migration-inputs';
+import {
+  TABLE_DECISIONS_FILE,
+  buildTableChoices,
+  parseTableDecisions,
+  tableChoiceSchema,
+  withTableChoice,
+  type GroupMember,
+  type ProposedGroup,
+  type TableMatch,
+} from './table-choices';
 import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
@@ -1522,6 +1532,141 @@ await createApp({
         response.status(202).json({ runId: repair.runId, runUrl });
       });
 
+      // Step 2: each datasource's tables, what needs a person, and their answers (server/table-choices.ts).
+      const loadTableChoices = async (request: Request, runPath: string) => {
+        const volume = volumeHandle(request);
+        const readJson = async <T>(artifactPath: string): Promise<T | null> =>
+          volume
+            .read(artifactPath)
+            .then((content) => JSON.parse(content) as T)
+            .catch(() => null);
+        const [groupsIndex, manifest, check, decisionsText] = await Promise.all([
+          readJson<{
+            groups?: Array<{ group_id: string; display_name?: string; group_manifest_path?: string }>;
+            table_matches?: TableMatch[];
+          }>(`${runPath}/_internal/semantic-groups-index.json`),
+          readJson<{ status?: string }>(`${runPath}/manifest.json`),
+          readJson<{ listed_schemas?: string[]; listed_tables?: string[] }>(
+            `${runPath}/_internal/table-mapping-check.json`
+          ),
+          volume.read(`${runPath}/${TABLE_DECISIONS_FILE}`).catch(() => null),
+        ]);
+        const matches = groupsIndex?.table_matches ?? [];
+        const groups = await Promise.all(
+          (groupsIndex?.groups ?? []).map(async (group): Promise<ProposedGroup> => {
+            const groupManifest = group.group_manifest_path
+              ? await readJson<{ datasources?: GroupMember[]; supporting_datasources?: GroupMember[] }>(
+                  group.group_manifest_path
+                )
+              : null;
+            return {
+              groupId: group.group_id,
+              displayName: group.display_name ?? group.group_id,
+              datasources: groupManifest?.datasources ?? [],
+              supporting: groupManifest?.supporting_datasources ?? [],
+            };
+          })
+        );
+        const searchedSchemas = Array.from(
+          new Set([
+            ...(check?.listed_schemas ?? []),
+            ...(check?.listed_tables ?? []).map((table) => table.split('.').slice(0, 2).join('.')),
+          ])
+        );
+        const decisions = parseTableDecisions(decisionsText);
+        return {
+          // Older runs found no tables: step 2 shows them as before.
+          available: matches.length > 0,
+          editable: manifest?.status === 'GROUPING_REVIEW_REQUIRED',
+          matches,
+          decisions,
+          view: buildTableChoices({ groups, matches, decisions, searchedSchemas }),
+        };
+      };
+
+      app.get('/api/semantic-runs/:runId/tables', async (request, response) => {
+        const parsed = z
+          .object({ runId: z.string().regex(/^\d+$/), root: absoluteVolumePathSchema })
+          .safeParse({ ...request.params, root: request.query.root });
+        if (!parsed.success) {
+          response.status(400).json({ error: 'A valid run is required.' });
+          return;
+        }
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(parsed.data.root),
+            parsed.data.runId
+          );
+          const { available, editable, view } = await loadTableChoices(request, runPath);
+          response.json({ available, editable, ...view });
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'The run was not found.' });
+        }
+      });
+
+      app.post('/api/semantic-runs/:runId/tables', async (request, response) => {
+        const body = (request.body ?? {}) as Record<string, unknown>;
+        const params = z
+          .object({ runId: z.string().regex(/^\d+$/), root: absoluteVolumePathSchema })
+          .safeParse({ ...request.params, root: body.root });
+        const choice = tableChoiceSchema.safeParse(body);
+        if (!params.success || !choice.success) {
+          response.status(400).json({
+            error: choice.success ? 'A valid run is required.' : (choice.error.issues[0]?.message ?? 'Invalid answer.'),
+          });
+          return;
+        }
+        let runPath: string;
+        try {
+          runPath = await resolveSemanticRunPath(request, normalizeVolumePath(params.data.root), params.data.runId);
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'The run was not found.' });
+          return;
+        }
+        const current = await loadTableChoices(request, runPath);
+        if (!current.editable) {
+          response
+            .status(409)
+            .json({ error: 'This proposal is no longer awaiting approval, so its tables cannot change.' });
+          return;
+        }
+        if (!current.matches.some((match) => match.datasource_id === choice.data.datasourceId)) {
+          response.status(404).json({ error: 'That datasource is not in this proposal.' });
+          return;
+        }
+        // Each chosen table must exist and be readable by the person choosing it; Metric Views are never sources.
+        for (const table of choice.data.tables ?? []) {
+          try {
+            const tableType = await appkit.asUser(request).run(async () => {
+              const client = getExecutionContext().client.toLegacyWorkspaceClient();
+              return (await client.tables.get({ full_name: table })).table_type;
+            });
+            if (String(tableType) === 'METRIC_VIEW') {
+              response.status(400).json({ error: `${table} is a Metric View. Choose the table that holds the data.` });
+              return;
+            }
+          } catch (error) {
+            response.status(400).json({
+              error: `The Databricks table ${table} was not found, or you cannot read it.`,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            return;
+          }
+        }
+        const decisions = withTableChoice(
+          current.decisions,
+          choice.data,
+          signedInUser(request) || 'unknown user',
+          new Date().toISOString()
+        );
+        await volumeHandle(request).upload(`${runPath}/${TABLE_DECISIONS_FILE}`, JSON.stringify(decisions, null, 2), {
+          overwrite: true,
+        });
+        const { available, editable, view } = await loadTableChoices(request, runPath);
+        response.json({ available, editable, ...view });
+      });
+
       app.post('/api/semantic-runs/:runId/migrate', async (request, response) => {
         const parsed = z
           .object({ runId: z.string().regex(/^\d+$/), root: absoluteVolumePathSchema.optional() })
@@ -1568,6 +1713,14 @@ await createApp({
             });
             return;
           }
+        }
+        // Every datasource of a group needs tables, or to be left out, before its group is built.
+        const tableChoices = await loadTableChoices(request, runPath);
+        if (tableChoices.available && !tableChoices.view.settled) {
+          response.status(409).json({
+            error: `Answer ${tableChoices.view.open} table ${tableChoices.view.open === 1 ? 'question' : 'questions'} in step 2 before approving.`,
+          });
+          return;
         }
         const runFolder = runPath.split('/').pop() ?? parsed.data.runId;
         // Leave approved_by empty when no signed-in user is forwarded; the Job then records who started the run.
