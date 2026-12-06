@@ -76,6 +76,8 @@ export type GroupChoices = {
   tableCount: number;
   // How many of its datasources are left out; all of them: the group is not built.
   leftOut: number;
+  // Approved and built already: its answers cannot change (step 3 changes a built group).
+  built: boolean;
 };
 export type TableChoicesView = {
   groups: GroupChoices[];
@@ -83,6 +85,8 @@ export type TableChoicesView = {
   summary: { ready: number; confirm: number; missing: number; leftOut: number };
   open: number;
   settled: boolean;
+  // Groups the next approval builds: not built yet, with a datasource that has tables.
+  buildable: number;
   searchedSchemas: string[];
 };
 
@@ -199,11 +203,14 @@ export function buildTableChoices({
   matches,
   decisions,
   searchedSchemas = [],
+  builtGroupIds = new Set<string>(),
 }: {
   groups: ProposedGroup[];
   matches: TableMatch[];
   decisions: TableDecisions;
   searchedSchemas?: string[];
+  // Groups approved and built already; the rest stay open in step 2, also after a first approval.
+  builtGroupIds?: Set<string>;
 }): TableChoicesView {
   const byId = new Map(matches.map((match) => [match.datasource_id, match]));
   const grouped = new Set<string>();
@@ -225,14 +232,19 @@ export function buildTableChoices({
       open: datasources.filter((item) => OPEN.includes(item.state)).length,
       tableCount: new Set(datasources.flatMap((item) => item.tables)).size,
       leftOut: datasources.filter((item) => item.state === 'left_out').length,
+      built: builtGroupIds.has(group.groupId),
     };
   });
-  const all = groupChoices.flatMap((group) => group.datasources);
+  // What is left to do: the groups not built yet.
+  const openGroups = groupChoices.filter((group) => !group.built);
+  const all = openGroups.flatMap((group) => group.datasources);
   const count = (state: ChoiceState) => all.filter((item) => item.state === state).length;
   const open = count('confirm') + count('missing');
   return {
-    // Groups with questions first, in the proposal's order otherwise.
-    groups: [...groupChoices].sort((left, right) => Number(right.open > 0) - Number(left.open > 0)),
+    // Groups with questions first, then the other groups to build, then the ones built, in the proposal's order.
+    groups: [...groupChoices].sort(
+      (left, right) => Number(left.built) - Number(right.built) || Number(right.open > 0) - Number(left.open > 0)
+    ),
     notMigrated: matches
       .filter((match) => !grouped.has(match.datasource_id))
       .map((match) => datasourceChoice(match, null, decisions)),
@@ -244,6 +256,7 @@ export function buildTableChoices({
     },
     open,
     settled: open === 0 && all.some((item) => item.state === 'ready'),
+    buildable: openGroups.filter((group) => group.datasources.some((item) => item.state === 'ready')).length,
     searchedSchemas,
   };
 }

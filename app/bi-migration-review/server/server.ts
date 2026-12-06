@@ -1452,8 +1452,110 @@ await createApp({
           .then((content) => JSON.parse(content) as T)
           .catch(() => null);
 
-      // A group left out in step 2 and not built: bring its datasources back (undo their leave-out) and build it with
-      // the semantic group Job, which applies the step 2 answers first. Other groups are not touched.
+      // Approve and build groups of a proposal approved before (groups left out then): each with the semantic group
+      // Job, which applies the step 2 answers first. Recorded in the run's approval, with who, when, and the Job runs.
+      const buildGroupsLater = async (request: Request, runPath: string, groupIds: string[]) => {
+        const volume = volumeHandle(request);
+        const indexPath = `${runPath}/_internal/semantic-groups-index.json`;
+        const index = JSON.parse(await volume.read(indexPath)) as {
+          workflow_run_id?: string;
+          groups?: Array<SemanticRunGroup & { group_manifest_path?: string }>;
+        };
+        const chosen = (index.groups ?? []).filter((group) => groupIds.includes(group.group_id));
+        // Ready again before the Jobs start, so a group's build never writes the index while another's runs.
+        for (const group of chosen) group.status = 'READY_FOR_PREFLIGHT';
+        await volume.upload(indexPath, JSON.stringify(index, null, 2), { overwrite: true });
+        const started: Array<{
+          groupId: string;
+          displayName: string;
+          runId?: number;
+          runUrl?: string | null;
+          error?: string;
+        }> = [];
+        for (const group of chosen) {
+          const position = (index.groups ?? []).indexOf(group);
+          const job = await startJob('semantic_group', {
+            workflow_run_id: String(index.workflow_run_id ?? ''),
+            semantic_groups_index_path: indexPath,
+            group_selector: `${position}|${group.display_name ?? group.group_id}`,
+          });
+          started.push({
+            groupId: group.group_id,
+            displayName: group.display_name ?? group.group_id,
+            runId: job.runId,
+            runUrl: job.runId ? workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, job.runId) : null,
+            error: job.runId ? undefined : (job.error ?? 'The semantic group Job could not be started.'),
+          });
+        }
+        const approvalPath = `${runPath}/reports/grouping-approval.json`;
+        const approval = (await readJsonFile<Record<string, unknown>>(volume, approvalPath)) ?? {};
+        const approvedGroups = Array.isArray(approval.approved_groups) ? (approval.approved_groups as string[]) : [];
+        const laterApprovals = Array.isArray(approval.later_approvals) ? (approval.later_approvals as unknown[]) : [];
+        await volume.upload(
+          approvalPath,
+          JSON.stringify(
+            {
+              ...approval,
+              approved_groups: Array.from(
+                new Set([...approvedGroups, ...started.filter((item) => item.runId).map((item) => item.displayName)])
+              ),
+              later_approvals: [
+                ...laterApprovals,
+                {
+                  approved_by: signedInUser(request) || 'unknown user',
+                  approved_at: new Date().toISOString(),
+                  groups: started.map((item) => ({ group: item.displayName, group_run_id: item.runId ?? null })),
+                },
+              ],
+            },
+            null,
+            2
+          ),
+          { overwrite: true }
+        );
+        return started;
+      };
+
+      // Step 2 after a first approval: build the groups brought back and settled, without a new Propose run.
+      app.post('/api/semantic-runs/:runId/build-groups', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const parsed = z
+          .object({ runId: z.string().regex(/^\d+$/), root: absoluteVolumePathSchema })
+          .safeParse({ ...request.params, root: body.root });
+        if (!parsed.success) {
+          response.status(400).json({ error: 'A valid run is required.' });
+          return;
+        }
+        let runPath: string;
+        try {
+          runPath = await resolveSemanticRunPath(request, normalizeVolumePath(parsed.data.root), parsed.data.runId);
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'The run was not found.' });
+          return;
+        }
+        const current = await loadTableChoices(request, runPath);
+        if (!current.approved) {
+          response.status(409).json({ error: 'This proposal is not approved yet: approve it in step 2.' });
+          return;
+        }
+        if (current.view.open) {
+          response.status(409).json({
+            error: `Answer ${current.view.open} table ${current.view.open === 1 ? 'question' : 'questions'} first.`,
+          });
+          return;
+        }
+        const groupIds = current.view.groups
+          .filter((group) => !group.built && group.datasources.some((item) => item.state === 'ready'))
+          .map((group) => group.groupId);
+        if (!groupIds.length) {
+          response.status(409).json({ error: 'No group to build: bring a group back first.' });
+          return;
+        }
+        const started = await buildGroupsLater(request, runPath, groupIds);
+        response.status(202).json({ started });
+      });
+
+      // Step 3, a group left out in step 2 and not built: bring its datasources back and build it.
       app.post('/api/semantic-runs/:runId/groups/:groupId/build-left-out', async (request, response) => {
         const body = (request.body ?? {}) as { root?: string };
         const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
@@ -1462,37 +1564,23 @@ await createApp({
           return;
         }
         const volume = volumeHandle(request);
-        let jobParameters: { workflow_run_id: string; semantic_groups_index_path: string; group_selector: string };
+        let runPath: string;
         try {
-          const runPath = await resolveSemanticRunPath(
-            request,
-            normalizeVolumePath(params.data.root),
-            params.data.runId
-          );
-          const indexPath = `${runPath}/_internal/semantic-groups-index.json`;
-          const index = JSON.parse(await volume.read(indexPath)) as {
-            workflow_run_id?: string;
-            groups?: Array<SemanticRunGroup & { group_manifest_path?: string }>;
-          };
-          const position = (index.groups ?? []).findIndex((group) => group.group_id === params.data.groupId);
-          const group = index.groups?.[position];
+          runPath = await resolveSemanticRunPath(request, normalizeVolumePath(params.data.root), params.data.runId);
+          const current = await loadTableChoices(request, runPath);
+          const group = current.view.groups.find((item) => item.groupId === params.data.groupId);
           if (!group) throw new Error('Semantic group was not found in this run.');
-          if (group.status !== 'LEFT_OUT') {
-            response.status(409).json({ error: 'This group was not left out. Use Rebuild this group instead.' });
+          if (!current.approved || group.built) {
+            response.status(409).json({
+              error: current.approved
+                ? 'This group is built already. Use Rebuild this group instead.'
+                : 'This proposal is not approved yet: bring the group back in step 2.',
+            });
             return;
           }
-          const manifest = await readJsonFile<{ status?: string }>(volume, `${runPath}/manifest.json`);
-          if (manifest?.status === 'GROUPING_REVIEW_REQUIRED') {
-            response.status(409).json({ error: 'This proposal is not approved yet: bring the group back in step 2.' });
-            return;
-          }
-          const groupManifest = group.group_manifest_path
-            ? await readJsonFile<{ left_out_datasources?: GroupMember[] }>(volume, group.group_manifest_path)
-            : null;
-          const ids = (groupManifest?.left_out_datasources ?? []).map((member) => member.datasource_id);
-          if (!ids.length) throw new Error('This group has no datasources to bring back.');
+          const ids = group.datasources.filter((item) => item.state === 'left_out').map((item) => item.datasourceId);
           const decisions = withGroupChoice(
-            parseTableDecisions(await volume.read(`${runPath}/${TABLE_DECISIONS_FILE}`).catch(() => null)),
+            current.decisions,
             ids,
             { reset: true },
             signedInUser(request) || 'unknown user',
@@ -1501,24 +1589,16 @@ await createApp({
           await volume.upload(`${runPath}/${TABLE_DECISIONS_FILE}`, JSON.stringify(decisions, null, 2), {
             overwrite: true,
           });
-          jobParameters = {
-            workflow_run_id: String(index.workflow_run_id ?? params.data.runId),
-            semantic_groups_index_path: indexPath,
-            group_selector: `${position}|${group.display_name ?? params.data.groupId}`,
-          };
         } catch (error) {
           response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
           return;
         }
-        const started = await startJob('semantic_group', jobParameters);
-        if (!started.runId) {
-          response.status(502).json({ error: 'The semantic group Job could not be started.', detail: started.error });
+        const [started] = await buildGroupsLater(request, runPath, [params.data.groupId]);
+        if (!started?.runId) {
+          response.status(502).json({ error: 'The semantic group Job could not be started.', detail: started?.error });
           return;
         }
-        response.status(202).json({
-          runId: started.runId,
-          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, started.runId),
-        });
+        response.status(202).json({ runId: started.runId, runUrl: started.runUrl });
       });
 
       // Build one group's reports again from its saved files, with the deployed report code: for a report an older
@@ -1621,9 +1701,9 @@ await createApp({
             .read(artifactPath)
             .then((content) => JSON.parse(content) as T)
             .catch(() => null);
-        const [groupsIndex, manifest, check, decisionsText] = await Promise.all([
+        const [groupsIndex, manifest, check, decisionsText, approval] = await Promise.all([
           readJson<{
-            groups?: Array<{ group_id: string; display_name?: string; group_manifest_path?: string }>;
+            groups?: Array<{ group_id: string; display_name?: string; group_manifest_path?: string; status?: string }>;
             table_matches?: TableMatch[];
           }>(`${runPath}/_internal/semantic-groups-index.json`),
           readJson<{ status?: string }>(`${runPath}/manifest.json`),
@@ -1631,6 +1711,7 @@ await createApp({
             `${runPath}/_internal/table-mapping-check.json`
           ),
           volume.read(`${runPath}/${TABLE_DECISIONS_FILE}`).catch(() => null),
+          readJson<{ approved_by?: string }>(`${runPath}/reports/grouping-approval.json`),
         ]);
         // Column detail comes with the summary; runs proposed before that read it from the full evidence.
         const summaryMatches = groupsIndex?.table_matches ?? [];
@@ -1642,15 +1723,25 @@ await createApp({
         const groups = await Promise.all(
           (groupsIndex?.groups ?? []).map(async (group): Promise<ProposedGroup> => {
             const groupManifest = group.group_manifest_path
-              ? await readJson<{ datasources?: GroupMember[]; supporting_datasources?: GroupMember[] }>(
-                  group.group_manifest_path
-                )
+              ? await readJson<{
+                  datasources?: GroupMember[];
+                  supporting_datasources?: GroupMember[];
+                  left_out_datasources?: Array<GroupMember & { role?: string }>;
+                }>(group.group_manifest_path)
               : null;
+            // Datasources the migration set aside (left out in step 2) still belong to their group.
+            const setAside = groupManifest?.left_out_datasources ?? [];
             return {
               groupId: group.group_id,
               displayName: group.display_name ?? group.group_id,
-              datasources: groupManifest?.datasources ?? [],
-              supporting: groupManifest?.supporting_datasources ?? [],
+              datasources: [
+                ...(groupManifest?.datasources ?? []),
+                ...setAside.filter((member) => member.role !== 'supporting_datasources'),
+              ],
+              supporting: [
+                ...(groupManifest?.supporting_datasources ?? []),
+                ...setAside.filter((member) => member.role === 'supporting_datasources'),
+              ],
             };
           })
         );
@@ -1661,13 +1752,23 @@ await createApp({
           ])
         );
         const decisions = parseTableDecisions(decisionsText);
+        // After the first approval, the groups left out stay open in step 2, to be approved and built later.
+        const approved = Boolean(approval);
+        const builtGroupIds = new Set(
+          approved
+            ? (groupsIndex?.groups ?? []).filter((group) => group.status !== 'LEFT_OUT').map((group) => group.group_id)
+            : []
+        );
         return {
           // Older runs found no tables: step 2 shows them as before.
           available: matches.length > 0,
-          editable: manifest?.status === 'GROUPING_REVIEW_REQUIRED',
+          approved,
+          editable: approved
+            ? (groupsIndex?.groups ?? []).some((group) => !builtGroupIds.has(group.group_id))
+            : manifest?.status === 'GROUPING_REVIEW_REQUIRED',
           matches,
           decisions,
-          view: buildTableChoices({ groups, matches, decisions, searchedSchemas }),
+          view: buildTableChoices({ groups, matches, decisions, searchedSchemas, builtGroupIds }),
         };
       };
 
@@ -1685,8 +1786,8 @@ await createApp({
             normalizeVolumePath(parsed.data.root),
             parsed.data.runId
           );
-          const { available, editable, view } = await loadTableChoices(request, runPath);
-          response.json({ available, editable, ...view });
+          const { available, approved, editable, view } = await loadTableChoices(request, runPath);
+          response.json({ available, approved, editable, ...view });
         } catch (error) {
           response.status(404).json({ error: error instanceof Error ? error.message : 'The run was not found.' });
         }
@@ -1716,6 +1817,17 @@ await createApp({
           response
             .status(409)
             .json({ error: 'This proposal is no longer awaiting approval, so its tables cannot change.' });
+          return;
+        }
+        const answeredGroup = current.view.groups.find((group) =>
+          choice.data.groupId
+            ? group.groupId === choice.data.groupId
+            : group.datasources.some((item) => item.datasourceId === choice.data.datasourceId)
+        );
+        if (answeredGroup?.built) {
+          response.status(409).json({
+            error: `${answeredGroup.displayName} is built already. Change its tables in step 3 (Table mapping), then rebuild it.`,
+          });
           return;
         }
         const groupIds = choice.data.groupId
@@ -1758,8 +1870,8 @@ await createApp({
         await volumeHandle(request).upload(`${runPath}/${TABLE_DECISIONS_FILE}`, JSON.stringify(decisions, null, 2), {
           overwrite: true,
         });
-        const { available, editable, view } = await loadTableChoices(request, runPath);
-        response.json({ available, editable, ...view });
+        const { available, approved, editable, view } = await loadTableChoices(request, runPath);
+        response.json({ available, approved, editable, ...view });
       });
 
       app.post('/api/semantic-runs/:runId/migrate', async (request, response) => {

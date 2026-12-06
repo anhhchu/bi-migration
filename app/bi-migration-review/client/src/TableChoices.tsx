@@ -43,16 +43,27 @@ export type GroupChoices = {
   open: number;
   tableCount: number;
   leftOut: number;
+  built: boolean;
 };
 export type TableChoicesView = {
   available: boolean;
+  // Approved before: the groups left out then stay open, to be built later.
+  approved: boolean;
   editable: boolean;
   groups: GroupChoices[];
   notMigrated: DatasourceChoice[];
   summary: { ready: number; confirm: number; missing: number; leftOut: number };
   open: number;
   settled: boolean;
+  buildable: number;
   searchedSchemas: string[];
+};
+export type StartedBuild = {
+  groupId: string;
+  displayName: string;
+  runId?: number;
+  runUrl?: string | null;
+  error?: string;
 };
 export type TableChoiceInput = {
   datasourceId?: string;
@@ -535,6 +546,7 @@ function GroupCard({
   const [showAll, setShowAll] = useState(false);
   const openRows = group.datasources.filter((item) => item.state === 'confirm' || item.state === 'missing');
   const allLeftOut = group.datasources.length > 0 && group.leftOut === group.datasources.length;
+  const open = editable && !group.built;
   const otherRows = group.datasources.filter((item) => item.state !== 'confirm' && item.state !== 'missing');
   const shownOther = showAll ? otherRows : otherRows.slice(0, Math.max(0, SHOWN_ROWS - openRows.length));
   return (
@@ -550,7 +562,11 @@ function GroupCard({
             {expanded ? '▾' : '▸'}
           </span>
           <h3>{group.displayName}</h3>
-          {allLeftOut ? (
+          {group.built ? (
+            <span className="choice-pill choice-pill--ok">
+              <CheckCircle2 aria-hidden="true" /> Approved · built
+            </span>
+          ) : allLeftOut ? (
             <span className="choice-pill">Left out · not built</span>
           ) : group.open ? (
             <span className="choice-pill choice-pill--todo">
@@ -566,7 +582,7 @@ function GroupCard({
             {group.helperCount ? ` · ${plural(group.helperCount, 'display helper')}` : ''}
           </small>
         </button>
-        {editable ? (
+        {open ? (
           <span className="choice-group__actions">
             {group.leftOut ? (
               <button
@@ -597,7 +613,7 @@ function GroupCard({
             <DatasourceRow
               key={item.datasourceId}
               item={item}
-              editable={editable}
+              editable={open}
               searchedSchemas={searchedSchemas}
               saving={saving}
               onChoose={onChoose}
@@ -621,6 +637,7 @@ export function TableChoicesPanel({
   onChoose,
   approving,
   onApprove,
+  onBuildLater,
   approverName,
 }: {
   view: TableChoicesView;
@@ -629,14 +646,19 @@ export function TableChoicesPanel({
   onChoose: (input: TableChoiceInput) => Promise<boolean>;
   approving: boolean;
   onApprove?: () => void;
+  onBuildLater?: () => Promise<StartedBuild[]>;
   approverName: string;
 }) {
   const [showNotMigrated, setShowNotMigrated] = useState(false);
+  const [later, setLater] = useState<{ running?: boolean; started?: StartedBuild[]; error?: string } | null>(null);
   const datasourceCount = view.groups.reduce((total, group) => total + group.datasources.length, 0);
-  const buildable = view.groups.filter((group) => group.datasources.some((item) => item.state === 'ready')).length;
-  const lead = view.open
-    ? `We put ${plural(datasourceCount, 'Tableau datasource')} into ${plural(view.groups.length, 'group')} and found their tables. ${plural(view.open, 'question needs', 'questions need')} you; everything else is ready.`
-    : `Every datasource has its tables. Approve to build ${plural(buildable, 'Metric View')}.`;
+  const buildable = view.buildable;
+  const builtCount = view.groups.filter((group) => group.built).length;
+  const lead = view.approved
+    ? `${plural(builtCount, 'group is', 'groups are')} approved and built. ${plural(view.groups.length - builtCount, 'group was', 'groups were')} left out: bring one back, check its tables, and build it here.`
+    : view.open
+      ? `We put ${plural(datasourceCount, 'Tableau datasource')} into ${plural(view.groups.length, 'group')} and found their tables. ${plural(view.open, 'question needs', 'questions need')} you; everything else is ready.`
+      : `Every datasource has its tables. Approve to build ${plural(buildable, 'Metric View')}.`;
   return (
     <div className="table-choices">
       <div className="table-choices__intro">
@@ -701,7 +723,52 @@ export function TableChoicesPanel({
           ) : null}
         </section>
       ) : null}
-      {view.editable && onApprove ? (
+      {view.approved && view.editable && onBuildLater ? (
+        <div className="choice-approve">
+          <p>
+            <strong>
+              {view.open
+                ? `Answer ${plural(view.open, 'question')} to build`
+                : buildable
+                  ? `${plural(buildable, 'group')} to build`
+                  : 'Bring a group back to build it'}
+            </strong>
+            <small>
+              {later?.started?.length
+                ? later.started.map((item) => (
+                    <span key={item.groupId}>
+                      {item.displayName}:{' '}
+                      {item.runUrl ? (
+                        <a href={item.runUrl} target="_blank" rel="noreferrer">
+                          build started
+                        </a>
+                      ) : (
+                        (item.error ?? 'not started')
+                      )}{' '}
+                    </span>
+                  ))
+                : later?.error
+                  ? later.error
+                  : `Recorded as ${approverName}. Each group is built on its own; groups built already are not touched.`}
+            </small>
+          </p>
+          <Button
+            onClick={() => {
+              setLater({ running: true });
+              onBuildLater()
+                .then((started) => setLater({ started }))
+                .catch((error: unknown) =>
+                  setLater({ error: error instanceof Error ? error.message : 'The build did not start.' })
+                );
+            }}
+            disabled={!view.settled || !buildable || saving || later?.running}
+          >
+            <Play className="size-4" aria-hidden="true" />
+            {later?.running ? 'Starting…' : `Approve and build ${plural(buildable, 'Metric View')}`}
+          </Button>
+        </div>
+      ) : null}
+      {!view.approved && view.editable && onApprove ? (
         <div className="choice-approve">
           <div className="choice-approve__steps" aria-hidden="true">
             {view.groups.map((group) => (

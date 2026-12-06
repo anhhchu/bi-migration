@@ -170,3 +170,24 @@ describe('group answers', () => {
     expect(sales).toMatchObject({ leftOut: 1, open: 0 });
   });
 });
+
+describe('after a first approval', () => {
+  it('keeps the groups not built open and counts only what is left to build', () => {
+    const decisions = withGroupChoice(parseTableDecisions(null), ['ds-shipments'], { leftOut: true }, 'a', 'b');
+    const view = buildTableChoices({ groups, matches, decisions, builtGroupIds: new Set(['sales']) });
+
+    expect(view.groups.map((group) => [group.groupId, group.built])).toEqual([
+      ['logistics', false],
+      ['sales', true],
+    ]);
+    expect(view.buildable).toBe(0);
+    expect(view.settled).toBe(false);
+    const back = buildTableChoices({
+      groups,
+      matches,
+      decisions: withGroupChoice(decisions, ['ds-shipments'], { reset: true }, 'a', 'c'),
+      builtGroupIds: new Set(['sales']),
+    });
+    expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0 });
+  });
+});

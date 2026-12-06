@@ -19,7 +19,7 @@ import {
   type SkippedMappingRow,
 } from './lib/mapping';
 import { MeasureDetails, MeasureDetailsToggle, type BucketRef, type MeasureBucket } from './MeasureDetails';
-import { TableChoicesPanel, type TableChoiceInput, type TableChoicesView } from './TableChoices';
+import { TableChoicesPanel, type StartedBuild, type TableChoiceInput, type TableChoicesView } from './TableChoices';
 import { isOutdatedReport, missingReportParts } from './lib/report-version';
 import { SqlBlock } from './SqlBlock';
 import { BusinessQuestionsCard } from './BusinessQuestions';
@@ -2786,6 +2786,23 @@ function SemanticRunBrowser({
                     ? () => void startMigration()
                     : undefined
                 }
+                onBuildLater={async () => {
+                  const response = await fetch(`/api/semantic-runs/${selectedRunId}/build-groups`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ root }),
+                  });
+                  const payload = (await response.json()) as { started?: StartedBuild[]; error?: string };
+                  if (!response.ok) throw new Error(payload.error ?? 'The build did not start.');
+                  // The groups now building are locked in step 2, as the ones built before.
+                  const refreshed = await fetch(
+                    `/api/semantic-runs/${selectedRunId}/tables?root=${encodeURIComponent(root)}`
+                  );
+                  if (refreshed.ok)
+                    setTableChoices({ ...((await refreshed.json()) as TableChoicesView), runId: selectedRunId ?? '' });
+                  void loadRuns(root, { quiet: true });
+                  return payload.started ?? [];
+                }}
                 approverName={sessionUser?.displayName ?? 'the signed-in user'}
               />
             ) : null}
@@ -2848,8 +2865,8 @@ function LeftOutGroupCard({
       <CardContent className="semantic-review-section">
         <p>
           Its datasources were left out in step 2, so no Metric View was built. Build this group brings them back with
-          the tables found for them and builds its Metric View. Other groups are not touched; it takes about as long as
-          building one group.
+          the tables found for them and builds its Metric View; to check or change its tables first, bring it back in
+          step 2 and build it there. Other groups are not touched; it takes about as long as building one group.
         </p>
         <div className="outdated-report__actions">
           <Button
