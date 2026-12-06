@@ -443,3 +443,28 @@ def test_a_table_holding_a_whole_tableau_table_is_found_without_sharing_a_key():
     match = match_datasource(columns, candidates)
 
     assert [name for name, _ in tables_of(match)] == ["ski.daily_ops", "ski.poly_shapes"]
+
+
+def test_step_2_gets_every_column_and_the_columns_each_table_has(superstore, tmp_path):
+    import json
+
+    from datasource_semantic_migration.table_matching import run_table_matching, table_match_summary
+
+    match = match_datasource(superstore, by_name(*renamed_superstore()))
+    _, evidence = run_table_matching(
+        datasource_irs=[superstore_ir()], catalog=FakeCatalog(*renamed_superstore()),
+        mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+        table_list={"lines": [], "schemas": ["main.superstore"], "tables": [], "ignored": [], "notes": []},
+    )
+    (tmp_path / "table-matching").mkdir()
+    (tmp_path / "table-matching" / "matches.json").write_text(json.dumps(evidence), encoding="utf-8")
+    summary = table_match_summary(tmp_path)[0]
+
+    assert len(match["column_names"]) == match["column_count"]
+    assert "Sales" in match["column_names"]
+    returns = next(item for item in match["candidates"] if item["table"].endswith("return_event_bitemporal"))
+    assert returns["found_columns"] == ["Order ID", "Returned"]
+    assert summary["column_names"] == match["column_names"]
+    assert next(item for item in summary["tables"] if item["table"].endswith("return_event_bitemporal"))[
+        "found_columns"
+    ] == ["Order ID", "Returned"]

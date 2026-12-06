@@ -4,6 +4,7 @@ import {
   choiceState,
   parseTableDecisions,
   tableChoiceSchema,
+  withColumnDetail,
   withTableChoice,
   type ProposedGroup,
   type TableMatch,
@@ -119,5 +120,23 @@ describe('table choices', () => {
     ).toBe(false);
     expect(tableChoiceSchema.safeParse({ datasourceId: 'x', tables: ['sales.orders'] }).success).toBe(false);
     expect(tableChoiceSchema.safeParse({ datasourceId: 'x' }).success).toBe(false);
+  });
+});
+
+describe('column detail', () => {
+  it('fills found columns from the full evidence for runs proposed before the summary had them', () => {
+    const [detailed] = withColumnDetail([matches[1]], {
+      datasources: [
+        {
+          datasource_id: 'ds-orders',
+          column_names: ['Order ID', 'Sales'],
+          tables: [{ table: 'main.sales.orders', columns: ['Order ID'] }],
+        },
+      ],
+    });
+
+    expect(detailed.column_names).toEqual(['Order ID', 'Sales']);
+    expect(detailed.tables?.[0].found_columns).toEqual(['Order ID']);
+    expect(withColumnDetail([matches[1]], null)).toEqual([matches[1]]);
   });
 });

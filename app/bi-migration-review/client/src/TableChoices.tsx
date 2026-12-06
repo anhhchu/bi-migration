@@ -12,6 +12,7 @@ export type TableEvidence = {
   table: string;
   how?: string;
   columns?: number;
+  found_columns?: string[];
   tableau_table?: string;
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;
@@ -26,6 +27,7 @@ export type DatasourceChoice = {
   reason: string;
   columnCount: number;
   coveredCount: number;
+  columnNames: string[];
   proposed: TableEvidence[];
   candidates: TableEvidence[];
   fromMapping: boolean;
@@ -93,6 +95,55 @@ function StatePill({ state }: { state: ChoiceState }) {
       </span>
     );
   return <span className="choice-pill">Left out</span>;
+}
+
+/**
+ * Which of the datasource's Tableau columns each of its tables has, by name, and which none of them has. Column
+ * names only find tables; Genie Code pairs every column when it builds the Metric View.
+ */
+function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: Map<string, TableEvidence> }) {
+  const found = new Set<string>();
+  const unknown: string[] = [];
+  for (const table of item.tables) {
+    const columns = evidence.get(table)?.found_columns;
+    if (columns) columns.forEach((column) => found.add(column));
+    else unknown.push(table);
+  }
+  const missing = item.columnNames.filter((column) => !found.has(column));
+  return (
+    <div className="columns-detail">
+      {item.tables.map((table) => {
+        const columns = evidence.get(table)?.found_columns;
+        return (
+          <p key={table}>
+            <strong title={table}>{shortName(table)}</strong>{' '}
+            {columns
+              ? columns.length
+                ? `has ${columns.join(', ')}`
+                : 'has none of its columns by name'
+              : 'was added by you: its columns are paired when the Metric View is built'}
+          </p>
+        );
+      })}
+      {item.columnNames.length ? (
+        missing.length ? (
+          <p>
+            <strong>Not found by name ({missing.length}):</strong> {missing.join(', ')}. Genie Code pairs these with the
+            tables&apos; columns when it builds the Metric View (a renamed column, or Sales kept as amounts in cents),
+            and the number check compares the results with Tableau.
+          </p>
+        ) : (
+          <p>
+            <strong>Every column was found by name.</strong>
+          </p>
+        )
+      ) : (
+        <p className="columns-detail__note">
+          The columns not found by name are listed for runs proposed after this view was added.
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** Catalog, then schema, then table, as the signed-in user can see them; opens on the table list's schema. */
@@ -222,6 +273,7 @@ function TableQuestion({
   const [added, setAdded] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [columnsOf, setColumnsOf] = useState<string | null>(null);
   const options = useMemo(() => {
     const seen = new Set<string>();
     const list: TableEvidence[] = [];
@@ -280,6 +332,21 @@ function TableQuestion({
                   )}
                 </span>
                 {proposed.has(table.table) ? <span className="table-choice__tag">Suggested</span> : null}
+                {table.found_columns?.length ? (
+                  <button
+                    type="button"
+                    className="table-question__link"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setColumnsOf(columnsOf === table.table ? null : table.table);
+                    }}
+                  >
+                    {columnsOf === table.table ? 'Hide columns' : 'Columns'}
+                  </button>
+                ) : null}
+                {columnsOf === table.table ? (
+                  <span className="table-choice__columns">{table.found_columns?.join(', ')}</span>
+                ) : null}
               </label>
             );
           })}
@@ -355,9 +422,19 @@ function DatasourceRow({
   onChoose: (input: TableChoiceInput) => Promise<boolean>;
 }) {
   const [changing, setChanging] = useState(false);
+  const [showColumns, setShowColumns] = useState(false);
   const open = editable && (item.state === 'confirm' || item.state === 'missing');
-  const evidence = new Map([...item.proposed, ...item.candidates].map((table) => [table.table, table]));
+  const evidence = new Map(
+    [...item.candidates, ...item.proposed].map((table) => [
+      table.table,
+      {
+        ...table,
+        found_columns: table.found_columns ?? item.proposed.find((p) => p.table === table.table)?.found_columns,
+      },
+    ])
+  );
   const chips = item.tables.slice(0, SHOWN_CHIPS);
+  const foundCount = new Set(item.tables.flatMap((table) => evidence.get(table)?.found_columns ?? [])).size;
   return (
     <div className={`choice-row choice-row--${item.state}`}>
       <div className="choice-row__line">
@@ -387,6 +464,16 @@ function DatasourceRow({
           ) : null}
         </div>
         <StatePill state={item.state} />
+        {item.columnCount && item.tables.length ? (
+          <button
+            type="button"
+            className="table-question__link"
+            aria-expanded={showColumns}
+            onClick={() => setShowColumns(!showColumns)}
+          >
+            {foundCount} of {item.columnCount} columns found
+          </button>
+        ) : null}
         {editable && !open && !changing ? (
           <span className="choice-row__actions">
             {item.decision ? (
@@ -410,6 +497,7 @@ function DatasourceRow({
           </span>
         ) : null}
       </div>
+      {showColumns ? <ColumnsDetail item={item} evidence={evidence} /> : null}
       {open || changing ? (
         <TableQuestion
           item={item}

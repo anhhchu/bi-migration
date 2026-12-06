@@ -20,8 +20,10 @@ import {
   buildTableChoices,
   parseTableDecisions,
   tableChoiceSchema,
+  withColumnDetail,
   withTableChoice,
   type GroupMember,
+  type MatchEvidence,
   type ProposedGroup,
   type TableMatch,
 } from './table-choices';
@@ -1551,7 +1553,13 @@ await createApp({
           ),
           volume.read(`${runPath}/${TABLE_DECISIONS_FILE}`).catch(() => null),
         ]);
-        const matches = groupsIndex?.table_matches ?? [];
+        // Column detail comes with the summary; runs proposed before that read it from the full evidence.
+        const summaryMatches = groupsIndex?.table_matches ?? [];
+        const needsDetail = summaryMatches.some((match) => !match.column_names?.length);
+        const evidence = needsDetail
+          ? await readJson<MatchEvidence>(`${runPath}/_internal/table-matching/matches.json`)
+          : null;
+        const matches = withColumnDetail(summaryMatches, evidence);
         const groups = await Promise.all(
           (groupsIndex?.groups ?? []).map(async (group): Promise<ProposedGroup> => {
             const groupManifest = group.group_manifest_path

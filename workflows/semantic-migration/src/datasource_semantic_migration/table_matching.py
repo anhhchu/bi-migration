@@ -358,6 +358,7 @@ def match_datasource(
         "datasource_id": datasource.id,
         "datasource_name": datasource.name,
         "column_count": len(all_columns),
+        "column_names": sorted((datasource.labels[words] for words in all_columns), key=str.casefold),
         "tables": [],
         "alternatives": [],
     }
@@ -370,6 +371,7 @@ def match_datasource(
         {
             "table": name,
             "columns": len(coverages[name]),
+            "found_columns": sorted((datasource.labels[words] for words in coverages[name]), key=str.casefold),
             "tableau_table": _tableau_table_for(datasource, coverages[name]),
             "table_type": candidates[name].get("table_type"),
             **table_metadata(candidates[name]),
@@ -621,12 +623,14 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
             "outcome": match["outcome"],
             "coverage": match.get("coverage"),
             "column_count": match.get("column_count"),
+            "column_names": match.get("column_names") or [],
             "covered_count": match.get("covered_count"),
             "tables": [
                 {
                     "table": table["table"],
                     "how": table["how"],
                     "columns": len(table.get("columns") or []),
+                    "found_columns": list(table.get("columns") or []),
                     **{key: table[key] for key in ("versioned", "key") if table.get(key)},
                 }
                 for table in match["tables"]

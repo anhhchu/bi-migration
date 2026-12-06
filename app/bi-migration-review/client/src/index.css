@@ -3853,3 +3853,38 @@ button,
     width: 100%;
   }
 }
+
+.columns-detail {
+  margin: 8px 0 2px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f9f7f4;
+  font-size: 13px;
+}
+
+.columns-detail p {
+  margin: 0 0 6px;
+}
+
+.columns-detail p:last-child {
+  margin-bottom: 0;
+}
+
+.columns-detail strong[title] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.columns-detail__note {
+  color: #4a5568;
+}
+
+.table-choice {
+  flex-wrap: wrap;
+}
+
+.table-choice__columns {
+  flex-basis: 100%;
+  padding-left: 26px;
+  color: #4a5568;
+  font-size: 12.5px;
+}

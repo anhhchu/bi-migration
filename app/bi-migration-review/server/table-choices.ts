@@ -15,6 +15,8 @@ export type TableEvidence = {
   table: string;
   how?: string;
   columns?: number;
+  // The datasource's Tableau columns found by name in this table.
+  found_columns?: string[];
   tableau_table?: string;
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;
@@ -26,6 +28,8 @@ export type TableMatch = {
   outcome: MatchOutcome;
   column_count?: number;
   covered_count?: number;
+  // Every Tableau column of the datasource (runs proposed before it was recorded have none).
+  column_names?: string[];
   tables?: TableEvidence[];
   alternatives?: string[];
   candidates?: TableEvidence[];
@@ -52,6 +56,7 @@ export type DatasourceChoice = {
   reason: string;
   columnCount: number;
   coveredCount: number;
+  columnNames: string[];
   // The tables the Propose run found, and other listed tables with the datasource's columns, most first.
   proposed: TableEvidence[];
   candidates: TableEvidence[];
@@ -145,6 +150,7 @@ function datasourceChoice(match: TableMatch, member: GroupMember | null, decisio
     reason: match.reason ?? '',
     columnCount: match.column_count ?? 0,
     coveredCount: match.covered_count ?? 0,
+    columnNames: match.column_names ?? [],
     proposed,
     candidates: match.candidates ?? [],
     fromMapping: Boolean(match.detailed_mapping_tables?.length),
@@ -208,4 +214,33 @@ export function buildTableChoices({
     settled: open === 0 && all.some((item) => item.state === 'ready'),
     searchedSchemas,
   };
+}
+
+/** The full evidence of table matching (table-matching/matches.json), as far as step 2 reads it. */
+export type MatchEvidence = {
+  datasources?: Array<{
+    datasource_id: string;
+    column_names?: string[];
+    tables?: Array<{ table: string; columns?: string[] }>;
+  }>;
+};
+
+/**
+ * Column detail from the full evidence for summaries written before step 2 showed columns: each proposed table's
+ * found columns, and the datasource's columns where the evidence has them.
+ */
+export function withColumnDetail(matches: TableMatch[], evidence: MatchEvidence | null): TableMatch[] {
+  const byId = new Map((evidence?.datasources ?? []).map((item) => [item.datasource_id, item]));
+  return matches.map((match) => {
+    const full = byId.get(match.datasource_id);
+    if (!full) return match;
+    const found = new Map((full.tables ?? []).map((table) => [table.table, table.columns ?? []]));
+    return {
+      ...match,
+      column_names: match.column_names?.length ? match.column_names : (full.column_names ?? []),
+      tables: (match.tables ?? []).map((table) =>
+        table.found_columns ? table : { ...table, found_columns: found.get(table.table) ?? [] }
+      ),
+    };
+  });
 }
