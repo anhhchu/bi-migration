@@ -3888,3 +3888,20 @@ button,
   color: #4a5568;
   font-size: 12.5px;
 }
+
+.choice-group__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 16px;
+}
+
+.choice-group__bar .choice-group__head {
+  flex: 1;
+}
+
+.choice-group__actions {
+  display: flex;
+  gap: 14px;
+  white-space: nowrap;
+}

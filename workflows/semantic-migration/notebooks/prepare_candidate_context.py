@@ -13,6 +13,12 @@ from datasource_semantic_migration.business_questions import DIGEST_FILE, FROM_I
 from datasource_semantic_migration.source_systems import source_system_of
 from datasource_semantic_migration.sources.tableau.report_digest import report_digest
 from datasource_semantic_migration.grain import apply_to_mapping, key_candidates, versioning, work_out_grain
+from datasource_semantic_migration.table_decisions import (
+    LEFT_OUT,
+    apply_table_decisions,
+    load_normalized_mapping,
+    load_table_decisions,
+)
 from datasource_semantic_migration.table_matching import genie_context
 from datasource_semantic_migration.unity_catalog import UnityCatalog
 
@@ -115,6 +121,27 @@ groups_index = json.loads(groups_index_path.read_text(encoding="utf-8"))
 group_selector = dbutils.widgets.get("group_selector")
 group_index = int(group_selector.split("|", 1)[0])
 group = groups_index["groups"][group_index]
+# The step 2 answers for this group, as they are now: a group left out at approval is built when an answer is undone
+# (its datasources come back). Applied again in the migration Job, they change nothing.
+run_root = groups_index_path.parent.parent
+table_decisions = load_table_decisions(run_root)
+status_before = group["status"]
+if table_decisions["datasources"] or json.loads(Path(group["group_manifest_path"]).read_text(encoding="utf-8")).get(
+    "left_out_datasources"
+):
+    apply_table_decisions(
+        groups_index,
+        table_decisions,
+        catalog=UnityCatalog(WorkspaceClient()),
+        normalized_mapping=load_normalized_mapping(run_root),
+        only_group=group["group_id"],
+    )
+    if group["status"] != status_before:
+        write_json_artifact(groups_index, groups_index_path)
+if group["status"] == LEFT_OUT:
+    raise ValueError(
+        f"Every datasource of {group['display_name']} was left out in step 2. Bring one back to build this group."
+    )
 group_manifest_path = Path(group["group_manifest_path"])
 group_manifest = json.loads(group_manifest_path.read_text(encoding="utf-8"))
 mapping = yaml.safe_load(Path(group_manifest["mapping_path"]).read_text(encoding="utf-8"))

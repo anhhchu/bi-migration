@@ -21,6 +21,7 @@ import {
   parseTableDecisions,
   tableChoiceSchema,
   withColumnDetail,
+  withGroupChoice,
   withTableChoice,
   type GroupMember,
   type MatchEvidence,
@@ -1442,6 +1443,84 @@ await createApp({
         });
       });
 
+      const readJsonFile = async <T>(
+        volume: { read: (filePath: string) => Promise<string> },
+        artifactPath: string
+      ): Promise<T | null> =>
+        volume
+          .read(artifactPath)
+          .then((content) => JSON.parse(content) as T)
+          .catch(() => null);
+
+      // A group left out in step 2 and not built: bring its datasources back (undo their leave-out) and build it with
+      // the semantic group Job, which applies the step 2 answers first. Other groups are not touched.
+      app.post('/api/semantic-runs/:runId/groups/:groupId/build-left-out', async (request, response) => {
+        const body = (request.body ?? {}) as { root?: string };
+        const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
+        if (!params.success) {
+          response.status(400).json({ error: 'A valid run folder and semantic group are required.' });
+          return;
+        }
+        const volume = volumeHandle(request);
+        let jobParameters: { workflow_run_id: string; semantic_groups_index_path: string; group_selector: string };
+        try {
+          const runPath = await resolveSemanticRunPath(
+            request,
+            normalizeVolumePath(params.data.root),
+            params.data.runId
+          );
+          const indexPath = `${runPath}/_internal/semantic-groups-index.json`;
+          const index = JSON.parse(await volume.read(indexPath)) as {
+            workflow_run_id?: string;
+            groups?: Array<SemanticRunGroup & { group_manifest_path?: string }>;
+          };
+          const position = (index.groups ?? []).findIndex((group) => group.group_id === params.data.groupId);
+          const group = index.groups?.[position];
+          if (!group) throw new Error('Semantic group was not found in this run.');
+          if (group.status !== 'LEFT_OUT') {
+            response.status(409).json({ error: 'This group was not left out. Use Rebuild this group instead.' });
+            return;
+          }
+          const manifest = await readJsonFile<{ status?: string }>(volume, `${runPath}/manifest.json`);
+          if (manifest?.status === 'GROUPING_REVIEW_REQUIRED') {
+            response.status(409).json({ error: 'This proposal is not approved yet: bring the group back in step 2.' });
+            return;
+          }
+          const groupManifest = group.group_manifest_path
+            ? await readJsonFile<{ left_out_datasources?: GroupMember[] }>(volume, group.group_manifest_path)
+            : null;
+          const ids = (groupManifest?.left_out_datasources ?? []).map((member) => member.datasource_id);
+          if (!ids.length) throw new Error('This group has no datasources to bring back.');
+          const decisions = withGroupChoice(
+            parseTableDecisions(await volume.read(`${runPath}/${TABLE_DECISIONS_FILE}`).catch(() => null)),
+            ids,
+            { reset: true },
+            signedInUser(request) || 'unknown user',
+            new Date().toISOString()
+          );
+          await volume.upload(`${runPath}/${TABLE_DECISIONS_FILE}`, JSON.stringify(decisions, null, 2), {
+            overwrite: true,
+          });
+          jobParameters = {
+            workflow_run_id: String(index.workflow_run_id ?? params.data.runId),
+            semantic_groups_index_path: indexPath,
+            group_selector: `${position}|${group.display_name ?? params.data.groupId}`,
+          };
+        } catch (error) {
+          response.status(404).json({ error: error instanceof Error ? error.message : 'Semantic group not found.' });
+          return;
+        }
+        const started = await startJob('semantic_group', jobParameters);
+        if (!started.runId) {
+          response.status(502).json({ error: 'The semantic group Job could not be started.', detail: started.error });
+          return;
+        }
+        response.status(202).json({
+          runId: started.runId,
+          runUrl: workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_GROUP, started.runId),
+        });
+      });
+
       // Build one group's reports again from its saved files, with the deployed report code: for a report an older
       // workflow version wrote. The report refresh Job reads files and writes reports only (no SQL, no Genie Code).
       app.post('/api/semantic-runs/:runId/groups/:groupId/refresh-report', async (request, response) => {
@@ -1639,8 +1718,17 @@ await createApp({
             .json({ error: 'This proposal is no longer awaiting approval, so its tables cannot change.' });
           return;
         }
-        if (!current.matches.some((match) => match.datasource_id === choice.data.datasourceId)) {
-          response.status(404).json({ error: 'That datasource is not in this proposal.' });
+        const groupIds = choice.data.groupId
+          ? current.view.groups
+              .find((group) => group.groupId === choice.data.groupId)
+              ?.datasources.map((item) => item.datasourceId)
+          : null;
+        if (
+          choice.data.groupId
+            ? !groupIds?.length
+            : !current.matches.some((match) => match.datasource_id === choice.data.datasourceId)
+        ) {
+          response.status(404).json({ error: 'That datasource or group is not in this proposal.' });
           return;
         }
         // Each chosen table must exist and be readable by the person choosing it; Metric Views are never sources.
@@ -1662,12 +1750,11 @@ await createApp({
             return;
           }
         }
-        const decisions = withTableChoice(
-          current.decisions,
-          choice.data,
-          signedInUser(request) || 'unknown user',
-          new Date().toISOString()
-        );
+        const decidedBy = signedInUser(request) || 'unknown user';
+        const decidedAt = new Date().toISOString();
+        const decisions = groupIds
+          ? withGroupChoice(current.decisions, groupIds, choice.data, decidedBy, decidedAt)
+          : withTableChoice(current.decisions, choice.data, decidedBy, decidedAt);
         await volumeHandle(request).upload(`${runPath}/${TABLE_DECISIONS_FILE}`, JSON.stringify(decisions, null, 2), {
           overwrite: true,
         });

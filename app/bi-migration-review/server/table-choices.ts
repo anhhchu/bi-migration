@@ -74,6 +74,8 @@ export type GroupChoices = {
   helperCount: number;
   open: number;
   tableCount: number;
+  // How many of its datasources are left out; all of them: the group is not built.
+  leftOut: number;
 };
 export type TableChoicesView = {
   groups: GroupChoices[];
@@ -89,16 +91,23 @@ const fullTableName = z
   .trim()
   .regex(/^[^.\s]+\.[^.\s]+\.[^.\s]+$/, 'Enter a full table name, catalog.schema.table.');
 
-/** One answer: the datasource's tables, leaving it out, or undoing an answer. */
+/** One answer: a datasource's tables, leaving it (or a whole group) out, or undoing that. */
 export const tableChoiceSchema = z
   .object({
-    datasourceId: z.string().min(1).max(200),
+    datasourceId: z.string().min(1).max(200).optional(),
+    groupId: z.string().min(1).max(200).optional(),
     tables: z.array(fullTableName).min(1).max(20).optional(),
     leftOut: z.literal(true).optional(),
     reset: z.literal(true).optional(),
   })
   .refine((value) => [value.tables, value.leftOut, value.reset].filter((item) => item !== undefined).length === 1, {
     message: 'Choose tables, leave the datasource out, or undo the answer.',
+  })
+  .refine((value) => Boolean(value.datasourceId) !== Boolean(value.groupId), {
+    message: 'Answer for one datasource or one group.',
+  })
+  .refine((value) => !value.groupId || !value.tables, {
+    message: 'A whole group can only be left out or brought back.',
   });
 export type TableChoiceInput = z.infer<typeof tableChoiceSchema>;
 
@@ -116,13 +125,35 @@ export function withTableChoice(
   decidedAt: string
 ): TableDecisions {
   const datasources = { ...document.datasources };
-  if (input.reset) delete datasources[input.datasourceId];
+  const datasourceId = input.datasourceId;
+  if (!datasourceId) return document;
+  if (input.reset) delete datasources[datasourceId];
   else
-    datasources[input.datasourceId] = {
+    datasources[datasourceId] = {
       ...(input.leftOut ? { left_out: true } : { tables: Array.from(new Set(input.tables ?? [])) }),
       decided_by: decidedBy,
       decided_at: decidedAt,
     };
+  return { schema_version: document.schema_version || '1.0', datasources };
+}
+
+/**
+ * A whole group's answer: "Leave this group out" leaves out each datasource not left out yet; "Bring this group
+ * back" undoes the leave-out of each datasource left out, and keeps other answers (chosen tables).
+ */
+export function withGroupChoice(
+  document: TableDecisions,
+  datasourceIds: string[],
+  input: Pick<TableChoiceInput, 'leftOut' | 'reset'>,
+  decidedBy: string,
+  decidedAt: string
+): TableDecisions {
+  const datasources = { ...document.datasources };
+  for (const datasourceId of datasourceIds) {
+    if (input.leftOut && !datasources[datasourceId]?.left_out)
+      datasources[datasourceId] = { left_out: true, decided_by: decidedBy, decided_at: decidedAt };
+    if (input.reset && datasources[datasourceId]?.left_out) delete datasources[datasourceId];
+  }
   return { schema_version: document.schema_version || '1.0', datasources };
 }
 
@@ -193,6 +224,7 @@ export function buildTableChoices({
       helperCount: group.supporting.length,
       open: datasources.filter((item) => OPEN.includes(item.state)).length,
       tableCount: new Set(datasources.flatMap((item) => item.tables)).size,
+      leftOut: datasources.filter((item) => item.state === 'left_out').length,
     };
   });
   const all = groupChoices.flatMap((group) => group.datasources);

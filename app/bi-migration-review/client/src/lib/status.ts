@@ -26,10 +26,11 @@ const LABELS: Record<string, string> = {
   BLOCKING: 'Blocking',
   MIGRATION_IN_PROGRESS: 'Migration in progress',
   NO_RESULT: 'No result',
+  LEFT_OUT: 'Left out',
 };
 
 const TONES: Array<[RegExp, StatusTone]> = [
-  [/^(SUPERSEDED|EXCLUDED|UNKNOWN|NO_RESULT)/, 'neutral'],
+  [/^(SUPERSEDED|EXCLUDED|UNKNOWN|NO_RESULT|LEFT_OUT)/, 'neutral'],
   [/(FAIL|BLOCK|ERROR|REJECT|EXHAUST|UNRESOLV)/, 'danger'],
   [/^NO_PROGRESS$/, 'warning'],
   [/(RUNNING|PROGRESS|PENDING|SUBMITTED)$/, 'info'],

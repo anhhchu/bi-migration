@@ -228,6 +228,8 @@ const MIGRATION_RUNNING_STATUSES = new Set(['MIGRATION_RUNNING', 'MIGRATION_SUBM
 
 /** Status shown for one group: its gate result once evaluated, otherwise where it is in the workflow. */
 function groupDisplayStatus(group: SemanticRunGroup, runStatus: string | undefined): string {
+  // Every datasource was left out in step 2: not built (it can be built later from step 3).
+  if (group.status === 'LEFT_OUT') return 'LEFT_OUT';
   if (group.gateStatus || group.readiness) return group.gateStatus ?? group.readiness ?? group.status;
   if (runStatus && MIGRATION_RUNNING_STATUSES.has(runStatus)) return 'MIGRATION_IN_PROGRESS';
   if (runStatus && !PENDING_APPROVAL_STATUSES.has(runStatus)) return 'NO_RESULT';
@@ -2514,6 +2516,11 @@ function SemanticRunBrowser({
   );
   const choices = stage === 2 && tableChoices?.available && tableChoices.runId === selectedRunId ? tableChoices : null;
   const checkingTables = stage === 2 && loadingChoices && !choices;
+  // Step 3: a group left out in step 2 is not built; it can be built now.
+  const leftOutGroup =
+    stage === 3
+      ? selectedRun?.groups.find((group) => group.group_id === selectedGroupId && group.status === 'LEFT_OUT')
+      : undefined;
 
   return (
     <section className="run-browser" aria-label="Semantic migration runs">
@@ -2782,8 +2789,26 @@ function SemanticRunBrowser({
                 approverName={sessionUser?.displayName ?? 'the signed-in user'}
               />
             ) : null}
-            {checkingTables || (!choices && loadingGroup) ? <DetailLoadingState /> : null}
-            {!choices && !checkingTables && !loadingGroup && groupReview ? (
+            {leftOutGroup ? (
+              <LeftOutGroupCard
+                groupName={leftOutGroup.display_name}
+                build={async () => {
+                  const response = await fetch(
+                    `/api/semantic-runs/${selectedRunId}/groups/${leftOutGroup.group_id}/build-left-out`,
+                    {
+                      method: 'POST',
+                      headers: { 'content-type': 'application/json' },
+                      body: JSON.stringify({ root }),
+                    }
+                  );
+                  const payload = (await response.json()) as { runUrl?: string | null; error?: string };
+                  if (!response.ok) throw new Error(payload.error ?? 'The build did not start.');
+                  return { runUrl: payload.runUrl };
+                }}
+              />
+            ) : null}
+            {checkingTables || (!choices && !leftOutGroup && loadingGroup) ? <DetailLoadingState /> : null}
+            {!choices && !checkingTables && !leftOutGroup && !loadingGroup && groupReview ? (
               <SemanticGroupReviewPanel
                 review={groupReview}
                 awaitingApproval={awaitingApproval}
@@ -2803,6 +2828,53 @@ function SemanticRunBrowser({
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** Step 3, a group left out in step 2: not built; Build this group brings its datasources back and builds it. */
+function LeftOutGroupCard({
+  groupName,
+  build,
+}: {
+  groupName: string;
+  build: () => Promise<{ runUrl?: string | null }>;
+}) {
+  const [state, setState] = useState<{ running?: boolean; runUrl?: string | null; error?: string } | null>(null);
+  return (
+    <Card className="workspace-card">
+      <CardHeader>
+        <CardTitle>{groupName} was left out</CardTitle>
+      </CardHeader>
+      <CardContent className="semantic-review-section">
+        <p>
+          Its datasources were left out in step 2, so no Metric View was built. Build this group brings them back with
+          the tables found for them and builds its Metric View. Other groups are not touched; it takes about as long as
+          building one group.
+        </p>
+        <div className="outdated-report__actions">
+          <Button
+            onClick={() => {
+              setState({ running: true });
+              build()
+                .then((result) => setState(result))
+                .catch((error: unknown) =>
+                  setState({ error: error instanceof Error ? error.message : 'The build did not start.' })
+                );
+            }}
+            disabled={state?.running || Boolean(state?.runUrl)}
+          >
+            <Play className="size-4" aria-hidden="true" />
+            {state?.running ? 'Starting…' : state?.runUrl ? 'Build started' : 'Build this group'}
+          </Button>
+          {state?.runUrl ? (
+            <a className="job-run-link" href={state.runUrl} target="_blank" rel="noreferrer">
+              View Job run <ExternalLink aria-hidden="true" />
+            </a>
+          ) : null}
+          {state?.error ? <span className="action-decision__error">{state.error}</span> : null}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

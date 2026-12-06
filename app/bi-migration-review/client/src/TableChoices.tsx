@@ -42,6 +42,7 @@ export type GroupChoices = {
   helperCount: number;
   open: number;
   tableCount: number;
+  leftOut: number;
 };
 export type TableChoicesView = {
   available: boolean;
@@ -53,7 +54,13 @@ export type TableChoicesView = {
   settled: boolean;
   searchedSchemas: string[];
 };
-export type TableChoiceInput = { datasourceId: string; tables?: string[]; leftOut?: true; reset?: true };
+export type TableChoiceInput = {
+  datasourceId?: string;
+  groupId?: string;
+  tables?: string[];
+  leftOut?: true;
+  reset?: true;
+};
 
 const SHOWN_ROWS = 6;
 const SHOWN_CHIPS = 3;
@@ -527,34 +534,63 @@ function GroupCard({
   const [expanded, setExpanded] = useState(group.open > 0);
   const [showAll, setShowAll] = useState(false);
   const openRows = group.datasources.filter((item) => item.state === 'confirm' || item.state === 'missing');
+  const allLeftOut = group.datasources.length > 0 && group.leftOut === group.datasources.length;
   const otherRows = group.datasources.filter((item) => item.state !== 'confirm' && item.state !== 'missing');
   const shownOther = showAll ? otherRows : otherRows.slice(0, Math.max(0, SHOWN_ROWS - openRows.length));
   return (
     <section className={group.open ? 'choice-group choice-group--open' : 'choice-group'}>
-      <button
-        type="button"
-        className="choice-group__head"
-        onClick={() => setExpanded(!expanded)}
-        aria-expanded={expanded}
-      >
-        <span className="choice-group__chev" aria-hidden="true">
-          {expanded ? '▾' : '▸'}
-        </span>
-        <h3>{group.displayName}</h3>
-        {group.open ? (
-          <span className="choice-pill choice-pill--todo">
-            <AlertCircle aria-hidden="true" /> {group.open} to answer
+      <div className="choice-group__bar">
+        <button
+          type="button"
+          className="choice-group__head"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+        >
+          <span className="choice-group__chev" aria-hidden="true">
+            {expanded ? '▾' : '▸'}
           </span>
-        ) : (
-          <span className="choice-pill choice-pill--ok">
-            <CheckCircle2 aria-hidden="true" /> Ready
+          <h3>{group.displayName}</h3>
+          {allLeftOut ? (
+            <span className="choice-pill">Left out · not built</span>
+          ) : group.open ? (
+            <span className="choice-pill choice-pill--todo">
+              <AlertCircle aria-hidden="true" /> {group.open} to answer
+            </span>
+          ) : (
+            <span className="choice-pill choice-pill--ok">
+              <CheckCircle2 aria-hidden="true" /> Ready
+            </span>
+          )}
+          <small>
+            {plural(group.datasources.length, 'datasource')} · {plural(group.tableCount, 'table')}
+            {group.helperCount ? ` · ${plural(group.helperCount, 'display helper')}` : ''}
+          </small>
+        </button>
+        {editable ? (
+          <span className="choice-group__actions">
+            {group.leftOut ? (
+              <button
+                type="button"
+                className="table-question__link"
+                disabled={saving}
+                onClick={() => void onChoose({ groupId: group.groupId, reset: true })}
+              >
+                Bring this group back
+              </button>
+            ) : null}
+            {!allLeftOut ? (
+              <button
+                type="button"
+                className="table-question__link"
+                disabled={saving}
+                onClick={() => void onChoose({ groupId: group.groupId, leftOut: true })}
+              >
+                Leave this group out
+              </button>
+            ) : null}
           </span>
-        )}
-        <small>
-          {plural(group.datasources.length, 'datasource')} · {plural(group.tableCount, 'table')}
-          {group.helperCount ? ` · ${plural(group.helperCount, 'display helper')}` : ''}
-        </small>
-      </button>
+        ) : null}
+      </div>
       {expanded ? (
         <div className="choice-group__rows">
           {[...openRows, ...shownOther].map((item) => (

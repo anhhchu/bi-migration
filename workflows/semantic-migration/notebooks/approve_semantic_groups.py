@@ -10,7 +10,11 @@ from datasource_semantic_migration.notebook_results import (
 )
 from datasource_semantic_migration.proposal_handoff import resolve_proposal
 from datasource_semantic_migration.artifacts import write_json_artifact
-from datasource_semantic_migration.table_decisions import apply_table_decisions, load_table_decisions
+from datasource_semantic_migration.table_decisions import (
+    apply_table_decisions,
+    load_normalized_mapping,
+    load_table_decisions,
+)
 from datasource_semantic_migration.unity_catalog import UnityCatalog
 
 
@@ -63,7 +67,12 @@ applied_tables = {"applied": [], "left_out_groups": []}
 if table_decisions["datasources"]:
     from databricks.sdk import WorkspaceClient
 
-    applied_tables = apply_table_decisions(groups_index, table_decisions, catalog=UnityCatalog(WorkspaceClient()))
+    applied_tables = apply_table_decisions(
+        groups_index,
+        table_decisions,
+        catalog=UnityCatalog(WorkspaceClient()),
+        normalized_mapping=load_normalized_mapping(run_root),
+    )
     write_json_artifact(groups_index, groups_index_path)
     for change in applied_tables["applied"]:
         what = "left out" if change.get("left_out") else ", ".join(change["tables"])

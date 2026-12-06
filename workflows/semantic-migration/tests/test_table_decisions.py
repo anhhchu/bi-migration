@@ -113,3 +113,27 @@ def test_no_answers_change_nothing(tmp_path):
         "applied": [], "left_out_groups": []
     }
     assert (tmp_path / "groups/sales/mapping.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_group_left_out_at_approval_comes_back_with_its_rows_when_the_answer_is_undone(tmp_path):
+    from datasource_semantic_migration.table_decisions import READY
+
+    groups_index = group_folder(tmp_path, [("ds-superstore", "Superstore")])
+    normalized = yaml.safe_load((tmp_path / "groups/sales/mapping.yaml").read_text(encoding="utf-8"))
+    apply_table_decisions(groups_index, {"datasources": {"ds-superstore": {"left_out": True}}}, catalog=Catalog())
+    manifest_path = groups_index["groups"][0]["group_manifest_path"]
+    assert read(manifest_path)["left_out_datasources"][0]["datasource_id"] == "ds-superstore"
+
+    result = apply_table_decisions(groups_index, {"datasources": {}}, catalog=Catalog(),
+                                   normalized_mapping=normalized, only_group="sales")
+
+    manifest = read(manifest_path)
+    mapping = yaml.safe_load((tmp_path / "groups/sales/mapping.yaml").read_text(encoding="utf-8"))
+    assert [member["datasource_id"] for member in manifest["datasources"]] == ["ds-superstore"]
+    assert manifest["left_out_datasources"] == []
+    assert groups_index["groups"][0]["status"] == READY
+    assert ("Superstore", "main.archive.order_lines") in [
+        (row["source"].get("datasource"), row["target"]["table"]) for row in mapping["table_mappings"]
+    ]
+    assert read(groups_index["groups"][0]["source_summary_path"])["datasource_count"] == 1
+    assert result["applied"] == [{"group_id": "sales", "datasource": "Superstore", "brought_back": True}]

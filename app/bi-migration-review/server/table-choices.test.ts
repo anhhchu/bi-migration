@@ -5,6 +5,7 @@ import {
   parseTableDecisions,
   tableChoiceSchema,
   withColumnDetail,
+  withGroupChoice,
   withTableChoice,
   type ProposedGroup,
   type TableMatch,
@@ -138,5 +139,34 @@ describe('column detail', () => {
     expect(detailed.column_names).toEqual(['Order ID', 'Sales']);
     expect(detailed.tables?.[0].found_columns).toEqual(['Order ID']);
     expect(withColumnDetail([matches[1]], null)).toEqual([matches[1]]);
+  });
+});
+
+describe('group answers', () => {
+  it('leaves out a whole group and brings it back without losing chosen tables', () => {
+    const chosen = withTableChoice(
+      parseTableDecisions(null),
+      tableChoiceSchema.parse({ datasourceId: 'ds-orders', tables: ['main.sales.orders_v2'] }),
+      'a',
+      'b'
+    );
+    const ids = ['ds-orders', 'ds-shipments'];
+    const out = withGroupChoice(chosen, ids, tableChoiceSchema.parse({ groupId: 'sales', leftOut: true }), 'a', 'c');
+    const back = withGroupChoice(out, ids, { reset: true }, 'a', 'd');
+
+    expect(Object.values(out.datasources).every((decision) => decision.left_out)).toBe(true);
+    expect(back.datasources).toEqual({});
+    expect(
+      withGroupChoice(chosen, ['ds-shipments'], { leftOut: true }, 'a', 'c').datasources['ds-orders'].tables
+    ).toEqual(['main.sales.orders_v2']);
+    expect(tableChoiceSchema.safeParse({ groupId: 'sales', tables: ['main.a.b'] }).success).toBe(false);
+    expect(tableChoiceSchema.safeParse({ groupId: 'sales', datasourceId: 'x', reset: true }).success).toBe(false);
+  });
+
+  it('counts a group with every datasource left out', () => {
+    const decisions = withGroupChoice(parseTableDecisions(null), ['ds-orders'], { leftOut: true }, 'a', 'b');
+    const sales = buildTableChoices({ groups, matches, decisions }).groups.find((group) => group.groupId === 'sales');
+
+    expect(sales).toMatchObject({ leftOut: 1, open: 0 });
   });
 });
