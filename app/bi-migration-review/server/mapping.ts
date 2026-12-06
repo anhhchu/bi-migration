@@ -117,6 +117,15 @@ export function applyMappingEdit(
   };
   const after: TableMapping = structuredClone(base);
   after.target = { ...after.target, table: edit.target_table };
+  // The build works out a grain and keys the mapping does not state (grain_source: data) and refreshes them on each
+  // build. Once a person changes them here, they are the person's and the build keeps them.
+  const keysChanged =
+    edit.business_keys !== undefined &&
+    JSON.stringify(edit.business_keys) !== JSON.stringify(base.target.business_keys);
+  if ((edit.grain !== undefined && edit.grain !== base.target.grain) || keysChanged) {
+    delete after.target.grain_source;
+    delete after.target.grain_note;
+  }
   if (edit.grain !== undefined) {
     after.target.grain = edit.grain;
     after.source = { ...after.source, grain: edit.grain };

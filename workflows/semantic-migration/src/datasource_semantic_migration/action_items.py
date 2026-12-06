@@ -844,21 +844,8 @@ def build_action_groups(
                     )
                 )
 
-    for entry in (group_mapping or {}).get("table_mappings", []):
-        target = entry.get("target", {})
-        if not (target.get("grain") or entry.get("source", {}).get("grain")):
-            buckets["table_mapping"].append(
-                _item(
-                    f"Grain for {target.get('table')}",
-                    "The mapping does not say what one row of this table represents.", "",
-                    question="What is one row of this table?", blocking=False, stage="design", kind="grain",
-                    options=[_map("Add it in Table mapping")],
-                    mapping_fix={
-                        "datasource": entry.get("source", {}).get("datasource"), "table": entry.get("source", {}).get("table"),
-                        "column": "", "target_table": target.get("table"), "target_column": "",
-                    },
-                )
-            )
+    # A table's grain is information, worked out in the build when the mapping does not state it: nobody can change
+    # it, so it is never a question.
 
     already_reported = {
         str(item["title"]).casefold() for items in buckets.values() for item in items if item.get("blocking")

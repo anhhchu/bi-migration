@@ -433,8 +433,9 @@ def test_design_stage_counts_only_design_items_and_the_report_shows_options_and_
         group_mapping={"table_mappings": [{"target": {"table": "main.gold.orders"}}]},
     )
     design = next(stage for stage in review["gate"]["stages"] if stage["key"] == "design")
-    # The missing grain is a design item; the filter and the average are choices reported under Translation.
-    assert design["status"] == "WARN" and design["next_step"] == "Review the datasource and table mapping."
+    # The filter and the average are choices reported under Translation, not Design; a grain the mapping does not
+    # state is information, not a design item.
+    assert design["status"] == "PASS"
     html = render_workflow_html(build_workflow_review(workflow_run_id="1", groups=[review]))
     assert "Suggested expression" in html and "SUM(days_to_ship)" in html
     # Each item asks its question; each answer says what it does.

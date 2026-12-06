@@ -24,6 +24,38 @@ const mapping: GroupMapping = {
 };
 
 describe('mapping edits', () => {
+  it("makes a grain the build worked out the person's once they change it", () => {
+    const worked: GroupMapping = {
+      table_mappings: [
+        {
+          source: { datasource: 'Hospital ER', table: 'Hospital ER.csv' },
+          target: { table: 'main.er.er_visits', grain: 'one row per visit_id', grain_source: 'data' },
+        },
+      ],
+    };
+    const unchanged = applyMappingEdit(
+      worked,
+      mappingEditSchema.parse({
+        datasource: 'Hospital ER',
+        table: 'Hospital ER.csv',
+        target_table: 'main.er.er_visits',
+        grain: 'one row per visit_id',
+      })
+    ).after;
+    const changed = applyMappingEdit(
+      worked,
+      mappingEditSchema.parse({
+        datasource: 'Hospital ER',
+        table: 'Hospital ER.csv',
+        target_table: 'main.er.er_visits',
+        grain: 'one row per visit and department',
+      })
+    ).after;
+    expect(unchanged.target.grain_source).toBe('data');
+    expect(changed.target).toMatchObject({ grain: 'one row per visit and department' });
+    expect(changed.target.grain_source).toBeUndefined();
+  });
+
   it('changes an entry in place and keeps the rest of it', () => {
     const edit = mappingEditSchema.parse({
       datasource: 'Hospital ER',

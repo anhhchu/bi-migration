@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import yaml
+from databricks.sdk import WorkspaceClient
 from pyspark.sql import functions as F
 
 from datasource_semantic_migration.decisions import carry_forward, mapping_target_tables, reopen_after_rebuild
@@ -11,7 +12,9 @@ from datasource_semantic_migration.artifacts import write_json_artifact
 from datasource_semantic_migration.business_questions import DIGEST_FILE, FROM_IMPORT_FILE, QUESTIONS_FILE, questions_dir
 from datasource_semantic_migration.source_systems import source_system_of
 from datasource_semantic_migration.sources.tableau.report_digest import report_digest
+from datasource_semantic_migration.grain import apply_to_mapping, key_candidates, versioning, work_out_grain
 from datasource_semantic_migration.table_matching import genie_context
+from datasource_semantic_migration.unity_catalog import UnityCatalog
 
 
 for widget_name in ("semantic_groups_index_path", "group_selector", "warehouse_id"):
@@ -131,23 +134,64 @@ reopened = reopen_after_rebuild(Path(group["group_path"])) if (Path(group["group
 if reopened:
     print(f"{reopened} applied edit(s) wait for Repair and recheck again on the rebuilt Metric View")
 
+def column(name):
+    return F.col("`" + name.replace("`", "``") + "`")
+
+
+catalog = UnityCatalog(WorkspaceClient())
+mapping_changed = False
 target_profiles = []
 for target_table in group_manifest["target_tables"]:
     dataframe = spark.table(target_table)
+    columns = {field.name: field.dataType.simpleString() for field in dataframe.schema.fields}
+    record = catalog.get_table(target_table) or {}
+    # Grain and business key, worked out from the data as information (a mapping that states them wins). One pass
+    # counts the rows and the approximate distinct values of each candidate key; a few candidates are checked exactly.
+    candidates = key_candidates(
+        list(columns), table_name=target_table.split(".")[-1], versioned=versioning(list(columns))
+    )
+    statistics = dataframe.agg(
+        F.count(F.lit(1)).alias("row_count"),
+        *(
+            F.approx_count_distinct(F.struct(*map(column, key)) if len(key) > 1 else column(key[0])).alias(f"key_{index}")
+            for index, key in enumerate(candidates)
+        ),
+    ).first()
+    row_count = int(statistics["row_count"])
+    worked_out = work_out_grain(
+        list(columns),
+        table_name=target_table.split(".")[-1],
+        row_count=row_count,
+        distinct_counts={tuple(key): int(statistics[f"key_{index}"] or 0) for index, key in enumerate(candidates)},
+        is_unique=lambda key, frame=dataframe: frame.groupBy(*map(column, key)).count().filter("count > 1").limit(1).count() == 0,
+        declared_key=record.get("primary_key"),
+    )
+    mapping_changed = apply_to_mapping(mapping, target_table, worked_out) or mapping_changed
     matching_mappings = [entry for entry in mapping["table_mappings"] if entry["target"]["table"] == target_table]
     business_keys = sorted({key for entry in matching_mappings for key in entry["target"].get("business_keys", [])})
-    columns = {field.name: field.dataType.simpleString() for field in dataframe.schema.fields}
     missing_keys = [key for key in business_keys if key not in columns]
+    stated_grain = next((entry["target"]["grain"] for entry in matching_mappings if entry["target"].get("grain")), None)
     target_profiles.append(
         {
             "table": target_table,
+            "comment": record.get("comment"),
             "columns": columns,
             "business_keys": business_keys,
             "missing_business_keys": missing_keys,
             "temporal_models": sorted({entry["target"].get("temporal_model", "none") for entry in matching_mappings}),
-            "row_count": dataframe.count(),
+            "row_count": row_count,
+            "grain": stated_grain or worked_out["grain"],
+            "key_evidence": worked_out["key_evidence"],
+            "worked_out_key": worked_out["business_key"],
+            "versioned": worked_out["versioned"],
+            "declared_key": record.get("primary_key") or [],
+            "foreign_keys": record.get("foreign_keys") or [],
         }
     )
+    print(f"{target_table}: {stated_grain or worked_out['grain'] or worked_out['key_evidence']} ({row_count:,} rows)")
+if mapping_changed:
+    # The worked-out grain goes into the group mapping (grain_source: data), where the build and the report read it.
+    Path(group_manifest["mapping_path"]).write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
 
 relationship_profiles = [profile_relationship(relationship) for relationship in mapping.get("relationships", [])]
 profile_status = "READY"

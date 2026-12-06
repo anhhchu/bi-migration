@@ -125,15 +125,14 @@ def _contract_stage(*, metric_view: dict[str, Any] | None, group_mapping: dict[s
         for item in (metric_view or {}).get("measures", [])
         if item.get("name")
     ]
+    # Grain is information (worked out in the build when the mapping does not state it), never something to fix.
     missing_grain = [item["table"] for item in tables if not item["grain"]]
     unknown = [item["name"] for item in measures if item["additivity"] == "unknown"]
     summary = f"Grain known for {len(tables) - len(missing_grain)} of {len(tables)} table(s)."
-    if not tables or missing_grain or unknown:
+    if not tables or unknown:
         problems = []
         if not tables:
             problems.append("map the group's tables")
-        if missing_grain:
-            problems.append(f"add the grain for {', '.join(str(table) for table in missing_grain)} in Table mapping")
         if unknown:
             problems.append(f"confirm how to total {', '.join(str(name) for name in unknown[:5])}")
         status, next_step = WARN, "; ".join(problems).capitalize() + "."

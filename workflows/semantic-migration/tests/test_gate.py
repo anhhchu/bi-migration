@@ -92,16 +92,17 @@ def test_design_counts_only_the_measures_in_the_metric_view():
     )
 
 
-def test_missing_grain_and_review_actions_need_review():
+def test_an_unknown_grain_is_information_and_review_actions_still_need_review():
     result = gate(
         group_mapping={"table_mappings": [{"target": {"table": "main.gold.orders"}}]},
         review_actions=[{"priority": "REVIEW", "title": "Check how these measures are totalled"}],
     )
+    contract = next(stage for stage in result["stages"] if stage["key"] == "contract")
 
     assert result["status"] == "NEEDS_REVIEW"
-    assert statuses(result)["contract"] == "WARN"
+    assert contract["status"] == "PASS" and contract["summary"].startswith("Grain known for 0 of 1 table(s).")
+    assert "grain" not in str(contract["next_step"] or "")
     assert statuses(result)["design"] == "WARN"
-    assert "main.gold.orders" in result["next_step"]
 
 
 def test_pending_checks_are_not_reported_as_ready():

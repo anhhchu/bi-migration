@@ -80,8 +80,8 @@ def test_every_lever_explains_who_acts_and_why_a_person_is_needed():
 
     for group in result["groups"]:
         assert group["owner"] and group["why_human"], group
-    # A datasource filter is an issue with the datasource; the missing grain is one with the mapping.
-    assert by_category(result)["table_mapping"] == ["Grain for main.gold.orders", "Region filter"]
+    # A datasource filter is an issue with the datasource; a table without a stated grain asks nothing.
+    assert by_category(result)["table_mapping"] == ["Region filter"]
     assert len(item_named(result, "Region filter")[1]["options"]) == 2
     assert by_category(result)["metric_view"] == [NO_NUMBERS]
 
@@ -514,9 +514,8 @@ def test_every_answer_says_what_it_does_and_every_item_with_answers_asks_one_que
         assert item["options"], item["title"]
         for option in item["options"]:
             assert option["effect"] == EFFECTS[option["action"]], (item["title"], option["label"])
-    # Grain is added in Table mapping, on that table.
-    grain = item_named(result, "Grain for main.gold.orders")[1]
-    assert grain["options"][0]["action"] == "map" and grain["mapping_fix"]["target_table"] == "main.gold.orders"
+    # Grain is information worked out in the build, never a question.
+    assert not any(item["title"].startswith("Grain for") for group in result["groups"] for item in group["items"])
     # Databricks setup asks nothing: it says what to fix.
     setup = actions(scorecard_evaluation={"blocking_findings": [failed_query("Sales", "PERMISSION_DENIED: no SELECT")],
                                           "relationship_blockers": []})
