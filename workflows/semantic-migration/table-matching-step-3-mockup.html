@@ -24,6 +24,20 @@
   .mv strong { display: block; font-size: 14px; }
   .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
   .pill.ok { background: var(--green-bg); color: var(--green); } .pill.todo { background: var(--amber-bg); color: var(--amber); } .pill.done { background: #e7ecef; color: var(--navy); }
+  .pill.fix { background: #fde8e6; color: var(--red); }
+  .mv small { display: block; color: var(--grey); font-size: 12px; margin-top: 3px; }
+
+  /* The release gate, as in today's App: six stages, each with a status word, a summary, and a next step. */
+  .gate { padding: 14px 20px 16px; border-bottom: 1px solid var(--oat); }
+  .gate-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .gate-head h3 { margin: 0; font-size: 16px; }
+  .gate-head .next { color: var(--grey); font-size: 13px; }
+  .stages { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; list-style: none; margin: 0; padding: 0; }
+  .stage { border: 1px solid var(--border); border-top: 4px solid var(--c); border-radius: 10px; padding: 8px 10px; background: var(--white); }
+  .stage b { display: block; font-size: 13px; }
+  .stage .st { font-size: 12px; font-weight: 700; color: var(--c); }
+  .stage small { display: block; color: var(--grey); font-size: 12px; line-height: 1.35; margin-top: 3px; }
+  .stage.pass { --c: var(--green); } .stage.review { --c: var(--amber); } .stage.fix { --c: var(--red); } .stage.notrun { --c: var(--grey-light); }
 
   .card { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px; }
   .head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
@@ -82,27 +96,39 @@
   <div class="eyebrow">STEP 3 OF 3</div>
   <h1>Check results and sign off</h1>
   <p style="margin:0 0 8px;font-size:12px;color:#a0aec0">Mockup with the volume of the Superstore group of the Nov 30 run; field names from that report, reasons shortened.</p>
-  <p class="lead">We built 5 Metric Views and compared each field with Tableau. 3 need your answers; open one to see only what needs you.</p>
+  <p class="lead">We built 5 Metric Views, ran each through the release gate, and compared its numbers with Tableau. 3 need your answers; open one to see only what needs you.</p>
 
   <div class="layout">
     <nav class="rail">
       <h3>METRIC VIEWS · 5</h3>
-      <div class="mv on"><strong>Superstore Retail Sales</strong><span class="pill todo">! 19 to decide</span></div>
-      <div class="mv"><strong>Card Payment Transactions</strong><span class="pill todo">! 4 to decide</span></div>
-      <div class="mv"><strong>Hospital ER Operations</strong><span class="pill todo">! 2 to decide</span></div>
-      <div class="mv"><strong>Financial Performance</strong><span class="pill ok">✓ Matches Tableau</span></div>
-      <div class="mv"><strong>Workforce Performance</strong><span class="pill done">✓ Signed off</span></div>
+      <div class="mv on"><strong>Superstore Retail Sales</strong><span class="pill fix">✕ Blocked at Design</span><small>19 to decide</small></div>
+      <div class="mv"><strong>Card Payment Transactions</strong><span class="pill todo">! Needs review at Parity</span><small>4 to decide</small></div>
+      <div class="mv"><strong>Hospital ER Operations</strong><span class="pill todo">! Needs review at Contract</span><small>2 to decide</small></div>
+      <div class="mv"><strong>Financial Performance</strong><span class="pill ok">✓ Ready for sign-off</span><small>Nothing to decide</small></div>
+      <div class="mv"><strong>Workforce Performance</strong><span class="pill done">✓ Signed off</span><small>Certify passed</small></div>
     </nav>
 
     <main>
       <section class="card">
         <div class="head">
-          <h2>Superstore Retail Sales</h2><span class="pill todo">! 19 to decide</span>
+          <h2>Superstore Retail Sales</h2>
           <span class="links"><a href="#">Open in Catalog Explorer</a><a href="#">Full report</a></span>
         </div>
 
+        <div class="gate">
+          <div class="gate-head"><h3>Release gate</h3><span class="pill fix">✕ Blocked at Design</span><span class="next">Next: answer the items below, then Repair and recheck.</span></div>
+          <ol class="stages">
+            <li class="stage review"><b>Translation</b><span class="st">! Review</span><small>165 of 207 Tableau measures built; 16 left out need a decision</small></li>
+            <li class="stage pass"><b>Contract</b><span class="st">✓ Pass</span><small>Grain known for 5 of 5 tables, worked out from the data</small></li>
+            <li class="stage fix"><b>Design</b><span class="st">✕ Fix</span><small>Blocked: Page − works differently from Tableau</small></li>
+            <li class="stage review"><b>Parity</b><span class="st">! Review</span><small>156 match Tableau; 2 could not be compared</small></li>
+            <li class="stage notrun"><b>Performance</b><span class="st">– Not run</span><small>Not measured yet</small></li>
+            <li class="stage notrun"><b>Certify</b><span class="st">– Not run</span><small>Sign off once no stage says Fix</small></li>
+          </ol>
+        </div>
+
         <div class="result">
-          <strong>156 of 158 compared measures match Tableau</strong>
+          <strong>Parity: 156 of 158 compared measures match Tableau</strong>
           <div class="stack">
             <i style="width: 75.4%; background: var(--green)"></i>
             <i style="width: 1%; background: var(--amber-line)"></i>
@@ -167,7 +193,7 @@
         <div class="fold"><b>Tables this Metric View reads · 5</b> · grain, key, and the columns it reads</div>
 
         <div class="bar">
-          <p><strong>6 of 19 answered</strong><small>Repair and recheck applies your answers and compares with Tableau again; it takes several minutes.</small></p>
+          <p><strong>6 of 19 answered</strong><small>Repair and recheck applies your answers, runs the gate, and compares with Tableau again; it takes several minutes. Sign off completes Certify once no stage says Fix.</small></p>
           <button class="btn primary">Repair and recheck</button>
           <button class="btn" disabled>Sign off</button>
         </div>

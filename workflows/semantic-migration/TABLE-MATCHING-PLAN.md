@@ -34,8 +34,8 @@ Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 
 
 **Step 3: check results and sign off**
 
-- Per group: how many measures match Tableau, and only the differences automation could not settle, as choice cards.
-- **Repair and recheck** applies the answers; **Sign off** says the Metric View is right.
+- Per Metric View: its release gate, as today (Translation, Contract, Design, Parity, Performance, Certify, each with Pass, Review, Fix, or Not run), how many measures match Tableau, and only the differences automation could not settle, as choice cards.
+- **Repair and recheck** applies the answers and runs the gate again; **Sign off** completes the gate's Certify stage.
 - The tables each Metric View reads, with their grain and key, as read-only information. The Table mapping editor is removed.
 
 **Build order**
@@ -147,7 +147,7 @@ So the group build works them out for each table, in the pass that already count
 
 A mapping that states grain, keys, or versioning still wins.
 
-Grain and keys are information, for Genie Code and for people, never a question: nobody can change a table's grain or key, so nothing asks about them. The "Grain for …" step 3 item (kind `grain`) and the Contract stage warning to add a grain are removed. Where they are shown:
+Grain and keys are information, for Genie Code and for people, never a question: nobody can change a table's grain or key, so nothing asks about them. The "Grain for …" step 3 item (kind `grain`) and the Contract stage warning to add a grain are removed; the Contract stage itself stays in the release gate and counts the grain worked out in the build as known. Where they are shown:
 
 - **Step 2:** only what table metadata already says, at no cost during Propose: a table that looks versioned (and which rows are current), and a declared key when the table has one. Shown on the table chip.
 - **Step 3:** the full information, in "Tables this Metric View reads" (section 9): grain sentence, key with its evidence ("`sales_line_id` is unique across 9,994 rows"), versioning, row count. When no unique key is found, it says so ("No column is unique"), and Genie Code is told the same.
@@ -258,7 +258,7 @@ The migration Job builds the groups and tables in the saved decisions: it writes
 
 ## 9. Step 3: check results and sign off
 
-Step 3 stays, smaller. Some things are only known after the build: whether the numbers match Tableau, which differences automation could not settle, and who vouches for the result. Step 3 keeps those and stops asking about inputs, which step 2 now settles.
+Step 3 stays, smaller. Some things are only known after the build: whether the Metric View passes the release gate, whether the numbers match Tableau, which differences automation could not settle, and who vouches for the result. Step 3 keeps those and stops asking about inputs, which step 2 now settles.
 
 Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `table-matching-step-3-mockup.png`.
 
@@ -266,9 +266,9 @@ Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `tab
 
 **Layout** (same look and feel and the same rules for busy reports as step 2, section 7.0):
 
-- Title "Check results and sign off" and one sentence. The Metric Views are listed on the side, each with its status ("! 19 to decide", "✓ Matches Tableau", "✓ Signed off"); one is open at a time.
-- The open Metric View: its result ("156 of 158 compared measures match Tableau", with a stacked bar: match, couldn't be compared, not checked yet, left out), "Needs you · 19" with filter chips by kind and how many are answered, its open decisions (batched as in section 7.0), folded lines for "6 already decided", "9 chart-only fields", and "Tables this Metric View reads", and its actions: **Repair and recheck**, **Sign off**, Open in Catalog Explorer, Full report, and, once signed off, Create a Genie Agent.
-- A group with nothing to decide shows "All 42 measures match Tableau. Nothing to decide." and **Sign off**.
+- Title "Check results and sign off" and one sentence. The Metric Views are listed on the side, each with its release gate status ("✕ Blocked at Design", "! Needs review at Parity", "✓ Ready for sign-off", "✓ Signed off") and how many items it has to decide; one is open at a time.
+- The open Metric View: its **release gate**, kept from today's App: the gate's status and next step ("Blocked at Design. Next: answer the items below, then Repair and recheck.") and its six stages in order, each with its status word (Pass, Review, Fix, Not run), a one-line summary ("165 of 207 Tableau measures built; 16 left out need a decision"), and its next step; the measure lists behind each stage and the Contract details (grain and how each measure totals) open from the stage as today. Then its Parity result ("156 of 158 compared measures match Tableau", with a stacked bar: match, couldn't be compared, not checked yet, left out), "Needs you · 19" with filter chips by kind and how many are answered, its open decisions (batched as in section 7.0), folded lines for "6 already decided", "9 chart-only fields", and "Tables this Metric View reads", and its actions: **Repair and recheck**, **Sign off**, Open in Catalog Explorer, Full report, and, once signed off, Create a Genie Agent.
+- A group with nothing to decide shows its release gate, "All 42 measures match Tableau. Nothing to decide.", and **Sign off**.
 - Run details folded at the bottom.
 
 **Decisions that stay** (only what automation could not settle, as choice cards with a suggested answer):
@@ -280,7 +280,7 @@ Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `tab
 - *Wrong table* (for example, the numbers show the chosen table is an older copy): **Change the table…** opens the step 2 table picker, then **Rebuild this group**.
 - *Databricks setup problems* ("the SQL warehouse could not run the queries") stay in their own card, for whoever manages the workspace.
 
-**Sign off** stays a click, recorded with who and when, even when everything matches. The UI is to be reviewed before it is final.
+**Sign off** stays a click, recorded with who and when, even when everything matches. It completes the release gate's Certify stage (today always "Not run"), so a signed-off Metric View shows "✓ Signed off" and Certify passes. It is enabled once no stage says Fix (to confirm, section 14). A rebuild reopens Certify (section 15). The UI is to be reviewed before it is final.
 
 **Tables this Metric View reads** (read-only, folded): for each table, its row count, grain sentence, key, versioning and current rows, and the columns the Metric View reads. A **Change** link opens the step 2 table picker, then **Rebuild this group**. Nothing here is a question.
 
@@ -289,7 +289,6 @@ Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `tab
 - The Table mapping editor (`MappingEditor`) and each group's Table mapping section, with its target table, grain, business key, and column fields. Its Unity Catalog table picker is kept and reused by step 2 and by **Change the table…**.
 - The grain item ("What is one row of this table?") and the Contract stage warning to add a grain.
 - The "Pick it in Table mapping" answers: table questions now use **Change the table…**; column questions use the column answers above.
-- Stage-by-stage technical detail on the main page; it stays in the full report.
 
 The mapping change log (`mapping-changes.json`), **Rebuild this group**, and the "changed since the last build" lines on items stay.
 
@@ -329,7 +328,7 @@ These fix the failed run and are needed by everything above.
 | 2 | Table list reading (section 3), `match_tables` (section 4), hints and notes for Genie Code, grain and business keys worked out in the build as information (section 4.6), the step 3 grain question removed, tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables, and step 3 asks no grain questions |
 | 3 | Step 2 table questions (section 7.2), saved decisions, migration applies them | unclear tables are settled before migrating |
 | 4 | Grouping from Tableau only, group editing in step 2 (section 7.1), broken proposals reported instead of failing | a wrong group is fixed in step 2 without a new Propose run |
-| 5 | Step 3 "Check results and sign off" (section 9): results and decisions per group, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
+| 5 | Step 3 "Check results and sign off" (section 9): the release gate, results, and decisions per group, Sign off completing Certify, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
 | 6 | Adding Tableau files to a migration (section 15): only new and changed files are processed, new datasources are placed in existing groups or new ones, only affected groups are rebuilt | adding one workbook does not rebuild or re-ask anything else |
 | 7 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
 
@@ -342,7 +341,7 @@ These fix the failed run and are needed by everything above.
 - Grouping: members reading different schemas accepted; a datasource without tables can be a main member; a proposal with one bad group keeps the valid groups and lists the bad one.
 - End to end on the Superstore fixtures: only `main.superstore` listed → all found; the same tables copied to a second schema → needs a choice; a table removed → lower coverage or not found; a versioned table → hint passed to Genie Code.
 - Busy screens: items with the same question become one table with per-row and for-all answers; folded lines carry the right counts; filters and "Show N more" keep lists short; the step 3 side list shows each Metric View's status.
-- Step 3: a group with nothing to decide shows its result and Sign off; each decision kind's answers act (Genie Code fix, keep, remove, exact column pair, change the table then rebuild); the tables panel is read-only apart from Change; no Table mapping editor.
+- Step 3: each Metric View shows its release gate with all six stages, and the side list shows each gate's status; Sign off makes Certify pass and a rebuild reopens it; the Contract stage counts the grain worked out in the build; a group with nothing to decide shows its gate, its result, and Sign off; each decision kind's answers act (Genie Code fix, keep, remove, exact column pair, change the table then rebuild); the tables panel is read-only apart from Change; no Table mapping editor.
 - App: readiness with a table list and no detailed mapping; the example shown on both input methods; moving a datasource between groups and leaving one out; the step 2 dropdowns open on the listed schema and sort by column coverage; Approve disabled until every datasource has tables or is left out; saved decisions reach the migration Job.
 
 ## 15. Adding Tableau files to a migration (incremental)
@@ -367,11 +366,12 @@ Decided (2026-12-05):
 - Step 2 settles tables only; columns stay with Genie Code and step 3.
 - Grouping uses Tableau only; rule 2 (shared schema) is dropped; step 2 can fix groups.
 - Grain, business keys, and versioning are worked out in the group build when the mapping does not state them. They are information only, never a question: step 2 shows what table metadata says, step 3 shows the full information.
-- Step 3 stays, smaller: results, decisions automation could not settle, sign-off, and read-only tables; the Table mapping editor is removed.
-- Sign off stays a click; its UI is to be reviewed.
+- Step 3 stays, smaller: the release gate for each Metric View (all six stages, as today), results, decisions automation could not settle, sign-off, and read-only tables; the Table mapping editor is removed.
+- Sign off stays a click and completes the release gate's Certify stage; its UI is to be reviewed.
 
 Recommended, to confirm:
 
 1. **Genie Code and close calls (phase 7):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
 2. **Thresholds:** relative rather than fixed (section 4.4), tuned on the first real migrations.
 3. **Picking another table:** the step 2 dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 7.2).
+4. **When Sign off is enabled:** once no release gate stage says Fix; stages that say Review or Not run (Performance) do not block it (section 9, mockup).
