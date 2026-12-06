@@ -10,6 +10,8 @@ from datasource_semantic_migration.notebook_results import (
 )
 from datasource_semantic_migration.proposal_handoff import resolve_proposal
 from datasource_semantic_migration.artifacts import write_json_artifact
+from datasource_semantic_migration.table_decisions import apply_table_decisions, load_table_decisions
+from datasource_semantic_migration.unity_catalog import UnityCatalog
 
 
 for widget_name in (
@@ -42,7 +44,10 @@ print(
 groups_index = json.loads(groups_index_path.read_text(encoding="utf-8"))
 if groups_index.get("status") != "COMPLETE" or not groups_index.get("groups"):
     raise ValueError("Semantic groups index is incomplete or contains no groups")
-blocked = [group["group_id"] for group in groups_index["groups"] if group["status"] != "READY_FOR_PREFLIGHT"]
+# A group whose datasources were all left out in step 2 (LEFT_OUT) is not migrated; it blocks nothing.
+blocked = [
+    group["group_id"] for group in groups_index["groups"] if group["status"] not in {"READY_FOR_PREFLIGHT", "LEFT_OUT"}
+]
 if blocked:
     raise ValueError(f"Semantic groups are not ready for migration: {blocked}")
 
@@ -51,6 +56,18 @@ manifest_path = run_root / "manifest.json"
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 if manifest["workflow_run_id"] != groups_index["workflow_run_id"]:
     raise ValueError("Manifest and semantic groups index belong to different workflow runs")
+
+# The step 2 answers: tables confirmed or changed, datasources left out. Each group's mapping follows them.
+table_decisions = load_table_decisions(run_root)
+applied_tables = {"applied": [], "left_out_groups": []}
+if table_decisions["datasources"]:
+    from databricks.sdk import WorkspaceClient
+
+    applied_tables = apply_table_decisions(groups_index, table_decisions, catalog=UnityCatalog(WorkspaceClient()))
+    write_json_artifact(groups_index, groups_index_path)
+    for change in applied_tables["applied"]:
+        what = "left out" if change.get("left_out") else ", ".join(change["tables"])
+        print(f"Step 2 answer for {change['datasource']} ({change['group_id']}): {what}")
 
 
 def triggering_user() -> str | None:
@@ -81,7 +98,10 @@ approval = {
     "approved_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     "approved_by": approved_by,
     "groups_index_path": groups_index_path.as_posix(),
-    "approved_groups": [group["display_name"] for group in groups_index["groups"]],
+    "approved_groups": [
+        group["display_name"] for group in groups_index["groups"] if group["status"] == "READY_FOR_PREFLIGHT"
+    ],
+    "table_decisions": applied_tables,
 }
 approval["proposal_run_folder"] = proposal.run_folder
 approval["resolution"] = resolved.resolution

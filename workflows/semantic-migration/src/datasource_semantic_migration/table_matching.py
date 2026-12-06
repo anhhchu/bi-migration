@@ -64,6 +64,8 @@ VERSION_COLUMNS = (
     ("start_date", "end_date"),
 )
 CURRENT_FLAGS = ("is_current", "current_flag", "is_active")
+# How many candidate tables step 2 shows for a datasource, most columns first.
+CANDIDATES_SHOWN = 8
 # Table types a schema search never proposes; a view named on its own table list line is still used.
 SEARCH_SKIPS = {"METRIC_VIEW", "VIEW"}
 
@@ -360,6 +362,20 @@ def match_datasource(
         "alternatives": [],
     }
     coverages = {name: datasource.coverage(table) for name, table in candidates.items()}
+    ranked = sorted(
+        (name for name, covered in coverages.items() if covered),
+        key=lambda name: (-len(coverages[name]), -_name_score(candidates[name].get("name") or name, datasource.names), name),
+    )
+    result["candidates"] = [
+        {
+            "table": name,
+            "columns": len(coverages[name]),
+            "tableau_table": _tableau_table_for(datasource, coverages[name]),
+            "table_type": candidates[name].get("table_type"),
+            **table_metadata(candidates[name]),
+        }
+        for name in ranked[:CANDIDATES_SHOWN]
+    ]
 
     given_tables: list[tuple[str, str | None]] = []
     whole = False
@@ -606,8 +622,18 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
             "coverage": match.get("coverage"),
             "column_count": match.get("column_count"),
             "covered_count": match.get("covered_count"),
-            "tables": [{"table": table["table"], "how": table["how"]} for table in match["tables"]],
+            "tables": [
+                {
+                    "table": table["table"],
+                    "how": table["how"],
+                    "columns": len(table.get("columns") or []),
+                    **{key: table[key] for key in ("versioned", "key") if table.get(key)},
+                }
+                for table in match["tables"]
+            ],
             "alternatives": [item["table"] for item in match.get("alternatives") or []],
+            "candidates": match.get("candidates") or [],
+            "detailed_mapping_tables": match.get("detailed_mapping_tables") or [],
             "reason": match.get("reason"),
         }
         for match in evidence.get("datasources") or []
