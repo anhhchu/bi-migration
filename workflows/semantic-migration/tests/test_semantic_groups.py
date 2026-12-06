@@ -215,3 +215,25 @@ def test_grouping_proposal_rejects_group_that_mixes_bi_tools():
     }
     with pytest.raises(ValueError, match="mixes BI tools"):
         _validate_grouping_proposal(proposal, assets)
+
+
+def test_grouping_proposal_accepts_members_whose_tables_sit_in_different_schemas():
+    assets = [
+        {"datasource_id": "orders", "source_system": "tableau", "target_tables": ["main.sales.orders"], "target_schemas": ["sales"]},
+        {"datasource_id": "customers", "source_system": "tableau", "target_tables": ["main.crm.customers"], "target_schemas": ["crm"]},
+    ]
+    proposal = {
+        "groups": [
+            {
+                "display_name": "Sales",
+                "member_datasource_ids": ["orders", "customers"],
+                "helper_datasource_ids": [],
+                "confidence": 0.9,
+            }
+        ],
+        "ungrouped_datasources": [],
+    }
+
+    groups = _validate_grouping_proposal(proposal, assets)
+
+    assert [group["member_datasource_ids"] for group in groups] == [["orders", "customers"]]

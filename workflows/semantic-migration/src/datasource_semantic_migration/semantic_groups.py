@@ -306,7 +306,10 @@ def build_grouping_request(
             "helper_datasource_definition": "A navigation, annotation, clipboard, scaffold, or display-only datasource",
             "required_business_membership": "Every business datasource must be a primary member of exactly one group",
             "required_helper_membership": "Every helper must be attached to one group or classified UI_HELPER",
-            "target_compatibility": "Primary members must share a business domain; shared target schema is strong evidence",
+            "target_compatibility": (
+                "Primary members must share a business domain. Their Databricks tables may sit in different schemas; "
+                "a shared schema is at most a hint"
+            ),
             "naming": "Use a concise human-readable business domain name, never an internal Tableau identifier",
         },
     }
@@ -364,9 +367,6 @@ def _validate_grouping_proposal(
         source_systems = sorted({assets[datasource_id]["source_system"] for datasource_id in [*member_ids, *helper_ids]})
         if len(source_systems) > 1:
             raise ValueError(f"Grouping proposal group {display_name} mixes BI tools: {source_systems}")
-        target_schema_sets = [set(assets[datasource_id]["target_schemas"]) for datasource_id in member_ids]
-        if len(target_schema_sets) > 1 and not set.intersection(*target_schema_sets):
-            raise ValueError(f"Grouping proposal group {display_name} combines incompatible target schemas")
         validated_groups.append(
             {
                 "display_name": display_name,

@@ -11,10 +11,12 @@ Read the request, every referenced Datasource IR and Metric IR document, the app
 and the source TDS/TDSX packages when the parsed evidence is ambiguous. Deterministic similarity
 scores are supporting evidence only; do not treat them as the grouping decision.
 
-Group by shared business subject, entities, measures, relationships, source lineage, and approved
-target schemas. Datasources may belong together when their target table sets differ, such as POS
-and web transactions or several Superstore workbooks sharing the same business domain. Never use
-internal Tableau identifiers such as `federated.*`, `Clipboard_*`, `DATA`, or `Menu` as group names.
+Group by shared business subject, entities, measures, relationships, and source lineage.
+Datasources may belong together when their target table sets differ, such as POS and web
+transactions or several Superstore workbooks sharing the same business domain, and when their
+target tables sit in different Databricks schemas: a shared target schema is at most a hint.
+Never use internal Tableau identifiers such as `federated.*`, `Clipboard_*`, `DATA`, or `Menu`
+as group names.
 Treat approved `business_domains` and `mapping_display_names` as authoritative business context.
 Tableau datasource captions are technical identifiers and may be misleading; preserve them for
 matching, but do not infer a business domain from the caption when approved context contradicts it.
