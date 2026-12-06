@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Step 3 mockup: Check results and sign off</title>
+<style>
+  :root {
+    --lava: #ff3621; --navy: #0b2026; --oat: #eeede9; --oat-light: #f9f7f4; --white: #fff;
+    --green: #00a972; --green-bg: #e6f6f0; --amber: #b77f00; --amber-line: #fbb300; --amber-bg: #fff6dd;
+    --red: #d1291a; --red-bg: #fdecea; --blue: #4462c9; --grey: #4a5568; --grey-light: #a0aec0; --border: #d7dde4;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--oat-light); color: var(--navy); font: 15px/1.45 'DM Sans', system-ui, -apple-system, sans-serif; }
+  .page { max-width: 980px; margin: 0 auto; padding: 28px 24px 24px; }
+  .eyebrow { color: var(--lava); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+  h1 { margin: 4px 0 6px; font-size: 30px; }
+  .lead { margin: 0 0 20px; color: var(--grey); font-size: 16px; }
+  .summary { display: flex; gap: 12px; margin-bottom: 22px; }
+  .tile { flex: 1; display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--white); border: 1px solid var(--border); }
+  .tile b { font-size: 26px; line-height: 1; } .tile span { color: var(--grey); }
+  .dot { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--white); font-weight: 700; flex: none; }
+  .dot.ok { background: var(--green); } .dot.todo { background: var(--amber-line); color: var(--navy); } .dot.done { background: var(--navy); }
+
+  .group { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 18px; }
+  .group-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+  .group-head h2 { margin: 0; font-size: 19px; }
+  .links { margin-left: auto; display: flex; gap: 14px; font-size: 13px; }
+  .links a { color: var(--blue); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .pill.ok { background: var(--green-bg); color: var(--green); } .pill.todo { background: var(--amber-bg); color: var(--amber); } .pill.done { background: #e7ecef; color: var(--navy); }
+
+  .result { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid var(--oat); }
+  .result strong { font-size: 17px; }
+  .result small { display: block; color: var(--grey); }
+  .bigbar { flex: 1; max-width: 260px; height: 10px; border-radius: 5px; background: var(--oat); overflow: hidden; }
+  .bigbar i { display: block; height: 100%; background: var(--green); }
+
+  .decision { padding: 16px 20px; border-bottom: 1px solid var(--oat); background: #fffdf6; box-shadow: inset 4px 0 0 var(--amber-line); }
+  .decision h3 { margin: 0 0 4px; font-size: 16px; }
+  .decision p { margin: 0 0 10px; color: var(--grey); font-size: 14px; }
+  .compare { display: inline-flex; gap: 10px; margin-bottom: 12px; }
+  .compare span { background: var(--white); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 14px; }
+  .compare b { display: block; font-size: 18px; }
+  .choices { display: grid; gap: 8px; max-width: 640px; }
+  .choice { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 10px; padding: 11px 14px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--white); }
+  .choice.picked { border-color: var(--navy); box-shadow: 0 0 0 3px #0b202614; }
+  .radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--grey-light); }
+  .choice.picked .radio { border: 6px solid var(--navy); }
+  .choice strong { font-size: 14px; } .choice .note { color: var(--grey); font-size: 13px; }
+  .tag { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-bg); padding: 2px 8px; border-radius: 999px; }
+  select { margin-top: 6px; padding: 6px 10px; border: 1.5px solid var(--border); border-radius: 8px; font: inherit; font-size: 14px; background: var(--white); }
+
+  .tables { padding: 12px 20px 16px; }
+  .tables summary { cursor: pointer; color: var(--blue); font-size: 14px; }
+  .trow { display: grid; grid-template-columns: 200px 1fr auto; gap: 12px; align-items: start; padding: 10px 0; border-bottom: 1px solid var(--oat); font-size: 14px; }
+  .trow:last-child { border-bottom: 0; }
+  .trow code { font-weight: 700; font-family: inherit; }
+  .trow small { display: block; color: var(--grey); }
+  .info { display: inline-block; font-size: 12px; background: #e8edfb; color: var(--blue); border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+  .change { color: var(--blue); font-size: 13px; text-decoration: underline; }
+
+  .bar-actions { display: flex; align-items: center; gap: 12px; padding: 14px 20px; }
+  .bar-actions p { margin: 0; flex: 1; color: var(--grey); font-size: 14px; }
+  .btn { border: 1.5px solid var(--navy); background: var(--white); color: var(--navy); border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 700; }
+  .btn.primary { background: var(--navy); color: var(--white); }
+  .btn:disabled { background: var(--oat); border-color: var(--oat); color: var(--grey-light); }
+  .signed { padding: 14px 20px; color: var(--grey); font-size: 14px; }
+  .details { margin-top: 10px; color: var(--grey); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="eyebrow">STEP 3 OF 3</div>
+  <h1>Check results and sign off</h1>
+  <p class="lead">We built 3 Metric Views and compared every measure with Tableau. Decide the 2 highlighted differences, then sign off each Metric View you trust.</p>
+
+  <div class="summary">
+    <div class="tile"><div class="dot ok">✓</div><div><b>1</b> <span>matches Tableau, ready to sign off</span></div></div>
+    <div class="tile"><div class="dot todo">!</div><div><b>2</b> <span>differences to decide</span></div></div>
+    <div class="tile"><div class="dot done">✓</div><div><b>1</b> <span>signed off</span></div></div>
+  </div>
+
+  <!-- Group with decisions -->
+  <section class="group">
+    <div class="group-head">
+      <h2>Sales</h2><span class="pill todo">! 2 to decide</span>
+      <span class="links"><a href="#">Open in Catalog Explorer</a><a href="#">Full report</a></span>
+    </div>
+    <div class="result">
+      <div><strong>156 of 158 measures match Tableau</strong><small>Automatic repair fixed 6 measures. 2 still differ.</small></div>
+      <div class="bigbar"><i style="width: 98.7%"></i></div>
+    </div>
+
+    <div class="decision">
+      <h3>Profit Ratio gives different numbers. Which one is right?</h3>
+      <p>Genie Code could not make them match.</p>
+      <div class="compare"><span>Tableau<b>12.4%</b></span><span>Metric View<b>12.1%</b></span></div>
+      <div class="choices">
+        <label class="choice picked"><span class="radio"></span><span><strong>Tableau is right: fix the Metric View</strong><br /><span class="note">Genie Code tries again with this answer at Repair and recheck.</span></span><span class="tag">Suggested</span></label>
+        <label class="choice"><span class="radio"></span><span><strong>The Metric View is right: keep it</strong><br /><span class="note">Recorded as checked by you.</span></span><span></span></label>
+        <label class="choice"><span class="radio"></span><span><strong>Remove Profit Ratio</strong><br /><span class="note">It will not be in the Metric View.</span></span><span></span></label>
+      </div>
+    </div>
+
+    <div class="decision">
+      <h3>Discount gives different numbers. It reads the column discount_amount.</h3>
+      <p>The values look like they come from a different column.</p>
+      <div class="choices">
+        <label class="choice picked"><span class="radio"></span><span><strong>Let Genie Code find the right column</strong></span><span class="tag">Suggested</span></label>
+        <label class="choice"><span class="radio"></span><span><strong>I know the column</strong><br /><select><option>discount_pct</option><option>discount_amount</option><option>gross_amount</option></select></span><span></span></label>
+        <label class="choice"><span class="radio"></span><span><strong>Keep it as it is</strong></span><span></span></label>
+      </div>
+    </div>
+
+    <details class="tables" open>
+      <summary>Tables this Metric View reads · 2</summary>
+      <div class="trow"><div><code>sales.order_lines</code><small>9,994 rows</small></div>
+        <div>One row per order line <span class="info">key: sales_line_id</span><span class="info">versioned: current rows only</span><small>Reads 15 columns: order_date, region, net_amount, …</small></div><a class="change" href="#">Change</a></div>
+      <div class="trow"><div><code>sales.customers</code><small>793 rows</small></div>
+        <div>One row per customer per version <span class="info">key: customer_id + valid_from</span><small>Reads 5 columns: segment, city, state, …</small></div><a class="change" href="#">Change</a></div>
+    </details>
+
+    <div class="bar-actions">
+      <p>2 decisions ready. Repair and recheck applies them and compares with Tableau again; it takes several minutes.</p>
+      <button class="btn primary">Repair and recheck</button>
+      <button class="btn" disabled>Sign off</button>
+    </div>
+  </section>
+
+  <!-- Group that matches -->
+  <section class="group">
+    <div class="group-head">
+      <h2>Logistics</h2><span class="pill ok">✓ Matches Tableau</span>
+      <span class="links"><a href="#">Open in Catalog Explorer</a><a href="#">Full report</a></span>
+    </div>
+    <div class="result">
+      <div><strong>All 42 measures match Tableau</strong><small>Nothing to decide.</small></div>
+      <div class="bigbar"><i style="width: 100%"></i></div>
+    </div>
+    <details class="tables"><summary>Tables this Metric View reads · 2</summary></details>
+    <div class="bar-actions">
+      <p>Sign off to say this Metric View is right and others can use it.</p>
+      <button class="btn primary">Sign off</button>
+    </div>
+  </section>
+
+  <!-- Group already signed off -->
+  <section class="group">
+    <div class="group-head">
+      <h2>Workforce</h2><span class="pill done">✓ Signed off</span>
+      <span class="links"><a href="#">Open in Catalog Explorer</a><a href="#">Create a Genie Agent</a><a href="#">Full report</a></span>
+    </div>
+    <div class="signed">Signed off by A. Person on 12/5/2026. All 31 measures match Tableau.</div>
+  </section>
+
+  <details class="details"><summary>Run details</summary>Run 1234 · built 12/5/2026, 10:02 AM · output folder …</details>
+</div>
+</body>
+</html>

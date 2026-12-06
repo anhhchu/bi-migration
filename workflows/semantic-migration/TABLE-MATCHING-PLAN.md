@@ -11,7 +11,7 @@ Status: plan only (branch `table-matching`). Nothing here is built yet.
 1. Upload the Tableau files and a short table list file, in any wording.
 2. Click **Propose semantic groups**.
 3. In step 2, answer only what the Job could not settle, then approve.
-4. In step 3, review the built Metric Views, as today.
+4. In step 3, check the results against Tableau, decide what automation could not settle, and sign off.
 
 **What the Job does in Propose**
 
@@ -28,9 +28,15 @@ Status: plan only (branch `table-matching`). Nothing here is built yet.
 
 **Migrate**
 
-- Before the build, the Job works out each table's grain and business key from the data: declared keys, columns that are unique, and versioned columns such as `valid_from`/`valid_to`.
+- Before the build, the Job works out each table's grain and business key from the data: declared keys, columns that are unique, and versioned columns such as `valid_from`/`valid_to`. This is information for Genie Code and for people, never a question: nobody can change a table's grain.
 - Genie Code builds each group's Metric View from its tables, with that grain and key, and decides columns and joins.
-- The number check compares the results with Tableau; step 3 asks about a table's grain only when no unique key was found.
+- The number check compares the results with Tableau.
+
+**Step 3: check results and sign off**
+
+- Per group: how many measures match Tableau, and only the differences automation could not settle, as choice cards.
+- **Repair and recheck** applies the answers; **Sign off** says the Metric View is right.
+- The tables each Metric View reads, with their grain and key, as read-only information. The Table mapping editor is removed.
 
 **Build order**
 
@@ -38,7 +44,8 @@ Status: plan only (branch `table-matching`). Nothing here is built yet.
 2. Table list and automatic table matching, plus the example on the Upload page; grain and business keys worked out in the build.
 3. Step 2 table questions, applied by the migration.
 4. Grouping from Tableau only, group editing in step 2, and reporting a broken proposal instead of failing.
-5. Extras: row-count checks and a Genie Code suggestion for close calls; table names inside custom SQL.
+5. Step 3 cleaned up: results, decisions, sign-off, read-only tables; the Table mapping editor removed.
+6. Extras: row-count checks and a Genie Code suggestion for close calls; table names inside custom SQL.
 
 The sections below are the details.
 
@@ -138,7 +145,12 @@ So the group build works them out for each table, in the pass that already count
 2. **Versioning.** Columns such as `valid_from`/`valid_to`, `effective_from`/`effective_to`, `is_current`, or `system_recorded_from`/`system_recorded_to` mark the table as versioned, with the column that selects current rows.
 3. **Grain.** A sentence from the key: "one row per `sales_line_id`", or for a versioned table "one row per `customer_id` per version (current rows: `valid_to` is null)".
 
-A mapping that states grain, keys, or versioning still wins. Step 3 shows the worked-out grain in the Contract stage, with its evidence ("`sales_line_id` is unique across 9,994 rows"), and asks about a table's grain only when no unique key was found, offering the closest candidates as answers rather than asking people to type one.
+A mapping that states grain, keys, or versioning still wins.
+
+Grain and keys are information, for Genie Code and for people, never a question: nobody can change a table's grain or key, so nothing asks about them. The "Grain for …" step 3 item (kind `grain`) and the Contract stage warning to add a grain are removed. Where they are shown:
+
+- **Step 2:** only what table metadata already says, at no cost during Propose: a table that looks versioned (and which rows are current), and a declared key when the table has one. Shown on the table chip.
+- **Step 3:** the full information, in "Tables this Metric View reads" (section 9): grain sentence, key with its evidence ("`sales_line_id` is unique across 9,994 rows"), versioning, row count. When no unique key is found, it says so ("No column is unique"), and Genie Code is told the same.
 
 ### 4.7 Hard cases
 
@@ -167,8 +179,8 @@ Changes:
 - **Discovery:** Unity Catalog API calls, one per listed schema or table, about a second each. They use no compute beyond the Propose task that is already running, and no SQL warehouse.
 - **Matching:** in-memory comparison of names; well under a second for hundreds of tables.
 - **Grain and keys:** one aggregate query per table in the group build, in the pass that already counts rows; approximate distinct counts keep it cheap on large tables, and only the best candidate key is checked exactly.
-- **Phase 5 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
-- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 5 suggestion for unclear cases goes into the grouping request.
+- **Phase 6 evidence, unclear cases only:** row counts (usually answered from Delta table metadata) and simple column profiles, which read data, so their cost grows with table size. Limited to the top 2–3 candidates, on a sample.
+- **Genie Code:** no extra step. Hints and notes go into the requests Genie Code already handles; a phase 6 suggestion for unclear cases goes into the grouping request.
 - **The expensive outcome is a wrong match:** a group built against the wrong table costs a group build (about 25 minutes for Superstore) plus the fix. That is why unclear cases become a step 2 question instead of a guess.
 
 ## 7. Step 2: check the groups and tables
@@ -221,7 +233,7 @@ Fixing a wrong suggestion:
 - **Add a table…** opens the Catalog → Schema → Table dropdowns of the step 3 Table mapping editor (`MappingEditor`). They list only what the signed-in person can see, and mark views. In step 2, Catalog and Schema open on the schema from the table list, and the Table dropdown lists the datasource's best-covering tables first, with their column counts ("order_lines: 15 of 21 columns"), then the rest alphabetically.
 - After approval, a table can still be changed in step 3's Table mapping editor with the same dropdowns, then **Rebuild this group**.
 
-Each table shows which Tableau columns it has, as evidence for the choice, read-only. Columns are not mapped in step 2; fixing a column stays in step 3, after the build and the number check show which columns are actually wrong.
+Each table shows which Tableau columns it has, as evidence for the choice, read-only; its chip also shows what table metadata says about it ("versioned · current rows: `valid_to` is null", "key: `order_id`"), as good to know. Columns are not mapped in step 2; fixing a column stays in step 3, after the build and the number check show which columns are actually wrong.
 
 Datasources whose tables were found are listed in a folded "Found automatically · N" line; opening one shows the same controls.
 
@@ -233,7 +245,44 @@ Datasources whose tables were found are listed in a folded "Found automatically 
 
 The migration Job builds the groups and tables in the saved decisions: it writes each group's `mapping.yaml` from them (`build_semantic_groups` → `mapping_subset`) and builds as today. Because grouping no longer depends on tables, there is nothing to re-propose: a table choice cannot break a group.
 
-## 9. Table mapping reader fixes (do first, small)
+## 9. Step 3: check results and sign off
+
+Step 3 stays, smaller. Some things are only known after the build: whether the numbers match Tableau, which differences automation could not settle, and who vouches for the result. Step 3 keeps those and stops asking about inputs, which step 2 now settles.
+
+Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `table-matching-step-3-mockup.png`.
+
+![Step 3 mockup](table-matching-step-3-mockup.png)
+
+**Layout** (same look and feel as step 2, section 7.0):
+
+- Title "Check results and sign off", one sentence, and three tiles: Metric Views that match Tableau and are ready to sign off, differences to decide, Metric Views signed off.
+- A card per group: its result ("156 of 158 measures match Tableau", with what automatic repair fixed), its open decisions, folded "Tables this Metric View reads", and its actions: **Repair and recheck**, **Sign off**, Open in Catalog Explorer, Full report, and, once signed off, Create a Genie Agent.
+- A group with nothing to decide shows "All 42 measures match Tableau. Nothing to decide." and **Sign off**.
+- Run details folded at the bottom.
+
+**Decisions that stay** (only what automation could not settle, as choice cards with a suggested answer):
+
+- *Numbers differ: which one is right?* Tableau and Metric View values side by side. **Tableau is right: fix the Metric View** (Genie Code tries again with this answer) · **The Metric View is right: keep it** · **Remove it**.
+- *A column problem* ("Discount reads discount_amount; the values look like another column"): **Let Genie Code find the right column** (suggested) · **I know the column**: one dropdown of that table's columns, with Genie Code's choice preselected, saved as an exact column pair in the group's mapping · **Keep it as it is**.
+- *Could not be built:* **Build it with Genie Code** · **Leave it out**.
+- *Could not be compared:* **Accept it unchecked**.
+- *Wrong table* (for example, the numbers show the chosen table is an older copy): **Change the table…** opens the step 2 table picker, then **Rebuild this group**.
+- *Databricks setup problems* ("the SQL warehouse could not run the queries") stay in their own card, for whoever manages the workspace.
+
+**Sign off** stays a click, recorded with who and when, even when everything matches. The UI is to be reviewed before it is final.
+
+**Tables this Metric View reads** (read-only, folded): for each table, its row count, grain sentence, key, versioning and current rows, and the columns the Metric View reads. A **Change** link opens the step 2 table picker, then **Rebuild this group**. Nothing here is a question.
+
+**Removed from step 3:**
+
+- The Table mapping editor (`MappingEditor`) and each group's Table mapping section, with its target table, grain, business key, and column fields. Its Unity Catalog table picker is kept and reused by step 2 and by **Change the table…**.
+- The grain item ("What is one row of this table?") and the Contract stage warning to add a grain.
+- The "Pick it in Table mapping" answers: table questions now use **Change the table…**; column questions use the column answers above.
+- Stage-by-stage technical detail on the main page; it stays in the full report.
+
+The mapping change log (`mapping-changes.json`), **Rebuild this group**, and the "changed since the last build" lines on items stay.
+
+## 10. Table mapping reader fixes (do first, small)
 
 These fix the failed run and are needed by everything above.
 
@@ -242,7 +291,7 @@ These fix the failed run and are needed by everything above.
 3. **Skip and report.** A file or row that cannot be read is left out, with its file, line, and reason, in the grouping review and the App. The Job fails only when nothing usable is left.
 4. **Check early.** Read the table list and any mappings in `inventory_inputs`, the first task, so input that cannot be used fails within a minute instead of after the datasources are analyzed.
 
-## 10. App changes
+## 11. App changes
 
 - **Upload files:** the file picker takes the table list with the Tableau files, as it takes mapping files today. Next to it, a short example of the file:
 
@@ -259,29 +308,31 @@ These fix the failed run and are needed by everything above.
 - **Mapping guide:** rewritten around the table list; detailed mapping layouts move to a later section.
 - **Approve step:** redesigned as "Check and approve" (section 7, mockup), reusing the Unity Catalog table picker and save pattern of `MappingEditor`. It replaces today's layout (folder and run picker on top, a long rationale paragraph and full table names per group).
 - **Run browser:** a proposal with open questions says so in its status, so people know step 2 needs them.
-- **Step 3:** unchanged. The Table mapping editor keeps column fixes, with Genie Code's choices from the built Metric View as suggestions.
+- **Step 3:** redesigned as "Check results and sign off" (section 9, mockup). The Table mapping editor is removed; its table picker is reused.
 
-## 11. Phases
+## 12. Phases
 
 | Phase | Scope | Proves |
 |---|---|---|
-| 1 | Reader fixes (section 9); drop rule 2 (section 5) | the failed run's files work; one bad file no longer fails the Job; valid cross-schema groups are accepted |
-| 2 | Table list reading (section 3), `match_tables` (section 4), hints and notes for Genie Code, grain and business keys worked out in the build (section 4.6), tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables, and step 3 asks no grain questions |
+| 1 | Reader fixes (section 10); drop rule 2 (section 5) | the failed run's files work; one bad file no longer fails the Job; valid cross-schema groups are accepted |
+| 2 | Table list reading (section 3), `match_tables` (section 4), hints and notes for Genie Code, grain and business keys worked out in the build as information (section 4.6), the step 3 grain question removed, tables in the grouping review, Upload page example | a Superstore upload with only `main.superstore` listed finds every datasource's tables, including split tables, and step 3 asks no grain questions |
 | 3 | Step 2 table questions (section 7.2), saved decisions, migration applies them | unclear tables are settled before migrating |
 | 4 | Grouping from Tableau only, group editing in step 2 (section 7.1), broken proposals reported instead of failing | a wrong group is fixed in step 2 without a new Propose run |
-| 5 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
+| 5 | Step 3 "Check results and sign off" (section 9): results and decisions per group, read-only tables with grain and key, **Change the table…** and the column answers, Table mapping editor removed | a person settles every remaining difference and signs off without opening a mapping editor |
+| 6 | Row counts and simple column profiles of the Tableau extract against each candidate, for unclear cases only; Genie Code suggests a choice with a reason, which settles the case on its own only when the data evidence agrees (for example, the row count equals the extract's), otherwise it is preselected; table names inside custom SQL | fewer questions for people |
 
-## 12. Tests
+## 13. Tests
 
 - Reader: each accepted layout, the dashboard layout, metadata lines ignored, a bad row skipped with its location, a bad file skipped, nothing usable → clear failure.
 - Table list: schemas, tables, `*`, backticks, each separator and plain wording, several tables for one Tableau name, names that do not exist ignored and listed, the workflow's own schemas never searched.
 - Matching: column name normalization; a split table found as a set; a lookup table sharing only an `id` left out; `Extract` tables matched on columns only; a copy in another schema → needs a choice; a table whose columns were renamed (as in the dashboard-style Superstore mapping) still found by being clearly ahead; each outcome's thresholds.
-- Grain and keys: a declared key used; a unique identifier column found; a versioned table's key found with its version column and current-row filter; a mapping's stated grain kept; no unique key → one step 3 question with candidate answers.
+- Grain and keys: a declared key used; a unique identifier column found; a versioned table's key found with its version column and current-row filter; a mapping's stated grain kept; no unique key → "No column is unique" shown and passed to Genie Code, no question; no grain item in step 3.
 - Grouping: members reading different schemas accepted; a datasource without tables can be a main member; a proposal with one bad group keeps the valid groups and lists the bad one.
 - End to end on the Superstore fixtures: only `main.superstore` listed → all found; the same tables copied to a second schema → needs a choice; a table removed → lower coverage or not found; a versioned table → hint passed to Genie Code.
+- Step 3: a group with nothing to decide shows its result and Sign off; each decision kind's answers act (Genie Code fix, keep, remove, exact column pair, change the table then rebuild); the tables panel is read-only apart from Change; no Table mapping editor.
 - App: readiness with a table list and no detailed mapping; the example shown on both input methods; moving a datasource between groups and leaving one out; the step 2 dropdowns open on the listed schema and sort by column coverage; Approve disabled until every datasource has tables or is left out; saved decisions reach the migration Job.
 
-## 13. Decided and to confirm
+## 14. Decided and to confirm
 
 Decided (2026-12-05):
 
@@ -289,10 +340,12 @@ Decided (2026-12-05):
 - No Genie Code step reads the list; its text is passed to Genie Code as notes.
 - Step 2 settles tables only; columns stay with Genie Code and step 3.
 - Grouping uses Tableau only; rule 2 (shared schema) is dropped; step 2 can fix groups.
-- Grain, business keys, and versioning are worked out in the group build when the mapping does not state them; step 3 asks only when no unique key is found.
+- Grain, business keys, and versioning are worked out in the group build when the mapping does not state them. They are information only, never a question: step 2 shows what table metadata says, step 3 shows the full information.
+- Step 3 stays, smaller: results, decisions automation could not settle, sign-off, and read-only tables; the Table mapping editor is removed.
+- Sign off stays a click; its UI is to be reviewed.
 
 Recommended, to confirm:
 
-1. **Genie Code and close calls (phase 5):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
+1. **Genie Code and close calls (phase 6):** its pick settles a needs-a-choice case on its own only when the data evidence agrees; otherwise it is preselected and a person decides.
 2. **Thresholds:** relative rather than fixed (section 4.4), tuned on the first real migrations.
 3. **Picking another table:** the step 2 dropdowns open on the listed schema and list the best-covering tables first, with column counts (section 7.2).
