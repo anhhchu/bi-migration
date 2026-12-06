@@ -11,6 +11,7 @@ from datasource_semantic_migration.artifacts import write_json_artifact
 from datasource_semantic_migration.business_questions import DIGEST_FILE, FROM_IMPORT_FILE, QUESTIONS_FILE, questions_dir
 from datasource_semantic_migration.source_systems import source_system_of
 from datasource_semantic_migration.sources.tableau.report_digest import report_digest
+from datasource_semantic_migration.table_matching import genie_context
 
 
 for widget_name in ("semantic_groups_index_path", "group_selector", "warehouse_id"):
@@ -163,6 +164,11 @@ profile = {
     "targets": target_profiles,
     "relationships": relationship_profiles,
     "status": profile_status,
+    # Table matching's hints (columns found by name, versioned tables) and the user's table list text.
+    **genie_context(
+        groups_index_path.parent,
+        [item["datasource_id"] for item in group_manifest["datasources"] + group_manifest.get("supporting_datasources", [])],
+    ),
 }
 profile_path = write_json_artifact(profile, group_internal_path / "target-profile.json")
 

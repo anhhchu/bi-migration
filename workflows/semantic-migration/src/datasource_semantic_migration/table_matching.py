@@ -550,3 +550,20 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
     ]
     return sorted(items, key=lambda item: (order.index(item["outcome"]) if item["outcome"] in order else 9,
                                            str(item["datasource_name"]).casefold()))
+
+
+def genie_context(internal_root: str | Path, datasource_ids: list[str]) -> dict[str, Any]:
+    """What table matching tells Genie Code about a group: hints from the matches of its datasources, and the
+    table list's text as the user's notes. Hints are not a mapping; Genie Code may ignore them."""
+    path = Path(internal_root) / MATCHES_FILE
+    if not path.is_file():
+        return {"matching_hints": [], "user_notes": ""}
+    import json
+
+    evidence = json.loads(path.read_text(encoding="utf-8"))
+    wanted = set(datasource_ids)
+    hints: list[str] = []
+    for match in evidence.get("datasources") or []:
+        if match["datasource_id"] in wanted:
+            hints.extend(hint for hint in candidate_hints(match) if hint not in hints)
+    return {"matching_hints": hints, "user_notes": evidence.get("user_notes") or ""}

@@ -15,6 +15,8 @@ Read the group manifest, mapping, target profile, Datasource IR, and Metric IR p
 
 A mapping entry's `columns` map columns of its Tableau table to columns of its Databricks table, and a person approved them: read each listed Tableau column from exactly that Databricks column, never another. A mapping entry's `unit_conversions` give the expression that computes a field from its table. Pair the remaining columns yourself.
 
+Many mapping entries name only the tables, found from the user's table list: the Databricks tables may split a Tableau table (order lines, customers, products) or keep it at another grain, such as a versioned table with one row per recorded change. Decide the columns, the joins, and how to reach the Tableau grain yourself (for example, keep only current rows of a versioned table). The target profile's `matching_hints` say which Tableau columns were found by name in which table and which tables look versioned; they are hints, not a mapping, so check them against the columns. Its `user_notes` are the user's own words about the data (for example "amounts are in cents"): follow them.
+
 Preserve supported datasource calculations, relationships, filters, aggregations, LOD semantics, parameters, units, formats, comments, display names, and synonyms. Never approximate business logic: if a translation could change any number or which rows are counted, leave the item out and list it in `items_not_translated` with the reason. A translation may differ from the source only in form (for example a boolean shown as Yes/No, a display format, or a rounding display); list each such difference in `approximations`.
 
 Write JSON to `{{importbi_result_path}}` matching `schemas/v1/importbi-result.schema.json`:

@@ -345,3 +345,26 @@ def test_a_table_list_line_naming_the_datasource_gives_its_tables():
     ]
     assert match["table_list_lines"] == [{"file": "tables.txt", "where": "line 1"}]
     assert [row["match"]["how"] for row in mapping["table_mappings"]] == ["given", "given"]
+
+
+def test_genie_code_gets_the_groups_hints_and_the_users_notes(tmp_path):
+    import json
+
+    from datasource_semantic_migration.table_matching import genie_context, run_table_matching
+
+    table_list = {"lines": [], "schemas": ["main.superstore"], "tables": [], "ignored": [],
+                  "notes": [{"file": "tables.txt", "text": "main.superstore\namounts are in cents"}]}
+    _, evidence = run_table_matching(
+        datasource_irs=[superstore_ir()], table_list=table_list,
+        mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+        catalog=FakeCatalog(*renamed_superstore()),
+    )
+    (tmp_path / "table-matching").mkdir()
+    (tmp_path / "table-matching" / "matches.json").write_text(json.dumps(evidence), encoding="utf-8")
+
+    context = genie_context(tmp_path, ["ds-superstore"])
+
+    assert "amounts are in cents" in context["user_notes"]
+    assert any("return_event_bitemporal" in hint for hint in context["matching_hints"])
+    assert genie_context(tmp_path, ["another"])["matching_hints"] == []
+    assert genie_context(tmp_path / "older-run", ["ds-superstore"]) == {"matching_hints": [], "user_notes": ""}
