@@ -203,6 +203,17 @@ Mockup: `table-matching-step-2-mockup.html` (open in a browser), screenshot `tab
 - **Technical details last:** run, start time, input and output folders, and choosing another run are folded under "Run details" at the bottom (the run picker at the top of today's step 2 moves there; the newest proposal waiting for approval opens by default).
 - **Keyboard and narrow screens:** choices, menus, and buttons are reachable by keyboard; on a narrow screen a row stacks the datasource above its tables.
 
+**Busy migrations and reports.** Real runs are large: the Superstore group of the Nov 30 run has 19 open items (15 of them "Do your reports need it?"), 6 decided, 9 chart-only field groups, 207 Tableau fields, and 81 dimensions, in a run of 5 groups. The mockups are drawn at that scale (step 2 with 45 datasources in 8 groups; step 3 with Superstore's real volume). The same rules apply in both steps:
+
+1. **Show only what needs a person.** Everything else folds into one counted line: "8 more datasources ready", "6 already decided", "9 chart-only fields: not needed in a Metric View". "Only what needs me" is on by default.
+2. **One card for the same question.** Items with the same question and answers become one table, a row per item with its own answer, plus one answer for all ("Leave all out", "Build all with Genie Code", "Use sales for all 3"). In step 2, table choices batch when the same pair of schemas repeats (`sales` and `sales_archive`).
+3. **Most important first.** Step 2: batches, datasources without a group, groups with questions, then ready groups as one line each. Step 3: formulas or numbers that differ, then left-out fields, then fields that are close but not exact.
+4. **Long lists stay short.** 6 rows, then "Show 9 more"; filter chips by kind ("Left out 15"); a search box in step 2 ("Find a datasource, workbook, or table").
+5. **One number per group up front,** "156 of 158 compared measures match Tableau", with one stacked bar and a legend. The field-by-field list stays in the full report.
+6. **Many groups.** Step 3 lists the Metric Views on the side, each with its status and "N to decide", and shows one at a time. Step 2 opens groups with questions and shows ready groups as one line.
+7. **Many tables.** A datasource shows up to 3 table chips, then "+2 more". A question shows the top 3 candidates, then "Show all 11 tables in logistics".
+8. **Suggested answers are preselected** and count as answered, marked "check them", so a person can accept a whole batch in one click.
+
 ### 7.1 Groups
 
 For each datasource in a group:
@@ -253,10 +264,10 @@ Mockup: `table-matching-step-3-mockup.html` (open in a browser), screenshot `tab
 
 ![Step 3 mockup](table-matching-step-3-mockup.png)
 
-**Layout** (same look and feel as step 2, section 7.0):
+**Layout** (same look and feel and the same rules for busy reports as step 2, section 7.0):
 
-- Title "Check results and sign off", one sentence, and three tiles: Metric Views that match Tableau and are ready to sign off, differences to decide, Metric Views signed off.
-- A card per group: its result ("156 of 158 measures match Tableau", with what automatic repair fixed), its open decisions, folded "Tables this Metric View reads", and its actions: **Repair and recheck**, **Sign off**, Open in Catalog Explorer, Full report, and, once signed off, Create a Genie Agent.
+- Title "Check results and sign off" and one sentence. The Metric Views are listed on the side, each with its status ("! 19 to decide", "✓ Matches Tableau", "✓ Signed off"); one is open at a time.
+- The open Metric View: its result ("156 of 158 compared measures match Tableau", with a stacked bar: match, couldn't be compared, not checked yet, left out), "Needs you · 19" with filter chips by kind and how many are answered, its open decisions (batched as in section 7.0), folded lines for "6 already decided", "9 chart-only fields", and "Tables this Metric View reads", and its actions: **Repair and recheck**, **Sign off**, Open in Catalog Explorer, Full report, and, once signed off, Create a Genie Agent.
 - A group with nothing to decide shows "All 42 measures match Tableau. Nothing to decide." and **Sign off**.
 - Run details folded at the bottom.
 
@@ -329,6 +340,7 @@ These fix the failed run and are needed by everything above.
 - Grain and keys: a declared key used; a unique identifier column found; a versioned table's key found with its version column and current-row filter; a mapping's stated grain kept; no unique key → "No column is unique" shown and passed to Genie Code, no question; no grain item in step 3.
 - Grouping: members reading different schemas accepted; a datasource without tables can be a main member; a proposal with one bad group keeps the valid groups and lists the bad one.
 - End to end on the Superstore fixtures: only `main.superstore` listed → all found; the same tables copied to a second schema → needs a choice; a table removed → lower coverage or not found; a versioned table → hint passed to Genie Code.
+- Busy screens: items with the same question become one table with per-row and for-all answers; folded lines carry the right counts; filters and "Show N more" keep lists short; the step 3 side list shows each Metric View's status.
 - Step 3: a group with nothing to decide shows its result and Sign off; each decision kind's answers act (Genie Code fix, keep, remove, exact column pair, change the table then rebuild); the tables panel is read-only apart from Change; no Table mapping editor.
 - App: readiness with a table list and no detailed mapping; the example shown on both input methods; moving a datasource between groups and leaving one out; the step 2 dropdowns open on the listed schema and sort by column coverage; Approve disabled until every datasource has tables or is left out; saved decisions reach the migration Job.
 

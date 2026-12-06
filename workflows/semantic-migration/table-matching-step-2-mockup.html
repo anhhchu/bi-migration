@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Step 2 mockup: Check and approve</title>
+<title>Step 2 mockup: Check and approve (busy migration)</title>
 <style>
   :root {
     --lava: #ff3621; --navy: #0b2026; --oat: #eeede9; --oat-light: #f9f7f4; --white: #fff;
@@ -11,200 +11,167 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--oat-light); color: var(--navy); font: 15px/1.45 'DM Sans', system-ui, -apple-system, sans-serif; }
-  .page { max-width: 980px; margin: 0 auto; padding: 28px 24px 0; }
+  .page { max-width: 1000px; margin: 0 auto; padding: 28px 24px 24px; }
   .eyebrow { color: var(--lava); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
   h1 { margin: 4px 0 6px; font-size: 30px; }
   .lead { margin: 0 0 20px; color: var(--grey); font-size: 16px; }
+  .note { margin: 0 0 8px; font-size: 12px; color: var(--grey-light); }
 
-  .summary { display: flex; gap: 12px; margin-bottom: 22px; }
-  .tile { flex: 1; display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--white); border: 1px solid var(--border); }
-  .tile b { font-size: 26px; line-height: 1; }
-  .tile span { color: var(--grey); }
-  .dot { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--white); font-weight: 700; flex: none; }
-  .dot.ok { background: var(--green); } .dot.todo { background: var(--amber-line); color: var(--navy); } .dot.no { background: var(--red); }
+  .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .tile { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--white); border: 1px solid var(--border); }
+  .tile b { font-size: 26px; line-height: 1; } .tile span { color: var(--grey); font-size: 14px; }
+  .dot { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--white); font-weight: 700; flex: none; }
+  .dot.ok { background: var(--green); } .dot.todo { background: var(--amber-line); color: var(--navy); } .dot.no { background: var(--red); } .dot.place { background: var(--blue); }
 
-  .group { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 18px; }
-  .group > .row:last-child, .group > .why { border-radius: 0 0 14px 14px; }
-  .group-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
-  .group-head h2 { margin: 0; font-size: 19px; }
-  .rename { color: var(--blue); font-size: 13px; text-decoration: underline; cursor: pointer; }
-  .group-sub { color: var(--grey); font-size: 13px; margin-left: auto; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; white-space: nowrap; }
-  .pill.ok { background: var(--green-bg); color: var(--green); }
-  .pill.todo { background: var(--amber-bg); color: var(--amber); }
-  .pill.no { background: var(--red-bg); color: var(--red); }
+  .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .search { flex: 1; padding: 10px 14px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--white); color: var(--grey-light); }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+  .switch { width: 38px; height: 22px; border-radius: 11px; background: var(--navy); position: relative; }
+  .switch::after { content: ''; position: absolute; right: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--white); }
 
-  .row { display: grid; grid-template-columns: 1fr 28px 1.25fr auto 28px; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--oat); }
-  .row:last-child { border-bottom: 0; }
+  .card { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 14px; }
+  .card.batch { border-color: var(--amber-line); box-shadow: inset 4px 0 0 var(--amber-line); }
+  .card.place { box-shadow: inset 4px 0 0 var(--blue); }
+  .pad { padding: 16px 20px; }
+  .card h3 { margin: 0 0 4px; font-size: 16px; }
+  .card p { margin: 0 0 12px; color: var(--grey); font-size: 14px; }
+  .head { display: flex; align-items: center; gap: 12px; padding: 14px 20px; }
+  .head h2 { margin: 0; font-size: 18px; }
+  .head .sub { color: var(--grey); font-size: 13px; }
+  .head .right { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+  .rename { color: var(--blue); font-size: 13px; text-decoration: underline; }
+  .chev { color: var(--grey-light); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .pill.ok { background: var(--green-bg); color: var(--green); } .pill.todo { background: var(--amber-bg); color: var(--amber); } .pill.no { background: var(--red-bg); color: var(--red); }
+
+  .row { display: grid; grid-template-columns: 1fr 24px 1.3fr auto; gap: 10px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--oat); }
   .row.attention { background: #fffdf6; box-shadow: inset 4px 0 0 var(--amber-line); }
   .row.missing { background: #fffafa; box-shadow: inset 4px 0 0 var(--red); }
-  .side { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .side small { display: block; color: var(--grey); font-size: 12px; }
-  .icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex: none; }
-  .icon.tableau { background: #e8edfb; } .icon.db { background: #ffe9e5; }
-  .arrow { color: var(--grey-light); font-size: 20px; text-align: center; }
-  .tables { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px; background: var(--oat-light); border: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+  .side strong { display: block; } .side small { color: var(--grey); font-size: 12px; }
+  .arrow { color: var(--grey-light); text-align: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 3px 9px; border-radius: 8px; background: var(--oat-light); border: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+  .chip.more { background: var(--white); color: var(--blue); font-weight: 700; }
   .chip.unknown { background: var(--white); border-style: dashed; color: var(--grey); font-weight: 400; }
-  .more { color: var(--grey-light); font-size: 20px; cursor: pointer; text-align: center; }
-
-  .ask { grid-column: 1 / -1; margin: 4px 0 2px 40px; }
-  .ask h3 { margin: 0 0 10px; font-size: 16px; }
-  .choices { display: grid; gap: 8px; max-width: 640px; }
-  .choice { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 10px; padding: 11px 14px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--white); cursor: pointer; }
+  .ask { grid-column: 1 / -1; padding-left: 4px; }
+  .ask h4 { margin: 2px 0 8px; font-size: 15px; }
+  .choices { display: grid; gap: 6px; max-width: 620px; }
+  .choice { display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--white); font-size: 14px; }
   .choice.picked { border-color: var(--navy); box-shadow: 0 0 0 3px #0b202614; }
-  .radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--grey-light); }
-  .choice.picked .radio { border: 6px solid var(--navy); }
-  .choice strong { font-size: 14px; }
-  .choice .note { color: var(--grey); font-size: 13px; }
-  .bar { width: 120px; height: 8px; border-radius: 4px; background: var(--oat); overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+  .radio { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--grey-light); }
+  .choice.picked .radio { border: 5px solid var(--navy); }
+  .bar { width: 100px; height: 7px; border-radius: 4px; background: var(--oat); overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
   .bar i { display: block; height: 100%; background: var(--green); }
+  .small { color: var(--grey); font-size: 13px; }
   .tag { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-bg); padding: 2px 8px; border-radius: 999px; }
-  .then { margin: 10px 0 0; color: var(--grey); font-size: 13px; }
-  .actions { display: flex; gap: 8px; margin-top: 12px; }
-  .btn { border: 1.5px solid var(--navy); background: var(--white); color: var(--navy); border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 700; cursor: pointer; }
+  .link { color: var(--blue); font-size: 13px; text-decoration: underline; }
+  .btn { border: 1.5px solid var(--navy); background: var(--white); color: var(--navy); border-radius: 8px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 700; }
   .btn.primary { background: var(--navy); color: var(--white); }
-  .btn.big { padding: 12px 22px; font-size: 16px; }
-  .btn:disabled { background: var(--oat); border-color: var(--oat); color: var(--grey-light); cursor: not-allowed; }
+  .btn.big { padding: 12px 20px; font-size: 16px; }
+  .btn:disabled { background: var(--oat); border-color: var(--oat); color: var(--grey-light); }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  select { padding: 8px 10px; border: 1.5px solid var(--border); border-radius: 8px; font: inherit; font-size: 14px; background: var(--white); }
+  .fold { padding: 10px 20px; border-top: 1px solid var(--oat); color: var(--grey); font-size: 14px; }
+  .fold::before { content: '▸ '; color: var(--grey-light); }
+  .ready-list .head { border-top: 1px solid var(--oat); }
+  .ready-list .head:first-child { border-top: 0; }
 
-  .why { padding: 10px 20px 14px; color: var(--grey); font-size: 13px; }
-  .why summary { cursor: pointer; color: var(--blue); }
-  .details { margin-top: 26px; color: var(--grey); font-size: 13px; }
-  .details summary { cursor: pointer; }
-
-  /* In the App this bar stays at the bottom of the screen while scrolling (position: sticky). */
-  .footer { margin-top: 24px; background: var(--white); border-top: 1px solid var(--border); box-shadow: 0 -6px 20px #0b20260f; }
-  .footer-in { padding: 14px 20px; display: flex; align-items: center; gap: 16px; }
-  .steps { display: flex; gap: 6px; }
-  .steps i { width: 26px; height: 8px; border-radius: 4px; background: var(--oat); }
-  .steps i.done { background: var(--green); }
-  .footer p { margin: 0; flex: 1; }
-  .footer p small { display: block; color: var(--grey); }
-  .footer { border: 1px solid var(--border); border-radius: 14px; }
-  .menu-wrap { position: relative; }
-  .menu { position: absolute; right: 0; top: 30px; z-index: 2; width: 230px; background: var(--white); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px #0b20261f; padding: 6px; }
-  .menu div { padding: 8px 10px; border-radius: 6px; font-size: 14px; }
-  .menu div:hover, .menu div.on { background: var(--oat-light); }
-  .menu .sub { color: var(--grey); font-size: 12px; padding: 2px 10px 8px; }
-  .menu hr { border: 0; border-top: 1px solid var(--oat); margin: 4px 0; }
+  .footer { display: flex; align-items: center; gap: 16px; padding: 14px 20px; background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-top: 18px; }
+  .steps { display: flex; gap: 4px; } .steps i { width: 18px; height: 8px; border-radius: 4px; background: var(--oat); } .steps i.done { background: var(--green); }
+  .footer p { margin: 0; flex: 1; } .footer p small { display: block; color: var(--grey); }
 </style>
 </head>
 <body>
 <div class="page">
+  <p class="note">Mockup at the scale of a busy migration (45 datasources, 8 groups); names are examples. In the App the bottom bar stays on screen.</p>
   <div class="eyebrow">STEP 2 OF 3</div>
   <h1>Check and approve</h1>
-  <p class="lead">We put your 7 Tableau datasources into 3 groups and found their Databricks tables. Check the 2 highlighted items, then approve. Each group becomes one Metric View.</p>
+  <p class="lead">We put your 45 Tableau datasources into 8 groups and found tables for 43 of them. 5 questions need you; everything else is ready.</p>
 
   <div class="summary">
-    <div class="tile"><div class="dot ok">✓</div><div><b>5</b> <span>datasources ready</span></div></div>
-    <div class="tile"><div class="dot todo">!</div><div><b>1</b> <span>table to confirm</span></div></div>
-    <div class="tile"><div class="dot no">✕</div><div><b>1</b> <span>datasource without a table</span></div></div>
+    <div class="tile"><div class="dot ok">✓</div><div><b>38</b> <span>datasources ready</span></div></div>
+    <div class="tile"><div class="dot todo">!</div><div><b>4</b> <span>tables to confirm</span></div></div>
+    <div class="tile"><div class="dot no">✕</div><div><b>2</b> <span>without a table</span></div></div>
+    <div class="tile"><div class="dot place">?</div><div><b>1</b> <span>needs a group</span></div></div>
   </div>
 
-  <!-- Group 1: everything found -->
-  <section class="group">
-    <div class="group-head">
-      <h2>Sales</h2><span class="rename">Rename</span>
-      <span class="pill ok">✓ Ready</span>
-      <span class="group-sub">3 datasources · 4 tables</span>
-    </div>
-    <div class="row">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Superstore</strong><small>Sales Overview.twbx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip">sales.order_lines</span><span class="chip">sales.customers</span></div>
-      <span class="pill ok">✓</span><div class="more" title="Change tables · Move to another group · Leave it out">⋯</div>
-    </div>
-    <div class="row">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Regional Targets</strong><small>Sales Overview.twbx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip">sales.targets</span></div>
-      <span class="pill ok">✓</span>
-      <div class="menu-wrap"><div class="more">⋯</div>
-        <div class="menu">
-          <div>Change its tables</div>
-          <div class="on">Move to another group ›</div>
-          <div class="sub">Logistics · Workforce · New group</div>
-          <hr />
-          <div>Leave it out</div>
-        </div></div>
-    </div>
-    <div class="row">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Returns</strong><small>Returns.tdsx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip">sales.order_returns</span></div>
-      <span class="pill ok">✓</span><div class="more">⋯</div>
-    </div>
-    <details class="why"><summary>Why these belong together</summary>All three report on orders: they share order IDs, product and region fields, and the Sales measures.</details>
-  </section>
+  <div class="toolbar">
+    <div class="search">Find a datasource, workbook, or table…</div>
+    <span class="toggle"><span class="switch"></span> Only what needs me · 5</span>
+  </div>
 
-  <!-- Group 2: one close call -->
-  <section class="group">
-    <div class="group-head">
-      <h2>Logistics</h2><span class="rename">Rename</span>
-      <span class="pill todo">! 1 to confirm</span>
-      <span class="group-sub">2 datasources · 2 tables</span>
-    </div>
-    <div class="row">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Fleet Status</strong><small>Operations Tower.twbx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip">logistics.vehicles</span></div>
-      <span class="pill ok">✓</span><div class="more">⋯</div>
-    </div>
+  <!-- 1. The same question for several datasources: answered once -->
+  <section class="card batch"><div class="pad">
+    <h3>3 datasources have the same tables in sales and sales_archive. Use sales for all 3?</h3>
+    <p>Superstore, Regional Targets, and Returns each match a table in both schemas with the same columns.</p>
+    <div class="actions"><button class="btn primary">Use sales for all 3</button><button class="btn">Use sales_archive for all 3</button><span class="link">Choose one by one</span></div>
+  </div></section>
+
+  <!-- 2. A datasource the proposal could not place -->
+  <section class="card place"><div class="pad">
+    <h3>Which group does Store Visits belong to?</h3>
+    <p>Field Ops.twbx · reads ops.store_visits. It is not clearly part of any group.</p>
+    <div class="actions"><select><option>Choose a group</option><option>Sales</option><option>Logistics</option><option>New group</option></select><button class="btn">Leave it out</button></div>
+  </div></section>
+
+  <!-- 3. Groups with questions: only the rows that need the person -->
+  <section class="card">
+    <div class="head"><h2>Logistics</h2><span class="rename">Rename</span><span class="pill todo">! 1 to confirm</span>
+      <div class="right"><span class="sub">9 datasources · 14 tables</span></div></div>
     <div class="row attention">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Shipments</strong><small>Operations Tower.twbx</small></div></div>
+      <div class="side"><strong>Shipments</strong><small>Operations Tower.twbx</small></div>
       <div class="arrow">→</div>
-      <div class="tables"><span class="chip unknown">Two tables look the same</span></div>
-      <span class="pill todo">! Confirm</span><div class="more">⋯</div>
+      <div class="chips"><span class="chip unknown">Several tables look alike</span></div>
+      <span class="pill todo">! Confirm</span>
       <div class="ask">
-        <h3>Which table has the data for Shipments?</h3>
+        <h4>Which table has the data for Shipments?</h4>
         <div class="choices">
-          <label class="choice picked"><span class="radio"></span>
-            <span><strong>logistics.shipments</strong><br /><span class="note"><span class="bar"><i style="width: 90%"></i></span>19 of 21 Shipments columns</span></span>
-            <span class="tag">Suggested</span></label>
-          <label class="choice"><span class="radio"></span>
-            <span><strong>logistics_archive.shipments</strong><br /><span class="note"><span class="bar"><i style="width: 90%"></i></span>Same columns, looks like an older copy</span></span><span></span></label>
-          <label class="choice"><span class="radio"></span><span><strong>Pick another table…</strong></span><span></span></label>
-          <label class="choice"><span class="radio"></span><span><strong>Leave Shipments out</strong><br /><span class="note">It will not be migrated.</span></span><span></span></label>
+          <label class="choice picked"><span class="radio"></span><span><strong>logistics.shipments</strong> <span class="small"><span class="bar"><i style="width:90%"></i></span>19 of 21 columns</span></span><span class="tag">Suggested</span></label>
+          <label class="choice"><span class="radio"></span><span><strong>logistics.shipment_events</strong> <span class="small"><span class="bar"><i style="width:62%"></i></span>13 of 21 columns</span></span><span></span></label>
+          <label class="choice"><span class="radio"></span><span><strong>logistics.shipments_v</strong> <span class="small"><span class="bar"><i style="width:90%"></i></span>a view over logistics.shipments</span></span><span></span></label>
         </div>
-        <p class="then">Genie Code builds the Metric View from the table you pick, and the number check compares it with Tableau.</p>
-        <div class="actions"><button class="btn primary">Confirm</button></div>
+        <div class="actions" style="margin-top:8px"><button class="btn primary">Confirm</button><span class="link">Show all 11 tables in logistics</span><span class="link">Leave Shipments out</span></div>
       </div>
     </div>
+    <div class="fold">8 more datasources ready</div>
   </section>
 
-  <!-- Group 3: no table found -->
-  <section class="group">
-    <div class="group-head">
-      <h2>Workforce</h2><span class="rename">Rename</span>
-      <span class="pill no">✕ 1 without a table</span>
-      <span class="group-sub">2 datasources · 1 table</span>
-    </div>
-    <div class="row">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Employees</strong><small>HR Dashboard.twbx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip">hr.employees</span></div>
-      <span class="pill ok">✓</span><div class="more">⋯</div>
+  <section class="card">
+    <div class="head"><h2>Workforce</h2><span class="rename">Rename</span><span class="pill no">✕ 2 without a table</span>
+      <div class="right"><span class="sub">6 datasources · 5 tables</span></div></div>
+    <div class="row missing">
+      <div class="side"><strong>Absences</strong><small>HR Dashboard.twbx</small></div><div class="arrow">→</div>
+      <div class="chips"><span class="chip unknown">No listed table has its columns</span></div>
+      <div class="actions"><button class="btn primary">Pick a table…</button><button class="btn">Leave it out</button></div>
     </div>
     <div class="row missing">
-      <div class="side"><div class="icon tableau"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1" fill="#4462c9"/><rect x="6.5" y="4" width="3" height="10" rx="1" fill="#4462c9"/><rect x="11" y="2" width="3" height="12" rx="1" fill="#4462c9"/></svg></div><div><strong>Absences</strong><small>HR Dashboard.twbx</small></div></div>
-      <div class="arrow">→</div>
-      <div class="tables"><span class="chip unknown">No table found</span></div>
-      <span class="pill no">✕ Missing</span><div class="more">⋯</div>
-      <div class="ask">
-        <h3>None of your listed tables has the Absences columns. Which table has its data?</h3>
-        <div class="actions"><button class="btn primary">Pick a table…</button><button class="btn">Leave Absences out</button></div>
-      </div>
+      <div class="side"><strong>Overtime</strong><small>HR Dashboard.twbx</small></div><div class="arrow">→</div>
+      <div class="chips"><span class="chip unknown">No listed table has its columns</span></div>
+      <div class="actions"><button class="btn primary">Pick a table…</button><button class="btn">Leave it out</button></div>
     </div>
+    <div class="fold">4 more datasources ready</div>
   </section>
 
-<div class="footer"><div class="footer-in">
-  <div class="steps"><i class="done"></i><i></i><i></i></div>
-  <p><strong>1 of 3 groups ready</strong><small>Confirm 1 table and fix 1 missing table to continue.</small></p>
-  <button class="btn primary big" disabled>Approve and build 3 Metric Views</button>
-</div></div>
-  <details class="details"><summary>Run details</summary>Run 1234 · started 12/5/2026, 9:12 AM · input /Volumes/main/raw/tableau/sales-q4 · output folder …</details>
+  <!-- 4. Groups without open rows here: one line each -->
+  <section class="card ready-list">
+    <div class="head"><span class="chev">▸</span><h2>Sales</h2><span class="pill todo">! 3 to confirm, asked above</span><div class="right"><span class="sub">12 datasources · 9 tables</span></div></div>
+    <div class="row" style="border-top:0;padding-top:0">
+      <div class="side"><strong>Superstore</strong><small>Sales Overview.twbx · example of an opened row</small></div><div class="arrow">→</div>
+      <div class="chips"><span class="chip">sales.order_lines</span><span class="chip">sales.customers</span><span class="chip">sales.products</span><span class="chip more">+2 more</span></div>
+      <span class="pill ok">✓</span>
+    </div>
+    <div class="head"><span class="chev">▸</span><h2>Finance</h2><span class="pill ok">✓ Ready</span><div class="right"><span class="sub">7 datasources · 6 tables</span></div></div>
+    <div class="head"><span class="chev">▸</span><h2>Marketing</h2><span class="pill ok">✓ Ready</span><div class="right"><span class="sub">5 datasources · 4 tables</span></div></div>
+    <div class="head"><span class="chev">▸</span><h2>Hospital ER Operations</h2><span class="pill ok">✓ Ready</span><div class="right"><span class="sub">3 datasources · 2 tables</span></div></div>
+    <div class="head"><span class="chev">▸</span><h2>Card Payments</h2><span class="pill ok">✓ Ready</span><div class="right"><span class="sub">2 datasources · 2 tables</span></div></div>
+    <div class="head"><span class="chev">▸</span><h2>Store Operations</h2><span class="pill ok">✓ Ready</span><div class="right"><span class="sub">1 datasource · 1 table</span></div></div>
+  </section>
+
+  <div class="footer">
+    <div class="steps"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i></i><i></i><i></i></div>
+    <p><strong>5 of 8 groups ready · 5 questions left</strong><small>Answer them to approve. Approving builds 8 Metric Views.</small></p>
+    <button class="btn primary big" disabled>Approve and build 8 Metric Views</button>
+  </div>
 </div>
-
-
 </body>
 </html>
