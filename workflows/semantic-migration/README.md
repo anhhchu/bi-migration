@@ -203,7 +203,7 @@ databricks bundle run datasource_semantic_migration \
   --params proposal_run_id=<proposal-run-id>
 ```
 
-`proposal_run_id` accepts the numeric run ID or the full run folder name, such as `128805802411871--2026-11-23T18-42Z`. In the Jobs UI, use **Run now with different parameters** and set `proposal_run_id`. The App passes it automatically.
+`proposal_run_id` accepts the numeric run ID or the full run folder name, such as `upload-test--2026-12-05T23-10Z`. In the Jobs UI, use **Run now with different parameters** and set `proposal_run_id`. The App passes it automatically.
 
 How the Job chooses a proposal:
 
@@ -227,7 +227,7 @@ Repair an existing candidate without rebuilding it:
 databricks bundle run datasource_semantic_repair \
   --target dev \
   --profile <profile-name> \
-  --params group_path=/Volumes/<catalog>/<schema>/<volume>/runs/<run-id>--<UTC-start-time>/groups/<group-slug>
+  --params group_path=/Volumes/<catalog>/<schema>/<volume>/runs/<migration>--<UTC-start-time>/groups/<group-slug>
 ```
 
 ### 4. Decide action items, then repair and recheck
@@ -328,7 +328,7 @@ Without an extract in the upload, numbers are not compared and the Parity stage 
 ## Outputs
 
 ```text
-<output-volume>/runs/<proposal-run-id>--<UTC-start-time>/
+<output-volume>/runs/<migration>--<UTC-start-time>/
   manifest.json
   groups/<group-slug>/
     mapping.yaml
@@ -355,7 +355,7 @@ Without an extract in the upload, numbers are not compared and the Parity stage 
   _internal/
 ```
 
-New run folders use names such as `128805802411871--2026-11-23T18-42Z`. The immutable Databricks run ID remains first for API correlation, while the Databricks Job start time in UTC makes Volume folders recognizable. Existing numeric-only run folders remain supported.
+New run folders use the migration's name and the Databricks Job start time in UTC, such as `upload-test--2026-12-05T23-10Z`; a second run of the same migration in the same minute gets `-2`. The migration name is the one given on the App's Upload page (Job parameter `migration_name`), or the input folder's name. The immutable Databricks run ID is kept in the run's `manifest.json` (`workflow_run_id`), and the Job and the App find a run by either. Older folders that begin with the run ID, such as `128805802411871--2026-11-23T18-42Z`, and numeric-only folders remain supported.
 
 Start with the HTML files under `reports/`. Detailed IR, SQL, patches, failure classifications, query results, and retry evidence remain under `_internal/` for troubleshooting.
 

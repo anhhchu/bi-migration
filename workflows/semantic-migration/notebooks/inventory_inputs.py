@@ -14,6 +14,7 @@ for widget_name in (
     "input_volume_path",
     "datasources_path",
     "mappings_path",
+    "migration_name",
     "workflow_run_id",
     "job_run_id",
     "job_start_time",
@@ -44,6 +45,7 @@ manifest = build_workflow_manifest(
     input_volume_path=dbutils.widgets.get("input_volume_path"),
     datasources_path=dbutils.widgets.get("datasources_path"),
     mappings_path=dbutils.widgets.get("mappings_path"),
+    migration_name=dbutils.widgets.get("migration_name"),
     config=config,
     created_at=dbutils.widgets.get("job_start_time").strip() or None,
 )

@@ -14,6 +14,9 @@ resources:
           default: ''
         - name: mappings_path
           default: ''
+        # The migration's name from the App's Upload page; it names the run folder. Empty: the input folder's name.
+        - name: migration_name
+          default: ''
       tasks:
         - task_key: inventory_inputs
           notebook_task:
@@ -22,6 +25,7 @@ resources:
               input_volume_path: '{{job.parameters.input_volume_path}}'
               datasources_path: '{{job.parameters.datasources_path}}'
               mappings_path: '{{job.parameters.mappings_path}}'
+              migration_name: '{{job.parameters.migration_name}}'
               workflow_run_id: '{{job.run_id}}'
               job_run_id: '{{job.run_id}}'
               job_start_time: '{{job.start_time.iso_datetime}}'

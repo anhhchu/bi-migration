@@ -38,6 +38,7 @@ import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
 import { catalogExplorerUrl, catalogExplorerVolumeUrl, volumeNameFromPath } from '@/lib/catalog-links';
 import { isProcessingRuns, type ProcessingRun, processingRunKey, withProcessingRun } from '@/lib/processing-runs';
+import { runLabel } from '@/lib/run-label';
 import { isOneOf, isString, readPersistedValue, usePersistentState, writePersistedValue } from '@/lib/persistent-state';
 import {
   Alert,
@@ -243,6 +244,8 @@ type SemanticRun = {
   manifestStatus?: string | null;
   supersededBy?: string | null;
   runFolder: string;
+  // The migration the run is for (the Upload page's name, or its input folder's name).
+  migrationName?: string | null;
   runPath: string;
   createdAt?: string | null;
   inputVolumePath?: string | null;
@@ -2466,7 +2469,7 @@ function SemanticRunBrowser({
               {runs.length === 0 ? <option value="">No retained runs</option> : null}
               {runs.map((run) => (
                 <option key={run.runId} value={run.runId}>
-                  {run.runFolder} · {statusLabel(run.supersededBy ? 'SUPERSEDED' : run.status)}
+                  {runLabel(run)} · {statusLabel(run.supersededBy ? 'SUPERSEDED' : run.status)}
                 </option>
               ))}
             </select>
@@ -2496,7 +2499,7 @@ function SemanticRunBrowser({
               <Card className="workspace-card run-summary-card">
                 <CardHeader>
                   <div className="run-summary-heading">
-                    <CardTitle>Run {selectedRun.runId}</CardTitle>
+                    <CardTitle>{selectedRun.migrationName || selectedRun.runFolder}</CardTitle>
                     <StatusBadge status={selectedRunStatus} />
                   </div>
                 </CardHeader>
@@ -2521,13 +2524,25 @@ function SemanticRunBrowser({
                         <code>{selectedRun.runFolder}</code>
                       </dd>
                     </div>
+                    <div>
+                      <dt>Run ID</dt>
+                      <dd>
+                        <code>{selectedRun.runId}</code>
+                      </dd>
+                    </div>
                   </dl>
                   {selectedRun.supersededBy ? (
                     <div className="run-next-step run-next-step--muted">
                       <strong>Superseded</strong>
                       <p>
-                        A newer proposal exists for the same input: <code>{selectedRun.supersededBy}</code>. Review and
-                        approve that run instead.
+                        A newer proposal exists for the same input:{' '}
+                        <strong>
+                          {(() => {
+                            const newer = runs.find((run) => run.runFolder === selectedRun.supersededBy);
+                            return newer ? runLabel(newer) : selectedRun.supersededBy;
+                          })()}
+                        </strong>
+                        . Review and approve that run instead.
                       </p>
                     </div>
                   ) : null}

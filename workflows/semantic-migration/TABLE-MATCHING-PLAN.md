@@ -2,7 +2,7 @@
 
 Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
-Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 2 dropped), not deployed yet. Phases 2–7 are plan only. **Focus now: step 2 table mapping** (phases 2 and 3: the table list, finding each datasource's tables, and the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
+Status: phase 1 (mapping reader fixes, rule 2 dropped) and readable run names (section 16) are built on branch `table-matching`, not deployed yet. Phases 2–7 are plan only. **Focus now: step 2 table mapping** (phases 2 and 3: the table list, finding each datasource's tables, and the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
 
 ## The plan in simple steps
 
@@ -46,6 +46,8 @@ Status: phase 1 is built on branch `table-matching` (mapping reader fixes, rule 
 4. Grouping from Tableau only, group editing in step 2, and reporting a broken proposal instead of failing.
 5. Decide later: step 3 cleaned up: release gate, results, decisions, sign-off, read-only tables; the Table mapping editor removed.
 6. Extras: row-count checks and a Genie Code suggestion for close calls; table names inside custom SQL.
+
+Also built: readable run names, "upload-test · Dec 5, 23:10" instead of the run ID (section 16).
 
 The sections below are the details.
 
@@ -358,6 +360,14 @@ People add Tableau files to the same migration folder later. Propose then works 
 **Why not Auto Loader.** Auto Loader is for streaming data files into Delta tables with a checkpoint of seen files. Here the files are few, are parsed as XML or zip in Python, and the state that matters is which files are in approved groups, not which were seen: a changed file must be processed again, and a removed one must be noticed. The content hashes already in the inventory answer that with one listing. If people want Propose to start on its own when files arrive, a Jobs file arrival trigger on the Volume folder can do it; by default a person starts it, so compute is spent only when asked.
 
 Phase: after phase 5, which is decide later (it needs step 2 group editing and the step 3 redesign).
+
+## 16. Readable run names (built)
+
+People know a run by its migration and when it started; a Databricks run ID such as `123456789012345` means nothing to them. Decided 2026-12-05: a run is named by its migration name and start time.
+
+- **In the App:** the run picker and the run's title show the migration name and start time, "upload-test · Dec 5, 23:10", and its semantic groups are listed by name under it. The run ID and run folder are in the run's details. The migration name is the one given on the Upload page; runs made before this get the name of their input folder (the folder above `datasources/` or `inputs/`), so older runs read well too.
+- **In the output Volume:** new run folders are `<migration>--<UTC start>`, such as `upload-test--2026-12-05T23-10Z`; a second run of the same migration in the same minute gets `-2`. The run ID stays in the run's `manifest.json` (`workflow_run_id`, next to `migration_name`), and the migration Job (`proposal_run_id`) and the App find a run by either. Existing folders are not renamed (a Volume rename is a recursive copy) and keep working.
+- **How:** the Propose Job has a `migration_name` parameter, which the App passes.
 
 ## 14. Decided and to confirm
 

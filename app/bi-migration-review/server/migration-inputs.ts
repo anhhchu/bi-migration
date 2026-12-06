@@ -73,3 +73,16 @@ export async function countTableauFiles(
   }
   return count;
 }
+
+// Input folders named for what they hold, not for the migration: the migration is the folder above them.
+const GENERIC_INPUT_FOLDERS = new Set(['datasources', 'mappings', 'inputs']);
+
+/**
+ * The migration a run is for, from its input folder, as the workflow names it (manifest.migration_name_from_input):
+ * the folder's name, or the folder above datasources/ or inputs/.
+ */
+export function migrationNameFromInput(inputPath: string | null | undefined): string | null {
+  const parts = (inputPath ?? '').split('/').filter(Boolean);
+  while (parts.length > 1 && GENERIC_INPUT_FOLDERS.has(parts[parts.length - 1].toLowerCase())) parts.pop();
+  return parts.length ? parts[parts.length - 1] : null;
+}

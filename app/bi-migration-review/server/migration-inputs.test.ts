@@ -4,6 +4,7 @@ import {
   MAPPINGS_FOLDER as mappings,
   countTableauFiles,
   inputFilesInFolder,
+  migrationNameFromInput,
 } from './migration-inputs';
 
 const folder = '/Volumes/main/raw/tableau_inputs/sales-q4/datasources';
@@ -72,5 +73,15 @@ describe('countTableauFiles', () => {
 
   it('returns null when the folder cannot be listed', async () => {
     await expect(countTableauFiles(list, '/Volumes/main/raw/missing')).resolves.toBeNull();
+  });
+});
+
+describe('migrationNameFromInput', () => {
+  it('names a run after its migration folder', () => {
+    expect(migrationNameFromInput('/Volumes/main/bi/migration_inputs/upload-test')).toBe('upload-test');
+    expect(migrationNameFromInput('/Volumes/main/bi/migration_inputs/upload-test/datasources/')).toBe('upload-test');
+    expect(migrationNameFromInput('/Volumes/main/tableau/bi-migrations/upload-test/inputs')).toBe('upload-test');
+    expect(migrationNameFromInput('/Volumes/main/bi/tableau_datasources')).toBe('tableau_datasources');
+    expect(migrationNameFromInput(null)).toBeNull();
   });
 });

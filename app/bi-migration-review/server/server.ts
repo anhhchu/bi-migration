@@ -13,6 +13,7 @@ import {
   MAPPING_FILE,
   countTableauFiles,
   inputFilesInFolder,
+  migrationNameFromInput,
 } from './migration-inputs';
 import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
@@ -489,10 +490,11 @@ await createApp({
           params: z.object({
             // One input folder holding datasources/ and mappings/, or the two paths separately.
             job_parameters: z.union([
-              z.object({ input_volume_path: z.string().startsWith('/Volumes/') }),
+              z.object({ input_volume_path: z.string().startsWith('/Volumes/'), migration_name: z.string() }),
               z.object({
                 datasources_path: z.string().startsWith('/Volumes/'),
                 mappings_path: z.string().startsWith('/Volumes/'),
+                migration_name: z.string(),
               }),
             ]),
           }),
@@ -565,15 +567,36 @@ await createApp({
         process.env.NODE_ENV === 'development'
           ? withPreview(appkit.files('files'))
           : appkit.files('files').asUser(request);
+      // Run folders found by the run ID in their manifest; a run's folder never changes.
+      const runPathsById = new Map<string, string>();
       const resolveSemanticRunPath = async (request: Request, root: string, runId: string) => {
-        const entries = await volumeHandle(request).list(`${root}/runs`);
-        const matches = entries
-          .map((entry) => normalizeVolumePath(entry.path ?? ''))
-          .filter((entryPath) => {
-            const folderName = entryPath.split('/').pop() ?? '';
-            return folderName === runId || folderName.startsWith(`${runId}--`);
-          });
-        if (matches.length === 1) return matches[0];
+        const known = runPathsById.get(`${root}|${runId}`);
+        if (known) return known;
+        const volume = volumeHandle(request);
+        const entries = (await volume.list(`${root}/runs`)).map((entry) => normalizeVolumePath(entry.path ?? ''));
+        // Older folders begin with the run ID; newer ones are <migration>--<time> and keep it in manifest.json.
+        let matches = entries.filter((entryPath) => {
+          const folderName = entryPath.split('/').pop() ?? '';
+          return folderName === runId || folderName.startsWith(`${runId}--`);
+        });
+        if (!matches.length) {
+          const runIds = await Promise.all(
+            entries.map((entryPath) =>
+              volume
+                .read(`${entryPath}/manifest.json`)
+                .then((content) => {
+                  const id = (JSON.parse(content) as { workflow_run_id?: unknown }).workflow_run_id;
+                  return typeof id === 'string' || typeof id === 'number' ? String(id) : '';
+                })
+                .catch(() => '')
+            )
+          );
+          matches = entries.filter((_, index) => runIds[index] === runId);
+        }
+        if (matches.length === 1) {
+          runPathsById.set(`${root}|${runId}`, matches[0]);
+          return matches[0];
+        }
         if (matches.length === 0) throw new Error(`Semantic workflow run ${runId} was not found.`);
         throw new Error(`Semantic workflow run ${runId} matches multiple retained folders.`);
       };
@@ -900,6 +923,7 @@ await createApp({
               const [manifest, groupsIndex, review, approval] = await Promise.all([
                 readJson<{
                   workflow_run_id?: string;
+                  migration_name?: string;
                   status?: string;
                   created_at?: string;
                   input?: { input_volume_path?: string };
@@ -933,9 +957,13 @@ await createApp({
                 })
               );
               const runId = manifest?.workflow_run_id ?? runFolder.split('--')[0];
+              if (manifest?.workflow_run_id) runPathsById.set(`${root}|${manifest.workflow_run_id}`, entryPath);
               return {
                 runId,
                 runFolder,
+                // People know a run by its migration and start time; the run ID stays in Run details.
+                migrationName:
+                  manifest?.migration_name || migrationNameFromInput(manifest?.input?.input_volume_path) || runFolder,
                 runPath: entryPath,
                 createdAt: manifest?.created_at ?? null,
                 inputVolumePath: manifest?.input?.input_volume_path ?? null,
@@ -2654,8 +2682,12 @@ await createApp({
               return;
             }
           }
-          let jobParameters: { input_volume_path: string } | { datasources_path: string; mappings_path: string } = {
+          // The migration name names the run folder, so people find their run by it.
+          let jobParameters:
+            | { input_volume_path: string; migration_name: string }
+            | { datasources_path: string; mappings_path: string; migration_name: string } = {
             input_volume_path: migrationInputsRoot(selectedVolume, migrationName, migrationMode),
+            migration_name: migrationName,
           };
           if (parsedRequest.data.inputMethod === 'volume') {
             // Existing files stay where they are: the workflow reads the datasource folder and the mapping directly.
@@ -2669,6 +2701,7 @@ await createApp({
             jobParameters = {
               datasources_path: normalizeVolumePath(paths.data.datasourcePath),
               mappings_path: normalizeVolumePath(paths.data.mappingPath),
+              migration_name: migrationName,
             };
           }
           const jobResult = await appkit.jobs('semantic_proposal').runNow({ job_parameters: jobParameters });

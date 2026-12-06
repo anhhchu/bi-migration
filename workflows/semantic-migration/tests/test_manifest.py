@@ -1,9 +1,16 @@
+import dataclasses
+import json
 from pathlib import Path
 
 import pytest
 
 from datasource_semantic_migration.config import WorkflowConfig
-from datasource_semantic_migration.manifest import build_run_folder_name, build_workflow_manifest, resolve_run_root
+from datasource_semantic_migration.manifest import (
+    build_run_folder_name,
+    build_workflow_manifest,
+    migration_name_from_input,
+    resolve_run_root,
+)
 
 
 def config():
@@ -32,8 +39,9 @@ def test_manifest_is_deterministic_for_fixed_inputs():
 
     assert first == second
     assert first["created_at"] == "2026-11-22T00:00:00Z"
-    assert first["runtime"]["run_folder_name"] == "123--2026-11-22T00-00Z"
-    assert first["runtime"]["run_root"].endswith("/runs/123--2026-11-22T00-00Z")
+    assert first["migration_name"] == "tableau_sources"
+    assert first["runtime"]["run_folder_name"] == "tableau-sources--2026-11-22T00-00Z"
+    assert first["runtime"]["run_root"].endswith("/runs/tableau-sources--2026-11-22T00-00Z")
     assert first["input"]["datasources_path"].endswith("/datasources")
     assert first["deployment"]["candidate_schema"] == "bi_migration"
     assert first["deployment"]["analysis_batch_size"] == 25
@@ -41,12 +49,12 @@ def test_manifest_is_deterministic_for_fixed_inputs():
 
 
 def test_run_folder_name_normalizes_start_time_to_utc():
-    assert build_run_folder_name("456", "2026-11-22T16:30:15-08:00") == "456--2026-11-23T00-30Z"
+    assert build_run_folder_name("Upload test", "2026-11-22T16:30:15-08:00") == "upload-test--2026-11-23T00-30Z"
 
 
 def test_job_start_time_without_timezone_is_treated_as_utc():
     # {{job.start_time.iso_datetime}} has no offset; it must not fail the inventory task.
-    assert build_run_folder_name("789", "2026-11-24T01:20:15") == "789--2026-11-24T01-20Z"
+    assert build_run_folder_name("sales", "2026-11-24T01:20:15") == "sales--2026-11-24T01-20Z"
     manifest = build_workflow_manifest(
         workflow_run_id="789",
         job_run_id="789",
@@ -93,3 +101,59 @@ def test_manifest_records_separate_datasource_and_mapping_paths():
         "datasources_path": "/Volumes/main/raw/tableau/exports",
         "mappings_path": "/Volumes/main/ref/docs/table-mapping.yaml",
     }
+
+
+def test_migration_name_comes_from_the_input_folder():
+    assert migration_name_from_input("/Volumes/main/bi/migration_inputs/upload-test") == "upload-test"
+    assert migration_name_from_input("/Volumes/main/bi/migration_inputs/upload-test/datasources/") == "upload-test"
+    assert migration_name_from_input("/Volumes/main/tableau/bi-migrations/upload-test/inputs") == "upload-test"
+    assert migration_name_from_input("/Volumes/main/bi/tableau_datasources") == "tableau_datasources"
+
+
+def test_run_folder_is_named_after_the_migration_and_keeps_the_run_id_inside():
+    manifest = build_workflow_manifest(
+        workflow_run_id="987654321098765",
+        job_run_id="987654321098765",
+        input_volume_path="/Volumes/main/bi/migration_inputs/q4-sales",
+        migration_name="Q4 Sales",
+        config=config(),
+        created_at="2026-12-05T23:10:42Z",
+    )
+
+    assert manifest["migration_name"] == "Q4 Sales"
+    assert manifest["workflow_run_id"] == "987654321098765"
+    assert manifest["runtime"]["run_folder_name"] == "q4-sales--2026-12-05T23-10Z"
+
+
+def test_a_second_run_in_the_same_minute_gets_its_own_folder(tmp_path: Path):
+    settings = dataclasses.replace(config(), output_volume_path=str(tmp_path))
+    taken = tmp_path / "runs" / "sales--2026-12-05T23-10Z"
+    taken.mkdir(parents=True)
+    (taken / "manifest.json").write_text(json.dumps({"workflow_run_id": "111"}), encoding="utf-8")
+    arguments = {
+        "job_run_id": "x",
+        "input_volume_path": "/Volumes/main/bi/migration_inputs/sales",
+        "config": settings,
+        "created_at": "2026-12-05T23:10:59Z",
+    }
+
+    assert build_workflow_manifest(workflow_run_id="222", **arguments)["runtime"]["run_folder_name"] == (
+        "sales--2026-12-05T23-10Z-2"
+    )
+    # A repaired Job run starts its first task again and keeps its own folder.
+    assert build_workflow_manifest(workflow_run_id="111", **arguments)["runtime"]["run_folder_name"] == (
+        "sales--2026-12-05T23-10Z"
+    )
+
+
+def test_resolve_run_root_finds_a_readable_folder_by_the_run_id_in_its_manifest(tmp_path: Path):
+    readable = tmp_path / "runs" / "upload-test--2026-12-05T23-10Z"
+    readable.mkdir(parents=True)
+    (readable / "manifest.json").write_text(json.dumps({"workflow_run_id": "987654321098765"}), encoding="utf-8")
+    (tmp_path / "runs" / "123456789012345--2026-11-30T21-24Z").mkdir()
+
+    assert resolve_run_root(tmp_path, "987654321098765") == readable
+    assert resolve_run_root(tmp_path, readable.name) == readable
+    assert resolve_run_root(tmp_path, "123456789012345").name == "123456789012345--2026-11-30T21-24Z"
+    with pytest.raises(FileNotFoundError):
+        resolve_run_root(tmp_path, "999")

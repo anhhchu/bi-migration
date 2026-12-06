@@ -73,7 +73,7 @@ Use these scripts rather than plain `databricks bundle deploy`: they set the Gen
 Results are written to the output Volume:
 
 ```text
-<output-volume>/runs/<run-id>--<UTC start>/
+<output-volume>/runs/<migration>--<UTC start>/
   groups/<group>/metric-view.yaml   # candidate definition
   reports/                          # HTML and JSON reviews per group
   _internal/                        # IR, query results, repair evidence
