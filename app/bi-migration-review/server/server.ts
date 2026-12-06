@@ -115,7 +115,7 @@ const migrationNameSchema = z
       .replace(/^-|-$/g, '')
   )
   .refine(Boolean, 'Enter a migration name using letters or numbers.');
-const uploadExtensions = new Set(['.twb', '.twbx', '.tds', '.tdsx', '.csv', '.json', '.yaml', '.yml', '.md']);
+const uploadExtensions = new Set(['.twb', '.twbx', '.tds', '.tdsx', '.txt', '.csv', '.json', '.yaml', '.yml', '.md']);
 const migrationModeSchema = z.enum(['semantic_model', 'dashboard']);
 const absoluteVolumePathSchema = z
   .string()
@@ -884,7 +884,7 @@ await createApp({
                 ? null
                 : mappingIsFile || !mappingEntries
                   ? `${mappingPath} was not found, or the App cannot read it.`
-                  : `${mappingPath} has no table mapping. Enter a YAML, JSON, or CSV file, or a folder that holds one.`;
+                  : `${mappingPath} has no table list. Enter a .txt, .csv, .yaml, or .json file, or a folder that holds one.`;
         if (problem) {
           response.status(404).json({ error: problem });
           return;
@@ -2592,7 +2592,7 @@ await createApp({
           !uploadExtensions.has(extension) ||
           path.basename(fileName) !== fileName
         ) {
-          response.status(400).json({ error: 'Choose a supported workbook or mapping file.' });
+          response.status(400).json({ error: 'Choose a supported Tableau file or table list.' });
           return;
         }
         const chunks: Buffer[] = [];
@@ -2666,7 +2666,7 @@ await createApp({
           response.status(400).json({
             error:
               migrationMode === 'semantic_model'
-                ? 'Upload at least one Tableau datasource and mapping file first.'
+                ? 'Upload at least one Tableau datasource and a table list first.'
                 : 'Upload at least one Tableau workbook first.',
           });
           return;
@@ -2678,7 +2678,7 @@ await createApp({
               return;
             }
             if (!files.some((file) => file.kind === 'Mapping evidence' && MAPPING_FILE.test(file.name))) {
-              response.status(400).json({ error: 'Upload a table mapping as a .yaml, .yml, .json, or .csv file.' });
+              response.status(400).json({ error: 'Upload a table list as a .txt, .csv, .yaml, .yml, or .json file.' });
               return;
             }
           }

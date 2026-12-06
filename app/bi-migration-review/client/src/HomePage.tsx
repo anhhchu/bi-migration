@@ -15,7 +15,7 @@ const OPTIONS: Array<{
   {
     key: 'semantic',
     title: 'Migrate semantic models',
-    body: 'Tableau datasources or workbooks (.tds, .tdsx, .twb, .twbx) and a table mapping → grouped, checked Metric Views.',
+    body: 'Tableau datasources or workbooks (.tds, .tdsx, .twb, .twbx) and a list of the Databricks tables to use → grouped, checked Metric Views.',
     action: 'Start',
     icon: Layers3,
     primary: true,
@@ -39,7 +39,7 @@ const OPTIONS: Array<{
 const STEPS = [
   [
     'Propose',
-    'Point to your Tableau files and table mapping. The workflow groups the datasources into semantic domains.',
+    'Point to your Tableau files and a list of the Databricks schemas or tables to use. The workflow groups the datasources into semantic domains and finds their tables.',
   ],
   [
     'Approve',
@@ -53,7 +53,7 @@ const STEPS = [
 
 const STAGES = [
   ['Translation', 'Every Tableau measure is in the Metric View, or left out with a reason.'],
-  ['Contract', 'Each table’s grain is known, and how each measure totals.'],
+  ['Contract', 'Each table’s grain is worked out from its data, and how each measure totals.'],
   [
     'Design',
     'Each measure is built right: the right total and columns, a query that runs, no unsafe joins. Genie Code repairs what it can first.',
@@ -75,7 +75,7 @@ const STATUSES = [
 ];
 
 const HUMAN_ONLY = [
-  'Table mapping: a missing or wrong table or column, a join, a table’s grain, or a datasource filter',
+  'Table mapping: a table that could not be found, a wrong column, a join, or a datasource filter',
   'Metric View: numbers or formulas that differ from Tableau, fields that couldn’t be built, a name used twice, or measures that can’t be compared',
   'Databricks setup: permissions or a SQL warehouse',
   'Production sign-off',

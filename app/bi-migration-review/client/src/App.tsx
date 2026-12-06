@@ -1094,7 +1094,7 @@ export default function App() {
           ? {
               title: 'Propose semantic groups',
               description:
-                'Provide Tableau datasources and a table mapping. The workflow groups them into semantic domains for your review; nothing is created yet.',
+                'Provide Tableau datasources and a table list. The workflow groups them into semantic domains and finds their Databricks tables for your review; nothing is created yet.',
             }
           : semanticStep === 2
             ? {
@@ -1343,6 +1343,7 @@ export default function App() {
 
             {view === 'upload' ? (
               <UploadPanel
+                onOpenMappingGuide={() => setOpenDocument('mapping-guide')}
                 migrationMode={migrationMode}
                 onMigrationModeChange={(nextMode) => {
                   setMigrationMode(nextMode);
@@ -1418,19 +1419,43 @@ export default function App() {
   );
 }
 
-// Any YAML, JSON, or CSV mapping file is read; several are merged.
-const isTableMappingFile = (name: string) => /\.(csv|ya?ml|json)$/i.test(name);
+// Any text, CSV, YAML, or JSON file is read as a table list; several are read together.
+const isTableMappingFile = (name: string) => /\.(txt|csv|ya?ml|json)$/i.test(name);
+
+/** The short table list example shown next to both ways of giving the inputs. */
+function TableListExample({ onOpenGuide }: { onOpenGuide: () => void }) {
+  return (
+    <div className="table-list-example">
+      <p>
+        <strong>Add a file that lists the Databricks tables to use</strong>, for example{' '}
+        <code>databricks-tables.txt</code>:
+      </p>
+      <pre>{`main.sales
+Superstore uses main.sales.orders and main.sales.customers
+Returns: main.sales.order_returns`}</pre>
+      <small>
+        Schemas or tables, one per line. Add which Tableau datasource or table uses them if you know it; any wording
+        works.{' '}
+        <button type="button" className="table-list-example__guide" onClick={onOpenGuide}>
+          More examples
+        </button>
+      </small>
+    </div>
+  );
+}
 
 function UploadPanel({
   migrationMode,
   onMigrationModeChange,
   onReview,
   onBrowseRuns,
+  onOpenMappingGuide,
 }: {
   migrationMode: MigrationMode;
   onMigrationModeChange: (mode: MigrationMode) => void;
   onReview: () => void;
   onBrowseRuns: (proposalRunId?: string) => void;
+  onOpenMappingGuide: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploads, setUploads] = useState<UploadResponse | null>(null);
@@ -1762,14 +1787,15 @@ function UploadPanel({
           <div className="upload-dropzone">
             <label htmlFor="tableau-files">
               {migrationMode === 'semantic_model'
-                ? 'Choose datasources and mapping evidence'
+                ? 'Choose datasources and a table list'
                 : 'Choose workbooks and mapping evidence'}
             </label>
             <p>
               {migrationMode === 'semantic_model'
-                ? 'TDS, TDSX, TWB, or TWBX files plus a table mapping (YAML, JSON, or CSV; any shape that pairs Tableau and Databricks tables).'
+                ? 'TDS, TDSX, TWB, or TWBX files plus a table list: a .txt, .csv, .yaml, or .json file that names the Databricks schemas or tables to use.'
                 : 'TWB/TWBX plus CSV, JSON, YAML, or Markdown mappings, up to 100 MB each.'}
             </p>
+            {migrationMode === 'semantic_model' ? <TableListExample onOpenGuide={onOpenMappingGuide} /> : null}
             {migrationMode === 'semantic_model' ? (
               <div className="upload-limits">
                 <span>File size limits</span>
@@ -1793,7 +1819,7 @@ function UploadPanel({
               type="file"
               accept={
                 migrationMode === 'semantic_model'
-                  ? '.tds,.tdsx,.twb,.twbx,.csv,.yaml,.yml,.json'
+                  ? '.tds,.tdsx,.twb,.twbx,.txt,.csv,.yaml,.yml,.json'
                   : '.twb,.twbx,.csv,.json,.yaml,.yml,.md'
               }
               multiple
@@ -1834,8 +1860,7 @@ function UploadPanel({
               <div>
                 <h3>Use existing Unity Catalog files</h3>
                 <p>
-                  Point to your Tableau files and your table mapping wherever they are in Unity Catalog. Nothing is
-                  copied.
+                  Point to your Tableau files and your table list wherever they are in Unity Catalog. Nothing is copied.
                 </p>
               </div>
             </div>
@@ -1860,17 +1885,18 @@ function UploadPanel({
             </div>
             <div className="volume-input-card__field">
               <label>
-                Table mapping file or folder
+                Table list file or folder
                 <input
                   value={mappingPath}
                   onChange={(event) => {
                     setMappingPath(event.target.value);
                     setInspectedInput(null);
                   }}
-                  placeholder="/Volumes/catalog/schema/volume/docs/table-mapping.yaml"
+                  placeholder="/Volumes/catalog/schema/volume/docs/databricks-tables.txt"
                 />
               </label>
-              <small>A YAML, JSON, or CSV file. For a folder, every such file in it is merged.</small>
+              <small>A .txt, .csv, .yaml, or .json file. For a folder, every such file in it is read.</small>
+              <TableListExample onOpenGuide={onOpenMappingGuide} />
               {mappingVolumeUrl && mappingVolumeUrl !== datasourceVolumeUrl ? (
                 <a className="job-run-link volume-link" href={mappingVolumeUrl} target="_blank" rel="noreferrer">
                   Open Volume in Catalog Explorer <ExternalLink aria-hidden="true" />
@@ -1891,7 +1917,7 @@ function UploadPanel({
                   {inspectedInput.datasourceCount === 1 ? 'file' : 'files'} and{' '}
                   {inspectedInput.mappingFiles.length === 1
                     ? inspectedInput.mappingFiles[0]
-                    : `${inspectedInput.mappingFiles.length} table mappings`}
+                    : `${inspectedInput.mappingFiles.length} table list files`}
                 </span>
               ) : (
                 <span>No files are copied.</span>
@@ -1961,7 +1987,7 @@ function UploadPanel({
                     file.kind === 'Mapping evidence' &&
                     !isTableMappingFile(file.name) ? (
                       <small className="upload-file__warning">
-                        Not used: table mappings must be YAML, JSON, or CSV.
+                        Not used: a table list must be a .txt, .csv, .yaml, or .json file.
                       </small>
                     ) : null}
                     {file.volumePath ? (
@@ -2044,8 +2070,8 @@ function UploadPanel({
             <li className={hasTableMapping ? 'readiness-checklist__done' : undefined}>
               {hasTableMapping ? <CheckCircle2 aria-hidden="true" /> : <AlertCircle aria-hidden="true" />}
               {hasTableMapping
-                ? 'Table mapping file'
-                : 'Upload a table mapping (YAML, JSON, or CSV) that pairs Tableau tables with Databricks tables'}
+                ? 'Table list file'
+                : 'Upload a table list (.txt, .csv, .yaml, or .json) that names the Databricks schemas or tables to use'}
             </li>
           </ul>
         ) : null}
@@ -2708,7 +2734,7 @@ function SkippedMappingRows({ rows }: { rows: SkippedMappingRow[] }) {
     <Alert className="skipped-mapping-rows">
       <AlertCircle className="size-4" />
       <AlertTitle>
-        {rows.length === 1 ? '1 table mapping line was left out' : `${rows.length} table mapping lines were left out`}
+        {rows.length === 1 ? '1 table list line was left out' : `${rows.length} table list lines were left out`}
       </AlertTitle>
       <AlertDescription>
         <p>They could not be used. If a datasource is missing its tables, fix these lines and propose again.</p>

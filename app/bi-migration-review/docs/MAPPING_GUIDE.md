@@ -1,30 +1,49 @@
-# Datasource Mapping Guide
+# Table List Guide
 
-Mapping evidence connects source BI datasources to approved physical Databricks tables. Users map datasources and source fields; workbook UI objects and derived KPIs are resolved downstream.
+A migration needs your Tableau files and one short **table list**: a file that names the Databricks schemas or tables that hold the data. That is all that is needed. The workflow finds which tables hold each Tableau datasource's data, and Genie Code decides the columns, joins, and grain when it builds each Metric View; the number check then compares the results with Tableau.
 
-## Minimum Mapping
+## The table list
 
-For each source table provide:
+Put a `.txt`, `.csv`, `.yaml`, `.yml`, or `.json` file in the migration's `mappings/` folder (the Upload page does this for you). The file name does not matter, and several files are read together. Any wording works:
 
-- source datasource and table name;
-- target Unity Catalog table name;
-- source and target grain;
-- field-to-column mappings;
-- required unit conversions.
+```text
+main.sales
+Superstore uses main.sales.orders and main.sales.customers
+Returns: main.sales.order_returns
+```
 
-## Recommended Relationship Evidence
+- **A line with only Databricks names says where to search:** a schema (`main.sales`, `main.finance.*`) or a table (`main.sales.orders`). Backticks are fine (`` `main`.`sales-eu`.orders ``).
+- **A line that also names a Tableau datasource or table says that it reads those tables.** Use the datasource's name, its file's name, or a table's name, with any separator or wording: `:`, `->`, `=`, "uses", "is in".
+- **A datasource and one of its tables on a line** pair that table only: `Superstore Returns: main.sales.order_returns`.
+- **Anything else you write is passed to Genie Code as your notes**, for example "use only current rows" or "amounts are in cents".
 
-For production-quality conversion also provide:
+A name is used only if it exists in Unity Catalog and the Job may read it. Names that do not (a typo, `orders.csv`) are left out and listed, with their file and line, in step 2 and in the grouping review. The workflow's own schemas (the candidate Metric Views and the staging copies of Tableau extracts) are never searched.
 
-- join keys and join type;
-- expected cardinality;
-- temporal or as-of predicates;
-- current-record filters;
-- uniqueness and fanout expectations.
+YAML and JSON are read item by item, so this works too:
 
-## Supported Files
+```yaml
+search: [main.sales, main.finance]
+Superstore:
+  - main.sales.orders
+  - main.sales.customers
+```
 
-Put any YAML, JSON, or CSV file in the input `mappings/` folder; the file name doesn't matter, and several files are merged. The only requirement is a Tableau table paired with its Databricks table (`catalog.schema.table`). Any of these works:
+## How tables are found
+
+For each datasource, the tables a line pairs with it come first. Otherwise the workflow compares the datasource's columns with the columns of the listed tables, by name: case, spaces, `_`, and camelCase do not matter, and renamed columns are often still found (`Order ID` and `sales_order_id`, `City` and `city_name`, `Sub-Category` and `product_subcategory`). It picks the smallest set of tables that holds the columns, so a Tableau table split over several Databricks tables (order lines, customers, products) is found as a set. Column names are only evidence for finding tables; they are never written as a column mapping.
+
+Each datasource gets one of these outcomes, shown in the grouping review:
+
+- **Named in the table list:** a line names its tables.
+- **Found:** its columns were found in a set of tables that no other listed table could replace about as well.
+- **Needs a choice:** another listed table has the same columns, such as a copy in an archive schema or a view over the same table. The best set is used for now; to choose another, name the right tables on a line and propose again.
+- **Not found:** no listed table has its columns. List the schema that holds them, or pair the datasource with its tables on a line.
+
+Each table's grain and business key are worked out from its data when the build runs (a declared key, or a column that is unique; versioned tables with `valid_from`/`valid_to` and similar columns are recognized, with their current rows). They are information for Genie Code and for you, never a question.
+
+## Detailed table mappings (optional)
+
+If you already have a table mapping, put it in `mappings/` too. Anything it spells out is passed on exactly: the Databricks table for each Tableau table, column pairs, conversions, grain, and keys. Any of these works:
 
 ```yaml
 Orders: main.sales.orders
@@ -42,16 +61,15 @@ table_mappings:
     target: { table: main.sales.orders, grain: one row per order line, business_keys: [order_id] }
 ```
 
-Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Rows can sit under any list name (`table_mappings`, `mappings`, `dataset_mappings`, …); other top-level keys such as `domain` or `owner` are ignored. A row's columns can be a map (`{Order ID: order_id}`) or a list (`[{source_column: Order ID, target_column: order_id}]`), and a CSV can have one row per column; a column given as an expression (`net_amount_cents / 100.0`) is read as a conversion. Optional details such as `datasource`, `grain`, `business_keys` (or `keys`), and relationships improve the result. The workflow accepts incomplete documents but records missing evidence as unresolved instead of inventing joins or calculations.
+Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Rows can sit under any list name (`table_mappings`, `mappings`, `dataset_mappings`, …); other top-level keys such as `domain` or `owner` are ignored. A row's columns can be a map (`{Order ID: order_id}`) or a list (`[{source_column: Order ID, target_column: order_id}]`), and a CSV can have one row per column; a column given as an expression (`net_amount_cents / 100.0`) is read as a conversion. Optional details such as `datasource`, `grain`, `business_keys` (or `keys`), and relationships improve the result. A Tableau table a detailed mapping maps is not searched again.
 
-The mapping is read in the first step of **Propose semantic groups**. A row that cannot be used (a missing table, a name that is not `catalog.schema.table`, or a table the Job cannot find or read) or a file that cannot be read is left out and listed, with its file and line, in step 2 and in the grouping review; the rest is used. The run stops only when no usable row is left.
+The table list and any mapping are read in the first step of **Propose semantic groups**. A row or name that cannot be used (a missing table, a name that is not `catalog.schema.table`, or a table the Job cannot find or read) or a file that cannot be read is left out and listed, with its file and line, in step 2 and in the grouping review; the rest is used. The run stops only when nothing names a usable Databricks schema or table.
 
-**Extracts built outside Tableau (for example Alteryx):** their table is always named `Extract`, so a row `source: { table: Extract }` would apply to every such datasource. Give each its own row with `datasource`, for example `source: { table: Extract, datasource: Sales Output }`. If one row without `datasource` matches datasources that read different extracts, the run stops before grouping and names the datasources.
+**Extracts built outside Tableau (for example Alteryx):** their table is always named `Extract`, so a mapping row `source: { table: Extract }` would apply to every such datasource. Give each its own row with `datasource`, for example `source: { table: Extract, datasource: Sales Output }`. If one row without `datasource` matches datasources that read different extracts, the run stops before grouping and names the datasources. Without a mapping, such datasources are matched on their columns only.
 
-## Review Rules
+## Review rules
 
 - Use physical governed tables, not compatibility views, unless explicitly approved.
-- Confirm grain before approving a join.
-- Treat ambiguous matches as review items.
+- Treat a table that needs a choice as a review item: name the right tables in the table list.
 - Record unsupported Tableau calculations with a governed disposition.
-- Revise approved mappings when repair evidence identifies a datasource, relationship, grain, or conversion defect.
+- Revise the table list or mapping when repair evidence identifies a datasource, relationship, or conversion defect.

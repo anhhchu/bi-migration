@@ -3412,3 +3412,35 @@ button,
 .skipped-mapping-rows li {
   overflow-wrap: anywhere;
 }
+
+.table-list-example {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #d7dde4);
+  border-radius: 8px;
+  background: var(--background, #fff);
+  text-align: left;
+}
+
+.table-list-example p {
+  margin: 0 0 8px;
+}
+
+.table-list-example pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f5f6f7;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.table-list-example__guide {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary, #2272b4);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}

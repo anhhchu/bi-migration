@@ -1,5 +1,5 @@
-/** Any YAML, JSON, or CSV file is read as a table mapping; several are merged. */
-export const MAPPING_FILE = /\.(csv|ya?ml|json)$/i;
+/** Any text, CSV, YAML, or JSON file is read as a table list (YAML, JSON, and CSV also as a detailed table mapping). */
+export const MAPPING_FILE = /\.(txt|csv|ya?ml|json)$/i;
 
 /** An input file as the Upload page lists it. */
 export type MigrationInputFile = {
@@ -21,7 +21,7 @@ export const WORKBOOKS_FOLDER: InputFolder = { folder: 'workbooks', kind: 'Table
 export const MAPPINGS_FOLDER: InputFolder = {
   folder: 'mappings',
   kind: 'Mapping evidence',
-  pattern: /\.(csv|ya?ml|json|md)$/i,
+  pattern: /\.(txt|csv|ya?ml|json|md)$/i,
 };
 
 /** The input folders the workflows read, the files each one uses, and how the Upload page labels them. */

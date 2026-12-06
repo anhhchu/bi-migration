@@ -148,14 +148,14 @@ Provide one Unity Catalog Volume folder with this contract:
   datasources/
     *.tds | *.tdsx | *.twb | *.twbx
   mappings/
-    *.yaml | *.yml | *.json | *.csv
+    *.txt | *.csv | *.yaml | *.yml | *.json
 ```
 
-Files already elsewhere in a Volume can stay in place: pass `datasources_path` (the folder holding the Tableau files; subfolders are searched) and `mappings_path` (one mapping file, or a folder of them) instead of `input_volume_path`.
+Files already elsewhere in a Volume can stay in place: pass `datasources_path` (the folder holding the Tableau files; subfolders are searched) and `mappings_path` (one table list file, or a folder of them) instead of `input_volume_path`.
 
-Any file name works, and several mapping files are merged. Each entry needs a Tableau source table and a Databricks target table (`catalog.schema.table`); key and column names are flexible, and `version` is optional. See the App's Mapping guide for examples.
+`mappings/` needs one **table list**: any file that names the Databricks schemas or tables that hold the data, in any wording (`main.sales`, or `Superstore uses main.sales.orders and main.sales.customers`). Names are kept only if they exist in Unity Catalog; the rest are listed as left out. The `match_tables` task then finds each datasource's tables by its column names (`_internal/table-matching/matches.json`): the smallest set of listed tables that holds its columns, marked named, found, needs a choice, or not found. The file's text is passed to Genie Code as the user's notes, and each table's grain and key are worked out from its data in the group build. See the App's Mapping guide for examples.
 
-The mapping should identify the physical Databricks tables corresponding to Tableau source tables. Add grain, keys, relationships, temporal predicates, current-record filters, and unit conversions when known. See `tests/fixtures/superstore/table-mapping.yaml`.
+A detailed table mapping (YAML, JSON, or CSV) is still read: anything it spells out (tables, column pairs, conversions, grain, keys, relationships) is passed on exactly, and the Tableau tables it maps are not searched again. Key and column names are flexible, and `version` is optional. See `tests/fixtures/superstore/table-mapping.yaml`.
 
 The workflow does not substitute unrelated tables or compatibility views. Missing or ambiguous mapping evidence becomes a blocking finding. A row without `datasource` that matches datasources reading different extracts (every extract built outside Tableau names its table `Extract`) stops the run before grouping; give each datasource its own row.
 

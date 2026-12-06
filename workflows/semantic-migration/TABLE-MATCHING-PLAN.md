@@ -2,7 +2,7 @@
 
 Let people start a migration with only their Tableau files and a short file that lists the Databricks tables or schemas to use, in any wording. The Propose Job groups the datasources from their Tableau definitions, finds which Databricks tables hold each datasource's data, and asks a person only what it cannot settle. Columns, joins, grain, and filters are left to Genie Code when it builds the Metric View, and the number check verifies the result.
 
-Status: phase 1 (mapping reader fixes, rule 2 dropped) and readable run names (section 16) are built on branch `table-matching`, not deployed yet. Phases 2–7 are plan only. **Focus now: step 2 table mapping** (phases 2 and 3: the table list, finding each datasource's tables, and the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
+Status: phases 1 and 2 and readable run names (section 16) are built on branch `table-matching`, not deployed yet: the mapping reader fixes and rule 2 dropped; the table list, `match_tables`, hints and notes for Genie Code, grain and keys worked out in the build, and the Upload page example. Phases 3–7 are plan only. **Focus now: step 2 table mapping** (phase 3: the step 2 table questions). **Step 3 is decide later** (section 9): until then it stays as it is today, release gate included.
 
 ## The plan in simple steps
 
@@ -113,6 +113,12 @@ The unit is the datasource, not the Tableau table, because the Databricks tables
 2. **Columns as evidence.** For each candidate table, which of the datasource's columns it has, by normalized name (case, spaces, `_`, camelCase), or loosely when one name contains the other's words (`Order ID` and `sales_order_id` share `order_id`). Column names find tables; they are never written as a column mapping.
 3. **Smallest covering set.** Add the table that covers the most columns not yet covered, then the next, until adding tables stops helping. A table counts only if it covers a fair share of the columns that are left (starting value: 3 columns or 10%), so a lookup table that merely shares an `id` is not added.
 4. **Tie-breakers.** Table name close to a Tableau table name; Tableau schema or database equals the Databricks schema; a declared foreign key to a table already in the set (declared keys are often missing, so they only break ties).
+
+As built (phase 2), tuned on a Superstore migration whose columns were renamed (`City` → `city_name`, `Returned` → `returned_flag`, `Sub-Category` → `product_subcategory`), where it finds all five tables of the hand-written mapping:
+
+- Names also match after dropping words Databricks names often add (`name`, `code`, `flag`, `amount`, `cents`, …) and when words are joined differently (`sub category`, `subcategory`). A one-word name matches only as the last word (`Region` and `sales_region`, never `Sales` and `sales_order_id`). A bare `id` or `key` matches only another bare one.
+- After the first table, a table also counts when it has half of what is left of one Tableau table, so the tables of small Tableau tables (Returns: Order ID, Returned) are found. Bare `id` columns never count toward that.
+- "The next best set" uses none of the chosen tables, so a copy in an archive schema is the competitor it should be.
 5. **Rows for the build.** One mapping row per (Tableau table, Databricks table) pair, pairing each Databricks table with the Tableau table whose columns it covers most. A split table gives several rows with the same Tableau table, which the mapping already allows. No `columns` are written.
 
 ### 4.4 Outcome for each datasource
