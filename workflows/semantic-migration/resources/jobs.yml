@@ -170,6 +170,7 @@ resources:
             base_parameters:
               manifest_path: '{{tasks.approve_semantic_groups.values.manifest_path}}'
               groups_index_path: '{{tasks.approve_semantic_groups.values.groups_index_path}}'
+              migration_run_id: '{{job.run_id}}'
           environment_key: workflow
       environments:
         - environment_key: workflow

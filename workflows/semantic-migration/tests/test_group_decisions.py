@@ -207,3 +207,19 @@ def test_a_main_datasource_without_tables_stops_the_build_until_it_has_an_answer
 
     assert datasources_without_tables(index, {}) == ["Visits (Sales)"]
     assert datasources_without_tables(index, {"datasources": {"visits": {"tables": ["main.ops.visits"]}}}) == []
+
+
+def test_a_group_another_active_run_builds_is_not_reported_by_this_run(tmp_path):
+    from datasource_semantic_migration.group_decisions import built_by_another_run
+
+    index = propose(tmp_path, [("Finance", ["targets"], []), ("Sales", ["orders"], [])])
+    finance, sales = index["groups"]
+    finance["migration_run_id"], sales["migration_run_id"] = "100", "200"
+    active = {"200"}
+
+    assert not built_by_another_run(finance, "100", active.__contains__)  # this run's own group
+    assert built_by_another_run(sales, "100", active.__contains__)  # approved later, still building
+    assert not built_by_another_run(sales, "100", set().__contains__)  # that run ended: reported (failed) here
+    (Path(sales["internal_path"]) / "final-result.json").write_text("{}", encoding="utf-8")
+    assert not built_by_another_run(sales, "100", active.__contains__)  # built: reported with its result
+    assert not built_by_another_run({**sales, "migration_run_id": None}, "100", active.__contains__)

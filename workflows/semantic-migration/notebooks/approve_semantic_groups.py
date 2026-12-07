@@ -139,6 +139,10 @@ if missing:
         "These datasources have no Databricks tables yet: choose their tables in step 2, or leave them out: "
         + "; ".join(missing)
     )
+# Each group records the run that builds it: a later run's groups are never reported by this one, nor this run's
+# by a later one, while they are being built.
+for group in to_build:
+    group["migration_run_id"] = dbutils.widgets.get("migration_run_id")
 write_json_artifact(groups_index, groups_index_path)
 
 

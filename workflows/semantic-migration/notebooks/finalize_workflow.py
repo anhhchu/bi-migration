@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from datasource_semantic_migration.decisions import load_decisions
+from datasource_semantic_migration.group_decisions import built_by_another_run
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.parity import load_parity
 from datasource_semantic_migration.reporting import build_group_review, build_workflow_review, render_workflow_html
@@ -16,17 +17,37 @@ from datasource_semantic_migration.artifacts import write_json_artifact
 WORKSPACE_URL = "https://" + spark.conf.get("spark.databricks.workspaceUrl").removeprefix("https://").rstrip("/")
 
 
-for widget_name in ("manifest_path", "groups_index_path"):
+for widget_name in ("manifest_path", "groups_index_path", "migration_run_id"):
     dbutils.widgets.text(widget_name, "")
+
+ACTIVE_RUN_STATES = {"PENDING", "QUEUED", "RUNNING", "BLOCKED", "WAITING_FOR_RETRY", "TERMINATING"}
+
+
+def run_is_active(run_id: str) -> bool:
+    """Whether another migration run is still going; when it cannot be read, its groups are reported here."""
+    try:
+        from databricks.sdk import WorkspaceClient
+
+        state = WorkspaceClient().jobs.get_run(int(run_id)).state
+        return bool(state and state.life_cycle_state and state.life_cycle_state.value in ACTIVE_RUN_STATES)
+    except Exception as error:  # the report must never fail on this
+        print(f"Could not read migration run {run_id}: {error}")
+        return False
+
 
 manifest_path = Path(dbutils.widgets.get("manifest_path"))
 groups_index_path = Path(dbutils.widgets.get("groups_index_path"))
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 groups_index = json.loads(groups_index_path.read_text(encoding="utf-8"))
 group_reviews = []
+building_elsewhere = []
 for group in groups_index["groups"]:
     if group.get("status") in {"LEFT_OUT", "NOT_BUILT"}:
         continue  # Left out in step 2, or waiting to be built later: not built now, and nothing failed.
+    if built_by_another_run(group, dbutils.widgets.get("migration_run_id"), run_is_active):
+        # Approved later and built in its own migration run, which reports it when it ends.
+        building_elsewhere.append(group["display_name"])
+        continue
     group_path = Path(group["group_path"])
     group_internal_path = Path(group.get("internal_path") or group_path / "_internal")
     group_report_path = Path(group.get("report_path") or Path(manifest["runtime"]["reports_path"]) / "groups" / group["group_id"])
@@ -85,7 +106,10 @@ reports_path = Path(manifest["runtime"]["reports_path"])
 summary_path = write_json_artifact(summary, reports_path / "index.json")
 html_path = reports_path / "index.html"
 html_path.write_text(render_workflow_html({"workspace_url": WORKSPACE_URL, **summary}), encoding="utf-8")
-manifest["status"] = summary["status"]
+# Another migration run of this proposal is still building groups: the run is not finished until it ends.
+manifest["status"] = "MIGRATION_RUNNING" if building_elsewhere else summary["status"]
+if building_elsewhere:
+    print(f"Still being built in another migration run: {building_elsewhere}")
 manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 runs_root = Path(manifest["runtime"]["run_root"]).parent

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -309,3 +310,19 @@ def unplaced_without_answer(proposed: dict[str, Any], decisions: dict[str, Any])
         for item in effective_groups(proposed, decisions)["unplaced"]
         if not (answers.get(item["datasource_id"]) or {}).get("left_out")
     ]
+
+
+def built_by_another_run(group: dict[str, Any], this_run_id: str, run_is_active: Callable[[str], bool]) -> bool:
+    """A group another migration run is building now, with no result yet: its report waits for that run.
+
+    Each run records itself on the groups it builds (``migration_run_id``). A group approved and built later, in
+    its own run, is not this run's to report while that run is active; once it ends, a group without a result is
+    reported as failed, as before.
+    """
+    other = str(group.get("migration_run_id") or "")
+    if not other or other == str(this_run_id):
+        return False
+    internal = Path(group.get("internal_path") or Path(group["group_path"]) / "_internal")
+    if (internal / "final-result.json").is_file():
+        return False
+    return run_is_active(other)
