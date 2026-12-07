@@ -243,6 +243,14 @@ type SemanticRun = {
     approvedAt?: string | null;
     migrationRunId?: string | null;
     migrationRunUrl?: string | null;
+    // Every migration run of this proposal, oldest first: the first approval, then each later build.
+    runs?: Array<{
+      approvedBy: string | null;
+      approvedAt: string | null;
+      groups: string[];
+      migrationRunId: string | null;
+      migrationRunUrl: string | null;
+    }>;
   } | null;
   manifestStatus?: string | null;
   supersededBy?: string | null;
@@ -2642,7 +2650,30 @@ function SemanticRunBrowser({
                           : ''}
                         .
                       </p>
-                      {selectedRun.approval.migrationRunId ? (
+                      {(selectedRun.approval.runs?.length ?? 0) > 1 ? (
+                        <ol className="approval-runs">
+                          {selectedRun.approval.runs?.map((item, position) => (
+                            <li key={item.migrationRunId ?? position}>
+                              <span>
+                                {item.approvedAt ? new Date(item.approvedAt).toLocaleString() : 'Unknown time'}
+                                {' · '}
+                                {item.approvedBy ?? 'unknown'}
+                                {item.groups.length ? ` · ${item.groups.join(', ')}` : ''}
+                              </span>
+                              {item.migrationRunUrl ? (
+                                <a
+                                  className="job-run-link"
+                                  href={item.migrationRunUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  View Job run <ExternalLink aria-hidden="true" />
+                                </a>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : selectedRun.approval.migrationRunId ? (
                         <small>
                           Migration run {selectedRun.approval.migrationRunId}{' '}
                           {selectedRun.approval.migrationRunUrl ? (

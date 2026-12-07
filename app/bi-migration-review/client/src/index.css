@@ -3980,3 +3980,16 @@ button,
     grid-template-columns: 1fr;
   }
 }
+
+/* Every migration run of a proposal: the first approval, then each later build. */
+.approval-runs {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.approval-runs li span {
+  margin-right: 8px;
+}

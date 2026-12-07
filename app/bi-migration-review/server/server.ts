@@ -36,6 +36,7 @@ import {
   type TableMatch,
   type UnplacedMember,
 } from './table-choices';
+import { approvalRuns, type GroupingApproval } from './approval-runs';
 import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
@@ -957,9 +958,7 @@ await createApp({
                 readJson<{ status?: string; headline?: string; totals?: Record<string, number> }>(
                   `${entryPath}/reports/index.json`
                 ),
-                readJson<{ approved_by?: string; approved_at?: string; migration_run_id?: string }>(
-                  `${entryPath}/reports/grouping-approval.json`
-                ),
+                readJson<GroupingApproval>(`${entryPath}/reports/grouping-approval.json`),
               ]);
               if (!manifest && !groupsIndex && !review) return null;
               const groups = await Promise.all(
@@ -1006,13 +1005,17 @@ await createApp({
                   ? {
                       approvedBy: approval.approved_by ?? null,
                       approvedAt: approval.approved_at ?? null,
-                      migrationRunId: approval.migration_run_id ?? null,
+                      migrationRunId: approval.migration_run_id ? String(approval.migration_run_id) : null,
                       migrationRunUrl: approval.migration_run_id
                         ? workspaceRunUrl(
                             process.env.DATABRICKS_JOB_SEMANTIC_MIGRATION,
                             Number(approval.migration_run_id)
                           )
                         : null,
+                      // Every migration run of this proposal: the first approval, then each later build.
+                      runs: approvalRuns(approval, (runId) =>
+                        workspaceRunUrl(process.env.DATABRICKS_JOB_SEMANTIC_MIGRATION, runId)
+                      ),
                     }
                   : null,
               };
