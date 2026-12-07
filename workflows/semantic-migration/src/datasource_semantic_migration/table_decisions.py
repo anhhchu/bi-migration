@@ -85,6 +85,10 @@ def apply_table_decisions(
         set_aside = list(manifest.get("left_out_datasources", []))
         restore = [item for item in set_aside if not (answers.get(item["datasource_id"]) or {}).get("left_out")]
         if not restore and not any(member["datasource_id"] in answers for members in roles.values() for member in members):
+            # Nothing to apply. A run that stopped after bringing datasources back left the group's files ready but
+            # the index saying left out: the index follows the files.
+            if group.get("status") == LEFT_OUT and manifest.get("datasources"):
+                group["status"] = READY
             continue
         mapping_path = Path(manifest["mapping_path"])
         mapping = yaml.safe_load(mapping_path.read_text(encoding="utf-8")) or {}

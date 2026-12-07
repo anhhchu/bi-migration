@@ -137,3 +137,19 @@ def test_a_group_left_out_at_approval_comes_back_with_its_rows_when_the_answer_i
     ]
     assert read(groups_index["groups"][0]["source_summary_path"])["datasource_count"] == 1
     assert result["applied"] == [{"group_id": "sales", "datasource": "Superstore", "brought_back": True}]
+
+
+def test_a_run_that_stopped_after_bringing_a_group_back_is_built_by_the_next_run(tmp_path):
+    from datasource_semantic_migration.table_decisions import READY
+
+    groups_index = group_folder(tmp_path, [("ds-superstore", "Superstore")])
+    apply_table_decisions(groups_index, {"datasources": {"ds-superstore": {"left_out": True}}}, catalog=Catalog())
+    assert groups_index["groups"][0]["status"] == LEFT_OUT
+    # The answer is undone and applied, then the run stops before it saves the index.
+    apply_table_decisions(groups_index, {"datasources": {}}, catalog=Catalog())
+    groups_index["groups"][0]["status"] = LEFT_OUT
+
+    result = apply_table_decisions(groups_index, {"datasources": {}}, catalog=Catalog())
+
+    assert groups_index["groups"][0]["status"] == READY
+    assert result["applied"] == []

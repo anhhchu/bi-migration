@@ -106,7 +106,13 @@ if table_decisions["datasources"]:
         skip_groups=locked,
     )
     for change in applied_tables["applied"]:
-        what = "left out" if change.get("left_out") else ", ".join(change["tables"])
+        what = (
+            "left out"
+            if change.get("left_out")
+            else "brought back"
+            if change.get("brought_back")
+            else ", ".join(change.get("tables") or [])
+        )
         print(f"Step 2 answer for {change['datasource']} ({change['group_id']}): {what}")
 # Saved now: the group folders follow the answers, so the index must too, even when a check below stops the run.
 write_json_artifact(groups_index, groups_index_path)
