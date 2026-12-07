@@ -4,9 +4,10 @@
  * server builds the view (server/table-choices.ts); each answer is saved at once and the view comes back updated.
  * Columns are never mapped here: Genie Code decides them when it builds the Metric View.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
-import { AlertCircle, CheckCircle2, CircleX, Play } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CircleX, ExternalLink, Play } from 'lucide-react';
+import { usePersistentState } from './lib/persistent-state';
 import { useJson } from './lib/use-json';
 
 export type TableEvidence = {
@@ -86,6 +87,27 @@ export type TableChoiceInput = {
 };
 /** A group a datasource can move to: not built yet. */
 type GroupOption = { groupId: string; displayName: string };
+
+/**
+ * A build started after the first approval, until its migration run records the approval (then step 2 shows its
+ * groups as built). Kept in the browser, so Approve and build stays disabled across a reload until then.
+ */
+type PendingBuild = { runId: number; runUrl: string | null; groups: string[]; startedAt: string };
+const isPendingBuild = (value: unknown): value is PendingBuild | null =>
+  value === null ||
+  (typeof value === 'object' &&
+    typeof (value as PendingBuild).runId === 'number' &&
+    Array.isArray((value as PendingBuild).groups));
+// How often step 2 asks whether the run recorded its approval.
+const PENDING_CHECK_MS = 10_000;
+
+function JobRunLink({ href }: { href: string | null }) {
+  return href ? (
+    <a className="job-run-link" href={href} target="_blank" rel="noreferrer">
+      View Job run <ExternalLink aria-hidden="true" />
+    </a>
+  ) : null;
+}
 
 const SHOWN_ROWS = 6;
 const SHOWN_CHIPS = 3;
@@ -898,6 +920,8 @@ export function TableChoicesPanel({
   approving,
   onApprove,
   onBuildLater,
+  onRefresh,
+  runKey,
   approverName,
 }: {
   view: TableChoicesView;
@@ -907,11 +931,47 @@ export function TableChoicesPanel({
   approving: boolean;
   onApprove?: () => void;
   onBuildLater?: () => Promise<StartedBuild[]>;
+  // Reads step 2 and the run list again, once a build's run recorded its approval.
+  onRefresh?: () => Promise<void>;
+  // The proposal: a build waiting for its run is remembered per proposal.
+  runKey: string;
   approverName: string;
 }) {
   const [showNotMigrated, setShowNotMigrated] = useState(false);
   const [placing, setPlacing] = useState<string | null>(null);
-  const [later, setLater] = useState<{ running?: boolean; started?: StartedBuild[]; error?: string } | null>(null);
+  const [later, setLater] = useState<{ running?: boolean; error?: string; runUrl?: string | null } | null>(null);
+  const [pending, setPending] = usePersistentState<PendingBuild | null>(`build-later:${runKey}`, null, isPendingBuild);
+  // The last build that started from here, to keep its link after its run recorded the approval.
+  const [recent, setRecent] = useState<PendingBuild | null>(null);
+  // The latest refresh, without restarting the check on every render.
+  const refresh = useRef(onRefresh);
+  useEffect(() => {
+    refresh.current = onRefresh;
+  });
+  useEffect(() => {
+    if (!pending) return;
+    let stopped = false;
+    const check = async () => {
+      const response = await fetch(`/api/semantic-migrations/${pending.runId}`).catch(() => null);
+      if (stopped || !response?.ok) return;
+      const run = (await response.json()) as { approval?: string; approvalError?: string | null };
+      if (stopped || run.approval === 'pending') return;
+      setRecent(pending);
+      setPending(null);
+      setLater(
+        run.approval === 'rejected'
+          ? { error: run.approvalError ?? 'The build stopped before it started.', runUrl: pending.runUrl }
+          : null
+      );
+      await refresh.current?.();
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), PENDING_CHECK_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [pending, setPending]);
   const datasourceCount = view.groups.reduce((total, group) => total + group.datasources.length, 0);
   const buildable = view.buildable;
   const builtCount = view.groups.filter((group) => group.built).length;
@@ -1040,37 +1100,48 @@ export function TableChoicesPanel({
                   : 'Bring a group back to build it'}
             </strong>
             <small>
-              {later?.started?.length
-                ? later.started.map((item) => (
-                    <span key={item.groupId}>
-                      {item.displayName}:{' '}
-                      {item.runUrl ? (
-                        <a href={item.runUrl} target="_blank" rel="noreferrer">
-                          build started
-                        </a>
-                      ) : (
-                        (item.error ?? 'not started')
-                      )}{' '}
-                    </span>
-                  ))
-                : later?.error
-                  ? later.error
-                  : `Recorded as ${approverName}. Each group is built on its own; groups built already are not touched.`}
+              {pending ? (
+                <span>
+                  {pending.groups.join(', ')}: build starting, recording the approval…{' '}
+                  <JobRunLink href={pending.runUrl} />
+                </span>
+              ) : later?.error ? (
+                <span>
+                  {later.error} <JobRunLink href={later.runUrl ?? null} />
+                </span>
+              ) : recent ? (
+                <span>
+                  {recent.groups.join(', ')}: approved and building. <JobRunLink href={recent.runUrl} />
+                </span>
+              ) : (
+                `Recorded as ${approverName}. Each group is built on its own; groups built already are not touched.`
+              )}
             </small>
           </p>
           <Button
             onClick={() => {
               setLater({ running: true });
+              setRecent(null);
               onBuildLater()
-                .then((started) => setLater({ started }))
+                .then((started) => {
+                  const runId = started.find((item) => item.runId)?.runId;
+                  setLater(null);
+                  if (runId)
+                    setPending({
+                      runId,
+                      runUrl: started.find((item) => item.runUrl)?.runUrl ?? null,
+                      groups: started.map((item) => item.displayName),
+                      startedAt: new Date().toISOString(),
+                    });
+                })
                 .catch((error: unknown) =>
                   setLater({ error: error instanceof Error ? error.message : 'The build did not start.' })
                 );
             }}
-            disabled={!view.settled || !buildable || saving || later?.running}
+            disabled={!view.settled || !buildable || saving || later?.running || Boolean(pending)}
           >
             <Play className="size-4" aria-hidden="true" />
-            {later?.running ? 'Starting…' : `Approve and build ${plural(buildable, 'Metric View')}`}
+            {later?.running || pending ? 'Starting…' : `Approve and build ${plural(buildable, 'Metric View')}`}
           </Button>
         </div>
       ) : null}

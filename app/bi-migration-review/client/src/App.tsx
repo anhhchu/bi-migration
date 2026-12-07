@@ -2442,6 +2442,17 @@ function SemanticRunBrowser({
     };
   }, [stage, selectedRunId, root]);
 
+  // Step 2 and the run list again: a build started after the first approval locks its groups once its run
+  // records the approval, and the approval card lists the run.
+  const refreshTableChoices = async () => {
+    if (!selectedRunId || !root) return;
+    const refreshed = await fetch(`/api/semantic-runs/${selectedRunId}/tables?root=${encodeURIComponent(root)}`).catch(
+      () => null
+    );
+    if (refreshed?.ok) setTableChoices({ ...((await refreshed.json()) as TableChoicesView), runId: selectedRunId });
+    void loadRuns(root, { quiet: true });
+  };
+
   const chooseTables = async (input: TableChoiceInput): Promise<boolean> => {
     if (!selectedRunId) return false;
     setSavingChoice(true);
@@ -2809,6 +2820,9 @@ function SemanticRunBrowser({
             ) : null}
             {choices ? (
               <TableChoicesPanel
+                key={selectedRunId ?? ''}
+                runKey={selectedRunId ?? ''}
+                onRefresh={refreshTableChoices}
                 view={choices}
                 saving={savingChoice}
                 error={choiceError}
@@ -2826,14 +2840,11 @@ function SemanticRunBrowser({
                     body: JSON.stringify({ root }),
                   });
                   const payload = (await response.json()) as { started?: StartedBuild[]; error?: string };
-                  if (!response.ok) throw new Error(payload.error ?? 'The build did not start.');
-                  // The groups now building are locked in step 2, as the ones built before.
-                  const refreshed = await fetch(
-                    `/api/semantic-runs/${selectedRunId}/tables?root=${encodeURIComponent(root)}`
-                  );
-                  if (refreshed.ok)
-                    setTableChoices({ ...((await refreshed.json()) as TableChoicesView), runId: selectedRunId ?? '' });
-                  void loadRuns(root, { quiet: true });
+                  if (!response.ok)
+                    throw new Error(
+                      [payload.error, (payload as { detail?: string }).detail].filter(Boolean).join(' ') ||
+                        'The build did not start.'
+                    );
                   return payload.started ?? [];
                 }}
                 approverName={sessionUser?.displayName ?? 'the signed-in user'}
