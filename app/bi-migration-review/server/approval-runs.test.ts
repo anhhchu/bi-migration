@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalRuns } from './approval-runs';
+import { approvalRuns, migrationJobParams } from './approval-runs';
 
 const url = (runId: number) => `https://w.example/jobs/1/runs/${runId}`;
 
@@ -52,5 +52,24 @@ describe('approval runs', () => {
       [['Returns'], null],
     ]);
     expect(approvalRuns(null, url)).toEqual([]);
+  });
+});
+
+describe('migration Job parameters', () => {
+  it('keeps the groups to build after the first approval, so the Job builds only them', () => {
+    const parsed = migrationJobParams.parse({
+      job_parameters: {
+        proposal_run_id: 'table-list-test--2026-12-06T21-38Z',
+        approved_by: 'analyst@example.com',
+        build_groups: 'hospital-er-operations,new-1a2b3c4d',
+      },
+    });
+
+    expect(parsed.job_parameters.build_groups).toBe('hospital-er-operations,new-1a2b3c4d');
+    expect(
+      migrationJobParams.safeParse({
+        job_parameters: { proposal_run_id: 'x', approved_by: 'a', build_groups: 'bad key' },
+      }).success
+    ).toBe(false);
   });
 });

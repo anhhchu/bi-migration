@@ -1,3 +1,21 @@
+import { z } from 'zod';
+
+/**
+ * The parameters the App starts the migration Job with. Keys not listed here are dropped before the Job starts, so
+ * every parameter the App sends must be here: `build_groups` (step 2 group keys, comma-separated) builds groups
+ * after the first approval.
+ */
+export const migrationJobParams = z.object({
+  job_parameters: z.object({
+    proposal_run_id: z.string().min(1),
+    approved_by: z.string().min(1),
+    build_groups: z
+      .string()
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?:,[a-z0-9]+(?:-[a-z0-9]+)*)*$/)
+      .optional(),
+  }),
+});
+
 /**
  * The migration runs of one proposal, from its `reports/grouping-approval.json`: the first approval, then each
  * "Approve and build" after it (`later_approvals`, written by the migration Job's approve step), oldest first.

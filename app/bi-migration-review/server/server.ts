@@ -36,7 +36,7 @@ import {
   type TableMatch,
   type UnplacedMember,
 } from './table-choices';
-import { approvalRuns, type GroupingApproval } from './approval-runs';
+import { approvalRuns, migrationJobParams, type GroupingApproval } from './approval-runs';
 import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
@@ -521,14 +521,7 @@ await createApp({
             ]),
           }),
         },
-        semantic_migration: {
-          params: z.object({
-            job_parameters: z.object({
-              proposal_run_id: z.string().min(1),
-              approved_by: z.string().min(1),
-            }),
-          }),
-        },
+        semantic_migration: { params: migrationJobParams },
         // "Rebuild this group": build one group's Metric View again from its (changed) mapping.
         semantic_group: {
           params: z.object({
