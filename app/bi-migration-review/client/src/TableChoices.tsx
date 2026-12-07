@@ -1,7 +1,8 @@
 /**
- * Step 2 "Check and approve": each datasource's Databricks tables, the questions only a person can answer, and the
- * approve bar. The server builds the view (server/table-choices.ts); each answer is saved at once and the view comes
- * back updated. Columns are never mapped here: Genie Code decides them when it builds the Metric View.
+ * Step 2 "Check and approve": the groups, each datasource's Databricks tables, the questions only a person can
+ * answer, and the approve bar. A datasource can move to another group or its own, and a group can be renamed. The
+ * server builds the view (server/table-choices.ts); each answer is saved at once and the view comes back updated.
+ * Columns are never mapped here: Genie Code decides them when it builds the Metric View.
  */
 import { useMemo, useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
@@ -18,7 +19,7 @@ export type TableEvidence = {
   versioned?: { current_rows?: string } | null;
   key?: string[];
 };
-export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out';
+export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out' | 'unplaced';
 export type DatasourceChoice = {
   datasourceId: string;
   name: string;
@@ -34,10 +35,16 @@ export type DatasourceChoice = {
   decision: { tables?: string[]; left_out?: boolean; decided_by?: string; decided_at?: string } | null;
   tables: string[];
   state: ChoiceState;
+  moved: boolean;
+  proposedGroup: string | null;
+  placeReason?: string;
+  suggestedGroup?: string;
 };
 export type GroupChoices = {
   groupId: string;
   displayName: string;
+  proposedName: string | null;
+  isNew: boolean;
   datasources: DatasourceChoice[];
   helperCount: number;
   open: number;
@@ -51,8 +58,9 @@ export type TableChoicesView = {
   approved: boolean;
   editable: boolean;
   groups: GroupChoices[];
+  unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
-  summary: { ready: number; confirm: number; missing: number; leftOut: number };
+  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number };
   open: number;
   settled: boolean;
   buildable: number;
@@ -71,7 +79,13 @@ export type TableChoiceInput = {
   tables?: string[];
   leftOut?: true;
   reset?: true;
+  moveTo?: string;
+  newGroup?: string;
+  resetPlacement?: true;
+  rename?: string;
 };
+/** A group a datasource can move to: not built yet. */
+type GroupOption = { groupId: string; displayName: string };
 
 const SHOWN_ROWS = 6;
 const SHOWN_CHIPS = 3;
@@ -110,6 +124,12 @@ function StatePill({ state }: { state: ChoiceState }) {
     return (
       <span className="choice-pill choice-pill--no">
         <CircleX aria-hidden="true" /> No table
+      </span>
+    );
+  if (state === 'unplaced')
+    return (
+      <span className="choice-pill choice-pill--todo">
+        <AlertCircle aria-hidden="true" /> Not in a group
       </span>
     );
   return <span className="choice-pill">Left out</span>;
@@ -161,6 +181,144 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
         </p>
       )}
     </div>
+  );
+}
+
+const NEW_GROUP = '__new__';
+
+/**
+ * "Which group does … belong to?": the groups not built yet, or a new group with a name. The suggested group is
+ * preselected when Genie Code meant one; a new group is named after the datasource unless Genie Code named it.
+ */
+function GroupPlacement({
+  item,
+  groups,
+  saving,
+  action,
+  onChoose,
+  onCancel,
+}: {
+  item: DatasourceChoice;
+  groups: GroupOption[];
+  saving: boolean;
+  action: string;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  onCancel?: () => void;
+}) {
+  const suggested = groups.find((group) => group.displayName.toLowerCase() === item.suggestedGroup?.toLowerCase());
+  const [target, setTarget] = useState(suggested?.groupId ?? '');
+  const [name, setName] = useState(item.suggestedGroup && !suggested ? item.suggestedGroup : item.name);
+  const creating = target === NEW_GROUP;
+  const ready = creating ? name.trim().length >= 3 : Boolean(target);
+  return (
+    <div className="group-placement">
+      <label>
+        Group
+        <select value={target} disabled={saving} onChange={(event) => setTarget(event.target.value)}>
+          <option value="">Choose a group</option>
+          {groups.map((group) => (
+            <option key={group.groupId} value={group.groupId}>
+              {group.displayName}
+              {group.groupId === suggested?.groupId ? ' (suggested)' : ''}
+            </option>
+          ))}
+          <option value={NEW_GROUP}>A new group…</option>
+        </select>
+      </label>
+      {creating ? (
+        <label>
+          Name of the new group
+          <input value={name} maxLength={60} disabled={saving} onChange={(event) => setName(event.target.value)} />
+        </label>
+      ) : null}
+      <div className="table-question__actions">
+        <Button
+          size="sm"
+          disabled={saving || !ready}
+          onClick={() =>
+            void onChoose(
+              creating
+                ? { datasourceId: item.datasourceId, newGroup: name.trim() }
+                : { datasourceId: item.datasourceId, moveTo: target }
+            ).then((ok) => ok && onCancel?.())
+          }
+        >
+          {saving ? 'Saving…' : creating ? 'Make the group' : action}
+        </Button>
+        {onCancel ? (
+          <Button size="sm" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+      <p className="table-question__next">
+        Each group becomes one Metric View, named after the group. Its tables are checked next.
+      </p>
+    </div>
+  );
+}
+
+/** A datasource the proposal could not place: one question, a group or a new one, or leave it out. */
+function UnplacedCard({
+  item,
+  groups,
+  editable,
+  saving,
+  onChoose,
+}: {
+  item: DatasourceChoice;
+  groups: GroupOption[];
+  editable: boolean;
+  saving: boolean;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+}) {
+  if (item.state === 'left_out')
+    return (
+      <div className="choice-row choice-row--left_out">
+        <div className="choice-row__line">
+          <div className="choice-row__side">
+            <strong>{item.name}</strong>
+            {item.file ? <small>{item.file}</small> : null}
+          </div>
+          <span className="choice-pill">Left out</span>
+          {editable ? (
+            <button
+              type="button"
+              className="table-question__link"
+              disabled={saving}
+              onClick={() => void onChoose({ datasourceId: item.datasourceId, reset: true })}
+            >
+              Undo
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  return (
+    <section className="choice-group choice-group--open choice-place">
+      <div className="table-question">
+        <h4>Which group does {item.name} belong to?</h4>
+        <p>
+          {[item.file, item.placeReason].filter(Boolean).join(' · ')} Put it in a group to migrate it, or leave it out
+          when it only helps the dashboard (a menu or notes).
+        </p>
+        {editable ? (
+          <>
+            <GroupPlacement item={item} groups={groups} saving={saving} action="Put it here" onChoose={onChoose} />
+            <div className="table-question__actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => void onChoose({ datasourceId: item.datasourceId, leftOut: true })}
+              >
+                Leave {item.name} out
+              </Button>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -432,14 +590,18 @@ function DatasourceRow({
   searchedSchemas,
   saving,
   onChoose,
+  otherGroups,
 }: {
   item: DatasourceChoice;
   editable: boolean;
   searchedSchemas: string[];
   saving: boolean;
   onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  // The groups not built yet that it can move to.
+  otherGroups: GroupOption[];
 }) {
   const [changing, setChanging] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [showColumns, setShowColumns] = useState(false);
   const open = editable && (item.state === 'confirm' || item.state === 'missing');
   const evidence = new Map(
@@ -492,11 +654,24 @@ function DatasourceRow({
             {foundCount} of {item.columnCount} columns found
           </button>
         ) : null}
-        {editable && !open && !changing ? (
+        {editable && !changing && !moving ? (
           <span className="choice-row__actions">
-            {item.decision ? (
+            {item.moved ? (
               <>
-                <small>Changed by you</small>
+                <small>{item.proposedGroup ? `Moved here from ${item.proposedGroup}` : 'Placed here by you'}</small>
+                <button
+                  type="button"
+                  className="table-question__link"
+                  disabled={saving}
+                  onClick={() => void onChoose({ datasourceId: item.datasourceId, resetPlacement: true })}
+                >
+                  Undo
+                </button>
+              </>
+            ) : null}
+            {!open && item.decision ? (
+              <>
+                <small>Tables changed by you</small>
                 <button
                   type="button"
                   className="table-question__link"
@@ -507,16 +682,32 @@ function DatasourceRow({
                 </button>
               </>
             ) : null}
-            {!item.fromMapping || item.tables.length ? (
+            {!open && (!item.fromMapping || item.tables.length) ? (
               <button type="button" className="table-question__link" onClick={() => setChanging(true)}>
                 Change its tables
               </button>
             ) : null}
+            <button type="button" className="table-question__link" onClick={() => setMoving(true)}>
+              Move to another group
+            </button>
           </span>
         ) : null}
       </div>
       {showColumns ? <ColumnsDetail item={item} evidence={evidence} /> : null}
-      {open || changing ? (
+      {moving ? (
+        <div className="table-question">
+          <h4>Which group does {item.name} belong to?</h4>
+          <GroupPlacement
+            item={item}
+            groups={otherGroups}
+            saving={saving}
+            action="Move it"
+            onChoose={onChoose}
+            onCancel={() => setMoving(false)}
+          />
+        </div>
+      ) : null}
+      {(open || changing) && !moving ? (
         <TableQuestion
           item={item}
           searchedSchemas={searchedSchemas}
@@ -529,21 +720,69 @@ function DatasourceRow({
   );
 }
 
+/** Rename a group: its name also names its folder and its Metric View. */
+function RenameGroup({
+  group,
+  saving,
+  onChoose,
+  onClose,
+}: {
+  group: GroupChoices;
+  saving: boolean;
+  onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(group.displayName);
+  const trimmed = name.trim();
+  return (
+    <form
+      className="group-rename"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (trimmed.length >= 3 && trimmed !== group.displayName)
+          void onChoose({ groupId: group.groupId, rename: trimmed }).then((ok) => ok && onClose());
+      }}
+    >
+      <label>
+        Group name
+        <input
+          value={name}
+          maxLength={60}
+          autoFocus
+          disabled={saving}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <Button size="sm" type="submit" disabled={saving || trimmed.length < 3 || trimmed === group.displayName}>
+        {saving ? 'Saving…' : 'Rename'}
+      </Button>
+      <Button size="sm" type="button" variant="ghost" onClick={onClose}>
+        Cancel
+      </Button>
+      <small>The Metric View is named after the group.</small>
+    </form>
+  );
+}
+
 function GroupCard({
   group,
   editable,
   searchedSchemas,
   saving,
   onChoose,
+  groupOptions,
 }: {
   group: GroupChoices;
   editable: boolean;
   searchedSchemas: string[];
   saving: boolean;
   onChoose: (input: TableChoiceInput) => Promise<boolean>;
+  groupOptions: GroupOption[];
 }) {
   const [expanded, setExpanded] = useState(group.open > 0);
   const [showAll, setShowAll] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const renamed = group.proposedName !== null && group.proposedName !== group.displayName;
   const openRows = group.datasources.filter((item) => item.state === 'confirm' || item.state === 'missing');
   const allLeftOut = group.datasources.length > 0 && group.leftOut === group.datasources.length;
   const open = editable && !group.built;
@@ -584,6 +823,23 @@ function GroupCard({
         </button>
         {open ? (
           <span className="choice-group__actions">
+            {group.isNew ? <small>New group</small> : null}
+            {renamed ? (
+              <>
+                <small>Renamed from {group.proposedName}</small>
+                <button
+                  type="button"
+                  className="table-question__link"
+                  disabled={saving}
+                  onClick={() => void onChoose({ groupId: group.groupId, rename: group.proposedName ?? '' })}
+                >
+                  Undo
+                </button>
+              </>
+            ) : null}
+            <button type="button" className="table-question__link" onClick={() => setRenaming(true)}>
+              Rename
+            </button>
             {group.leftOut ? (
               <button
                 type="button"
@@ -607,6 +863,9 @@ function GroupCard({
           </span>
         ) : null}
       </div>
+      {renaming && open ? (
+        <RenameGroup group={group} saving={saving} onChoose={onChoose} onClose={() => setRenaming(false)} />
+      ) : null}
       {expanded ? (
         <div className="choice-group__rows">
           {[...openRows, ...shownOther].map((item) => (
@@ -617,6 +876,7 @@ function GroupCard({
               searchedSchemas={searchedSchemas}
               saving={saving}
               onChoose={onChoose}
+              otherGroups={groupOptions.filter((option) => option.groupId !== group.groupId)}
             />
           ))}
           {otherRows.length > shownOther.length ? (
@@ -650,15 +910,23 @@ export function TableChoicesPanel({
   approverName: string;
 }) {
   const [showNotMigrated, setShowNotMigrated] = useState(false);
+  const [placing, setPlacing] = useState<string | null>(null);
   const [later, setLater] = useState<{ running?: boolean; started?: StartedBuild[]; error?: string } | null>(null);
   const datasourceCount = view.groups.reduce((total, group) => total + group.datasources.length, 0);
   const buildable = view.buildable;
   const builtCount = view.groups.filter((group) => group.built).length;
+  const leftOutGroups = view.groups.filter(
+    (group) => !group.built && group.datasources.length > 0 && group.leftOut === group.datasources.length
+  ).length;
+  // A datasource moves only to a group not built yet.
+  const groupOptions: GroupOption[] = view.groups
+    .filter((group) => !group.built)
+    .map((group) => ({ groupId: group.groupId, displayName: group.displayName }));
   const lead = view.approved
-    ? `${plural(builtCount, 'group is', 'groups are')} approved and built. ${plural(view.groups.length - builtCount, 'group was', 'groups were')} left out: bring one back, check its tables, and build it here.`
+    ? `${plural(builtCount, 'group is', 'groups are')} approved and built. The others are not built yet: check their datasources and tables, and build them here.`
     : view.open
       ? `We put ${plural(datasourceCount, 'Tableau datasource')} into ${plural(view.groups.length, 'group')} and found their tables. ${plural(view.open, 'question needs', 'questions need')} you; everything else is ready.`
-      : `Every datasource has its tables. Approve to build ${plural(buildable, 'Metric View')}.`;
+      : `Every datasource has its group and tables. Approve to build ${plural(buildable, 'Metric View')}.`;
   return (
     <div className="table-choices">
       <div className="table-choices__intro">
@@ -678,8 +946,24 @@ export function TableChoicesPanel({
           <CircleX className="choice-tile__no" aria-hidden="true" />
           <b>{view.summary.missing}</b> without a table
         </div>
+        {view.summary.unplaced ? (
+          <div className="choice-tile">
+            <AlertCircle className="choice-tile__todo" aria-hidden="true" />
+            <b>{view.summary.unplaced}</b> without a group
+          </div>
+        ) : null}
       </div>
       {error ? <p className="action-decision__error">{error}</p> : null}
+      {view.unplaced.map((item) => (
+        <UnplacedCard
+          key={item.datasourceId}
+          item={item}
+          groups={groupOptions}
+          editable={view.editable}
+          saving={saving}
+          onChoose={onChoose}
+        />
+      ))}
       {view.groups.map((group) => (
         <GroupCard
           key={group.groupId}
@@ -688,6 +972,7 @@ export function TableChoicesPanel({
           searchedSchemas={view.searchedSchemas}
           saving={saving}
           onChoose={onChoose}
+          groupOptions={groupOptions}
         />
       ))}
       {view.notMigrated.length ? (
@@ -702,21 +987,42 @@ export function TableChoicesPanel({
               {showNotMigrated ? '▾' : '▸'}
             </span>
             <h3>Not migrated · {view.notMigrated.length}</h3>
-            <small>Display helpers (menus, notes) and datasources without tables are not in a group.</small>
+            <small>Display helpers (menus, notes) only help a dashboard, so they are not in a group.</small>
           </button>
           {showNotMigrated ? (
             <div className="choice-group__rows">
-              <p className="choice-group__note">
-                To migrate one, add the schema or tables that hold its data to the table list and propose again.
-              </p>
               {view.notMigrated.map((item) => (
                 <div key={item.datasourceId} className="choice-row">
                   <div className="choice-row__line">
                     <div className="choice-row__side">
                       <strong>{item.name}</strong>
                     </div>
-                    <small>{item.reason || 'Not in a group.'}</small>
+                    <small>{item.proposedGroup ? `Helped ${item.proposedGroup}` : 'Not in a group.'}</small>
+                    {view.editable && placing !== item.datasourceId ? (
+                      <span className="choice-row__actions">
+                        <button
+                          type="button"
+                          className="table-question__link"
+                          onClick={() => setPlacing(item.datasourceId)}
+                        >
+                          Put it in a group
+                        </button>
+                      </span>
+                    ) : null}
                   </div>
+                  {placing === item.datasourceId ? (
+                    <div className="table-question">
+                      <h4>Which group does {item.name} belong to?</h4>
+                      <GroupPlacement
+                        item={item}
+                        groups={groupOptions}
+                        saving={saving}
+                        action="Put it here"
+                        onChoose={onChoose}
+                        onCancel={() => setPlacing(null)}
+                      />
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -779,7 +1085,7 @@ export function TableChoicesPanel({
             <strong>
               {view.open
                 ? `Answer ${plural(view.open, 'question')} to approve`
-                : `${plural(view.groups.length - view.groups.filter((group) => group.open).length, 'group')} ready`}
+                : `${plural(buildable, 'group')} to build${leftOutGroups ? ` · ${leftOutGroups} left out` : ''}`}
             </strong>
             <small>Approval is recorded as {approverName}. Approving builds one Metric View per group.</small>
           </p>

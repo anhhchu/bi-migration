@@ -48,6 +48,7 @@ def build_grouping_review(
     run_folder: str | None = None,
     table_mapping_skipped: list[dict[str, Any]] | None = None,
     table_matches: list[dict[str, Any]] | None = None,
+    unplaced_datasources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     handoff = build_handoff(
         workflow_run_id=workflow_run_id,
@@ -70,6 +71,8 @@ def build_grouping_review(
         "table_mapping_skipped": list(table_mapping_skipped or []),
         # Each datasource's Databricks tables and how they were found (table matching).
         "table_matches": list(table_matches or []),
+        # Datasources the proposal did not place well: step 2 asks which group each belongs to.
+        "unplaced_datasources": list(unplaced_datasources or []),
         "migration_job_id": migration_job_id,
         "migration_job_url": migration_job_url,
         "handoff": handoff,
@@ -130,6 +133,21 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         if skipped
         else ""
     )
+    unplaced = review.get("unplaced_datasources") or []
+    unplaced_html = (
+        "<section><h2>Not in a group yet</h2><p class='muted'>Genie Code could not place these datasources. Step 2 "
+        "asks which group each belongs to; the other groups do not wait for them.</p><table><thead><tr>"
+        "<th>Datasource</th><th>File</th><th>Why</th></tr></thead><tbody>"
+        + "".join(
+            f"<tr><td>{escape(str(item.get('datasource_name') or item.get('datasource_id')))}</td>"
+            f"<td>{escape(Path(str(item.get('source_path') or '')).name or '—')}</td>"
+            f"<td>{escape(str(item.get('reason') or ''))}</td></tr>"
+            for item in unplaced
+        )
+        + "</tbody></table></section>"
+        if unplaced
+        else ""
+    )
     matches = review.get("table_matches") or []
     matches_html = (
         "<section><h2>Databricks tables for each datasource</h2><p class='muted'>Found from the table list by column "
@@ -179,7 +197,7 @@ def render_grouping_review_html(review: dict[str, Any]) -> str:
         ".muted{color:#5d6b70}</style>"
         "</head><body><main>"
         f"<p class='eyebrow'>Workflow {escape(review['workflow_run_id'])}</p><h1>Review semantic groups</h1>"
-        f"<p>{escape(review['headline'])}</p>{handoff_html}{skipped_html}{matches_html}{''.join(sections)}"
+        f"<p>{escape(review['headline'])}</p>{handoff_html}{unplaced_html}{skipped_html}{matches_html}{''.join(sections)}"
         f"<section><h2>Excluded UI helpers</h2><table><thead><tr><th>Datasource ID</th><th>Reason</th></tr>"
         f"</thead><tbody>{helper_rows}</tbody></table></section></main></body></html>\n"
     )

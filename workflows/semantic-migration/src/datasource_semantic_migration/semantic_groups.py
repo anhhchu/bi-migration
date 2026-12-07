@@ -294,21 +294,21 @@ def build_grouping_request(
                     "relations",
                     "fields",
                     "calculations",
-                    "target_tables",
-                    "target_schemas",
                 )
             }
             for asset in semantic_assets
         ],
         "deterministic_similarity_evidence": _similarity_edges(semantic_assets),
         "rules": {
-            "business_datasource_definition": "A datasource with one or more approved target tables",
+            "business_datasource_definition": (
+                "A datasource that holds business data: tables, fields, and measures. Grouping reads the Tableau "
+                "definitions only; whether its Databricks tables were found does not matter (step 2 asks for them)"
+            ),
             "helper_datasource_definition": "A navigation, annotation, clipboard, scaffold, or display-only datasource",
             "required_business_membership": "Every business datasource must be a primary member of exactly one group",
             "required_helper_membership": "Every helper must be attached to one group or classified UI_HELPER",
-            "target_compatibility": (
-                "Primary members must share a business domain. Their Databricks tables may sit in different schemas; "
-                "a shared schema is at most a hint"
+            "unsure": (
+                "A datasource you cannot place is left out of the proposal: a person places it in the review"
             ),
             "naming": "Use a concise human-readable business domain name, never an internal Tableau identifier",
         },
@@ -327,47 +327,86 @@ def _load_grouping_proposal(path: str | Path) -> dict[str, Any]:
     return proposal
 
 
-def _validate_grouping_proposal(
-    proposal: dict[str, Any],
-    semantic_assets: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    assets = {asset["datasource_id"]: asset for asset in semantic_assets}
-    business_ids = {asset_id for asset_id, asset in assets.items() if asset["target_tables"]}
-    seen: dict[str, str] = {}
-    validated_groups = []
-    display_names: set[str] = set()
+MINIMUM_CONFIDENCE = 0.65
+PROPOSED_GROUPING_FILE = Path("_internal") / "semantic-groups-proposed.json"
+# What the group files keep of each datasource.
+DATASOURCE_KEYS = ("datasource_id", "datasource_name", "source_path", "document_path", "datasource_ir_path", "metric_ir_path")
 
-    for position, group in enumerate(proposal["groups"], start=1):
+
+def check_grouping_proposal(proposal: dict[str, Any], semantic_assets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep the proposed groups that follow the rules; datasources the proposal did not place well wait for a person.
+
+    Grouping reads the Tableau definitions only: a datasource whose Databricks tables were not found can be a main
+    member, and step 2 asks for its tables. A group that breaks a rule (no readable name, a name used twice, low
+    confidence, BI tools mixed, no main member) is not kept: its datasources are listed for step 2, where a person
+    places them, as are datasources placed twice or not at all. Raises only when no group is left.
+
+    Returns ``groups``, ``unplaced`` (each with a plain ``reason`` and, when there is one, the ``suggested_group``),
+    ``ungrouped`` (display helpers that are not migrated), and ``problems`` (one line each, for the review).
+    """
+    assets = {asset["datasource_id"]: asset for asset in semantic_assets}
+    problems: list[str] = []
+    unplaced: dict[str, dict[str, Any]] = {}
+
+    def place_later(datasource_id: str, reason: str, suggested: str | None = None) -> None:
+        if datasource_id in assets and datasource_id not in unplaced:
+            unplaced[datasource_id] = {
+                "datasource_id": datasource_id,
+                "reason": reason,
+                **({"suggested_group": suggested} if suggested else {}),
+            }
+
+    groups = [group for group in proposal.get("groups") or [] if isinstance(group, dict)]
+    ungrouped_items = [item for item in proposal.get("ungrouped_datasources") or [] if isinstance(item, dict)]
+    places: dict[str, list[str]] = {}
+    for position, group in enumerate(groups, start=1):
+        name = str(group.get("display_name") or "").strip() or f"group {position}"
+        for datasource_id in dict.fromkeys(
+            [*(group.get("member_datasource_ids") or []), *(group.get("helper_datasource_ids") or [])]
+        ):
+            places.setdefault(datasource_id, []).append(name)
+    for item in ungrouped_items:
+        places.setdefault(item.get("datasource_id"), []).append("not migrated")
+    unknown = sorted(str(datasource_id) for datasource_id in set(places) - set(assets))
+    if unknown:
+        problems.append(f"Genie Code named datasources that are not in this migration; they were ignored: {unknown}")
+    twice = {datasource_id for datasource_id, where in places.items() if datasource_id in assets and len(where) > 1}
+    for datasource_id in sorted(twice):
+        place_later(datasource_id, f"Genie Code put it in more than one place: {', '.join(places[datasource_id])}.")
+
+    kept: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for position, group in enumerate(groups, start=1):
         display_name = str(group.get("display_name") or "").strip()
+        usable = lambda key: [  # noqa: E731
+            datasource_id
+            for datasource_id in dict.fromkeys(group.get(key) or [])
+            if datasource_id in assets and datasource_id not in twice
+        ]
+        member_ids = usable("member_datasource_ids")
+        helper_ids = [datasource_id for datasource_id in usable("helper_datasource_ids") if datasource_id not in member_ids]
+        try:
+            confidence = float(group.get("confidence", 0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        problem = None
         if len(display_name) < 3:
-            raise ValueError(f"Grouping proposal group {position} has no readable display_name")
-        display_key = display_name.casefold()
-        if display_key in display_names:
-            raise ValueError(f"Grouping proposal repeats display_name: {display_name}")
-        display_names.add(display_key)
-        confidence = float(group.get("confidence", 0))
-        if confidence < 0.65 or confidence > 1:
-            raise ValueError(f"Grouping proposal group {display_name} has invalid or low confidence: {confidence}")
-        member_ids = list(dict.fromkeys(group.get("member_datasource_ids") or []))
-        helper_ids = list(dict.fromkeys(group.get("helper_datasource_ids") or []))
-        if not member_ids:
-            raise ValueError(f"Grouping proposal group {display_name} has no primary business datasources")
-        unknown_ids = sorted((set(member_ids) | set(helper_ids)) - set(assets))
-        if unknown_ids:
-            raise ValueError(f"Grouping proposal group {display_name} references unknown datasource IDs: {unknown_ids}")
-        non_business = sorted(set(member_ids) - business_ids)
-        if non_business:
-            raise ValueError(f"Grouping proposal group {display_name} uses helpers as primary members: {non_business}")
-        for datasource_id in [*member_ids, *helper_ids]:
-            if datasource_id in seen:
-                raise ValueError(
-                    f"Datasource {datasource_id} appears in both {seen[datasource_id]} and {display_name}"
-                )
-            seen[datasource_id] = display_name
-        source_systems = sorted({assets[datasource_id]["source_system"] for datasource_id in [*member_ids, *helper_ids]})
-        if len(source_systems) > 1:
-            raise ValueError(f"Grouping proposal group {display_name} mixes BI tools: {source_systems}")
-        validated_groups.append(
+            problem = "Genie Code gave its group no readable name."
+        elif display_name.casefold() in names:
+            problem = f"Genie Code proposed two groups named {display_name}."
+        elif not MINIMUM_CONFIDENCE <= confidence <= 1:
+            problem = f"Genie Code was not sure it belongs in {display_name}."
+        elif not member_ids:
+            problem = f"Genie Code's group {display_name} has no main datasource."
+        elif len({assets[datasource_id]["source_system"] for datasource_id in [*member_ids, *helper_ids]}) > 1:
+            problem = f"Genie Code's group {display_name} mixes BI tools."
+        if problem:
+            problems.append(f"{display_name or f'Group {position}'}: {problem}")
+            for datasource_id in [*member_ids, *helper_ids]:
+                place_later(datasource_id, problem, display_name if len(display_name) >= 3 else None)
+            continue
+        names.add(display_name.casefold())
+        kept.append(
             {
                 "display_name": display_name,
                 "domain": str(group.get("domain") or display_name).strip(),
@@ -378,27 +417,176 @@ def _validate_grouping_proposal(
             }
         )
 
-    for item in proposal["ungrouped_datasources"]:
+    ungrouped = []
+    for item in ungrouped_items:
         datasource_id = item.get("datasource_id")
-        if datasource_id not in assets:
-            raise ValueError(f"Ungrouped proposal entry references unknown datasource ID: {datasource_id}")
-        if datasource_id in seen:
-            raise ValueError(f"Datasource {datasource_id} is both grouped and ungrouped")
-        classification = item.get("classification")
-        if classification != "UI_HELPER":
-            raise ValueError(f"Ungrouped datasource {datasource_id} must be classified UI_HELPER")
-        seen[datasource_id] = "UI_HELPER"
+        if datasource_id not in assets or datasource_id in twice:
+            continue
+        if item.get("classification") != "UI_HELPER":
+            place_later(datasource_id, "Genie Code left it out of every group without calling it a display helper.")
+            continue
+        ungrouped.append(
+            {"datasource_id": datasource_id, "classification": "UI_HELPER", "reason": str(item.get("reason") or "")}
+        )
+    placed = {
+        datasource_id
+        for group in kept
+        for datasource_id in [*group["member_datasource_ids"], *group["helper_datasource_ids"]]
+    } | {item["datasource_id"] for item in ungrouped}
+    for datasource_id in sorted(set(assets) - placed - set(unplaced)):
+        place_later(datasource_id, "Genie Code did not place it in a group.")
+    if not kept:
+        raise ValueError(
+            "Genie Code proposed no group that can be built: " + (" | ".join(problems) or "the proposal has no groups")
+        )
+    return {
+        "groups": kept,
+        "unplaced": sorted(unplaced.values(), key=lambda item: str(assets[item["datasource_id"]]["datasource_name"]).casefold()),
+        "ungrouped": ungrouped,
+        "problems": problems,
+    }
 
-    missing_business = sorted(business_ids - set(seen))
-    if missing_business:
-        raise ValueError(f"Grouping proposal omits mapped business datasources: {missing_business}")
-    misplaced_business = sorted(business_ids & {item["datasource_id"] for item in proposal["ungrouped_datasources"]})
-    if misplaced_business:
-        raise ValueError(f"Grouping proposal classifies mapped business datasources as helpers: {misplaced_business}")
-    omitted_helpers = sorted(set(assets) - set(seen))
-    if omitted_helpers:
-        raise ValueError(f"Grouping proposal omits helper datasources: {omitted_helpers}")
-    return validated_groups
+
+def semantic_hash_of(primary_assets: list[dict[str, Any]]) -> tuple[str, list[str]]:
+    """The fingerprint of a group's main datasources and their tables, and those tables."""
+    target_tables = sorted({target for asset in primary_assets for target in asset["target_tables"]})
+    basis = {"datasource_ids": sorted(asset["datasource_id"] for asset in primary_assets), "target_tables": target_tables}
+    return hashlib.sha256(json.dumps(basis, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest(), target_tables
+
+
+def unique_slug(display_name: str, semantic_hash: str, used: set[str]) -> str:
+    """The group's folder name: its name as a slug, made unique with the fingerprint when another group has it."""
+    base_slug = _slug(display_name)
+    slug = base_slug if base_slug not in used else f"{base_slug[:27]}-{semantic_hash[:8]}"
+    used.add(slug)
+    return slug
+
+
+def write_group(
+    *,
+    group: dict[str, Any],
+    assets_by_id: dict[str, dict[str, Any]],
+    mapping: dict[str, Any],
+    run_root: str | Path,
+    slug: str,
+    workflow_run_id: str,
+    candidate_catalog: str,
+    candidate_schema: str,
+) -> dict[str, Any]:
+    """Write one group's folder (mapping subset, manifest, source summary); returns its groups index entry.
+
+    ``group`` has display_name, domain, confidence, rationale, member_datasource_ids, helper_datasource_ids, and
+    ``step2_key``: the key step 2 answers use for it (its Propose folder name, or the key of a group made in step 2).
+    """
+    primary_assets = [assets_by_id[datasource_id] for datasource_id in group["member_datasource_ids"]]
+    helper_assets = [assets_by_id[datasource_id] for datasource_id in group["helper_datasource_ids"]]
+    source_system = primary_assets[0]["source_system"]
+    semantic_hash, target_tables = semantic_hash_of(primary_assets)
+    run_root_path = Path(run_root)
+    group_path = run_root_path / "groups" / slug
+    group_path.mkdir(parents=True, exist_ok=True)
+    group_internal_path = group_path / "_internal"
+    group_internal_path.mkdir(parents=True, exist_ok=True)
+    group_report_path = run_root_path / "reports" / "groups" / slug
+    immutable_mapping_path = group_path / "mapping.yaml"
+    mapping_subset = {
+        "version": "1.0",
+        "table_mappings": [entry for entry in mapping["table_mappings"] if entry["target"]["table"] in target_tables],
+        "relationships": [
+            relationship
+            for relationship in mapping.get("relationships", [])
+            if relationship["left"]["table"] in target_tables and relationship["right"]["table"] in target_tables
+        ],
+    }
+    immutable_mapping_path.write_text(yaml.safe_dump(mapping_subset, sort_keys=False), encoding="utf-8")
+    # One stable name per group: a rerun replaces the view; run history stays in the output Volume.
+    candidate_name = f"{slug.replace('-', '_')}_candidate"
+    candidate_fqn = f"{candidate_catalog}.{candidate_schema}.{candidate_name}"
+    group_manifest = {
+        "schema_version": "1.0",
+        "workflow_run_id": workflow_run_id,
+        "group_id": slug,
+        "display_name": group["display_name"],
+        "source_system": source_system,
+        "domain": group["domain"],
+        "grouping_confidence": group["confidence"],
+        "grouping_rationale": group["rationale"],
+        "semantic_hash": semantic_hash,
+        "group_path": group_path.as_posix(),
+        "internal_path": group_internal_path.as_posix(),
+        "report_path": group_report_path.as_posix(),
+        "candidate_metric_view_fqn": candidate_fqn,
+        "mapping_path": immutable_mapping_path.as_posix(),
+        "target_tables": target_tables,
+        "datasources": [{key: asset[key] for key in DATASOURCE_KEYS} for asset in primary_assets],
+        "supporting_datasources": [{key: asset[key] for key in DATASOURCE_KEYS} for asset in helper_assets],
+        "status": "READY_FOR_PREFLIGHT",
+        "provenance": {"generator": {"name": "datasource-semantic-migration", "version": __version__}},
+    }
+    source_summary = {
+        "schema_version": "1.0",
+        "workflow_run_id": workflow_run_id,
+        "group_id": slug,
+        "display_name": group["display_name"],
+        "domain": group["domain"],
+        "grouping_confidence": group["confidence"],
+        "grouping_rationale": group["rationale"],
+        "semantic_hash": semantic_hash,
+        "source_system": source_system,
+        "datasource_count": len(primary_assets),
+        "supporting_datasource_count": len(helper_assets),
+        "datasources": [
+            {
+                "datasource_id": asset["datasource_id"],
+                "datasource_name": asset["datasource_name"],
+                "source_path": asset["source_path"],
+                "extract_origin": asset["extract_origin"],
+                "relation_count": len(asset["features"]["relations"]),
+                "calculation_count": len(asset["features"]["calculations"]),
+                "field_count": len(asset["features"]["fields"]),
+            }
+            for asset in primary_assets
+        ],
+        "supporting_datasources": [
+            {
+                "datasource_id": asset["datasource_id"],
+                "datasource_name": asset["datasource_name"],
+                "source_path": asset["source_path"],
+                "extract_origin": asset["extract_origin"],
+            }
+            for asset in helper_assets
+        ],
+        "target_tables": target_tables,
+        "grouping_basis": "Genie Code semantic proposal validated against deterministic membership rules",
+    }
+    source_summary_path = write_json_artifact(source_summary, group_internal_path / "source-summary.json")
+    group_manifest_path = write_json_artifact(group_manifest, group_internal_path / "group-manifest.json")
+    return {
+        "group_id": slug,
+        "step2_key": group.get("step2_key") or slug,
+        "display_name": group["display_name"],
+        "source_system": source_system,
+        "group_path": group_path.as_posix(),
+        "internal_path": group_internal_path.as_posix(),
+        "report_path": group_report_path.as_posix(),
+        "group_manifest_path": group_manifest_path.as_posix(),
+        "candidate_metric_view_fqn": candidate_fqn,
+        "source_summary_path": source_summary_path.as_posix(),
+        "status": group_manifest["status"],
+    }
+
+
+def unplaced_entries(unplaced: list[dict[str, Any]], assets_by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Datasources waiting for a person to place them, with the names and files step 2 shows."""
+    return [
+        {
+            **item,
+            "datasource_name": assets_by_id[item["datasource_id"]]["datasource_name"],
+            "source_path": assets_by_id[item["datasource_id"]]["source_path"],
+        }
+        for item in unplaced
+        if item["datasource_id"] in assets_by_id
+    ]
 
 
 def build_semantic_groups(
@@ -420,132 +608,55 @@ def build_semantic_groups(
         inventory=inventory,
     )
     proposal = _load_grouping_proposal(grouping_proposal_path)
-    proposed_groups = _validate_grouping_proposal(proposal, semantic_assets)
+    checked = check_grouping_proposal(proposal, semantic_assets)
     assets_by_id = {asset["datasource_id"]: asset for asset in semantic_assets}
 
-    run_root_path = Path(run_root)
     group_entries = []
     used_slugs: set[str] = set()
-    for proposed_group in sorted(proposed_groups, key=lambda item: item["display_name"].casefold()):
+    ordered = sorted(checked["groups"], key=lambda item: item["display_name"].casefold())
+    for proposed_group in ordered:
         primary_assets = [assets_by_id[datasource_id] for datasource_id in proposed_group["member_datasource_ids"]]
-        helper_assets = [assets_by_id[datasource_id] for datasource_id in proposed_group["helper_datasource_ids"]]
-        assets = [*primary_assets, *helper_assets]
-        source_system = primary_assets[0]["source_system"]
-        fingerprint_basis = {
-            "datasource_ids": sorted(asset["datasource_id"] for asset in primary_assets),
-            "target_tables": sorted({target for asset in primary_assets for target in asset["target_tables"]}),
-        }
-        semantic_hash = hashlib.sha256(
-            json.dumps(fingerprint_basis, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        ).hexdigest()
-        base_slug = _slug(proposed_group["display_name"])
-        group_slug = base_slug
-        if group_slug in used_slugs:
-            group_slug = f"{base_slug[:27]}-{semantic_hash[:8]}"
-        used_slugs.add(group_slug)
-        group_path = run_root_path / "groups" / group_slug
-        group_path.mkdir(parents=True, exist_ok=True)
-        group_internal_path = group_path / "_internal"
-        group_internal_path.mkdir(parents=True, exist_ok=True)
-        group_report_path = run_root_path / "reports" / "groups" / group_slug
-        immutable_mapping_path = group_path / "mapping.yaml"
-        mapping_subset = {
-            "version": "1.0",
-            "table_mappings": [
-                entry
-                for entry in mapping["table_mappings"]
-                if entry["target"]["table"] in fingerprint_basis["target_tables"]
-            ],
-            "relationships": [
-                relationship
-                for relationship in mapping.get("relationships", [])
-                if relationship["left"]["table"] in fingerprint_basis["target_tables"]
-                and relationship["right"]["table"] in fingerprint_basis["target_tables"]
-            ],
-        }
-        immutable_mapping_path.write_text(yaml.safe_dump(mapping_subset, sort_keys=False), encoding="utf-8")
-        # One stable name per group: a rerun replaces the view; run history stays in the output Volume.
-        candidate_name = f"{group_slug.replace('-', '_')}_candidate"
-        candidate_fqn = f"{candidate_catalog}.{candidate_schema}.{candidate_name}"
-        group_manifest = {
-            "schema_version": "1.0",
-            "workflow_run_id": inventory["workflow_run_id"],
-            "group_id": group_slug,
-            "display_name": proposed_group["display_name"],
-            "source_system": source_system,
-            "domain": proposed_group["domain"],
-            "grouping_confidence": proposed_group["confidence"],
-            "grouping_rationale": proposed_group["rationale"],
-            "semantic_hash": semantic_hash,
-            "group_path": group_path.as_posix(),
-            "internal_path": group_internal_path.as_posix(),
-            "report_path": group_report_path.as_posix(),
-            "candidate_metric_view_fqn": candidate_fqn,
-            "mapping_path": immutable_mapping_path.as_posix(),
-            "target_tables": fingerprint_basis["target_tables"],
-            "datasources": [
-                {key: asset[key] for key in ("datasource_id", "datasource_name", "source_path", "document_path", "datasource_ir_path", "metric_ir_path")}
-                for asset in primary_assets
-            ],
-            "supporting_datasources": [
-                {key: asset[key] for key in ("datasource_id", "datasource_name", "source_path", "document_path", "datasource_ir_path", "metric_ir_path")}
-                for asset in helper_assets
-            ],
-            "status": "READY_FOR_PREFLIGHT",
-            "provenance": {"generator": {"name": "datasource-semantic-migration", "version": __version__}},
-        }
-        source_summary = {
-            "schema_version": "1.0",
-            "workflow_run_id": inventory["workflow_run_id"],
-            "group_id": group_slug,
-            "display_name": proposed_group["display_name"],
-            "domain": proposed_group["domain"],
-            "grouping_confidence": proposed_group["confidence"],
-            "grouping_rationale": proposed_group["rationale"],
-            "semantic_hash": semantic_hash,
-            "source_system": source_system,
-            "datasource_count": len(primary_assets),
-            "supporting_datasource_count": len(helper_assets),
-            "datasources": [
-                {
-                    "datasource_id": asset["datasource_id"],
-                    "datasource_name": asset["datasource_name"],
-                    "source_path": asset["source_path"],
-                    "extract_origin": asset["extract_origin"],
-                    "relation_count": len(asset["features"]["relations"]),
-                    "calculation_count": len(asset["features"]["calculations"]),
-                    "field_count": len(asset["features"]["fields"]),
-                }
-                for asset in primary_assets
-            ],
-            "supporting_datasources": [
-                {
-                    "datasource_id": asset["datasource_id"],
-                    "datasource_name": asset["datasource_name"],
-                    "source_path": asset["source_path"],
-                    "extract_origin": asset["extract_origin"],
-                }
-                for asset in helper_assets
-            ],
-            "target_tables": fingerprint_basis["target_tables"],
-            "grouping_basis": "Genie Code semantic proposal validated against deterministic mapping and membership rules",
-        }
-        source_summary_path = write_json_artifact(source_summary, group_internal_path / "source-summary.json")
-        group_manifest_path = write_json_artifact(group_manifest, group_internal_path / "group-manifest.json")
+        slug = unique_slug(proposed_group["display_name"], semantic_hash_of(primary_assets)[0], used_slugs)
         group_entries.append(
-            {
-                "group_id": group_slug,
-                "display_name": proposed_group["display_name"],
-                "source_system": source_system,
-                "group_path": group_path.as_posix(),
-                "internal_path": group_internal_path.as_posix(),
-                "report_path": group_report_path.as_posix(),
-                "group_manifest_path": group_manifest_path.as_posix(),
-                "candidate_metric_view_fqn": candidate_fqn,
-                "source_summary_path": source_summary_path.as_posix(),
-                "status": group_manifest["status"],
-            }
+            write_group(
+                group={**proposed_group, "step2_key": slug},
+                assets_by_id=assets_by_id,
+                mapping=mapping,
+                run_root=run_root,
+                slug=slug,
+                workflow_run_id=inventory["workflow_run_id"],
+                candidate_catalog=candidate_catalog,
+                candidate_schema=candidate_schema,
+            )
         )
+    # Propose's grouping as it was: step 2 works out the groups people see from it and their answers.
+    write_json_artifact(
+        {
+            "schema_version": "1.0",
+            "groups": [
+                {
+                    "key": entry["group_id"],
+                    "display_name": group["display_name"],
+                    "domain": group["domain"],
+                    "confidence": group["confidence"],
+                    "rationale": group["rationale"],
+                    "members": group["member_datasource_ids"],
+                    "helpers": group["helper_datasource_ids"],
+                }
+                for entry, group in zip(group_entries, ordered)
+            ],
+            "unplaced": checked["unplaced"],
+            "ungrouped": checked["ungrouped"],
+            "datasources": {
+                asset["datasource_id"]: {
+                    **{key: asset[key] for key in DATASOURCE_KEYS},
+                    "source_system": asset["source_system"],
+                }
+                for asset in semantic_assets
+            },
+        },
+        Path(run_root) / PROPOSED_GROUPING_FILE,
+    )
     return {
         "schema_version": "1.0",
         "workflow_run_id": inventory["workflow_run_id"],
@@ -553,13 +664,17 @@ def build_semantic_groups(
         "status": "COMPLETE",
         "grouping_proposal_path": Path(grouping_proposal_path).as_posix(),
         "groups": group_entries,
-        "ungrouped_datasources": proposal["ungrouped_datasources"],
+        "ungrouped_datasources": checked["ungrouped"],
+        # Datasources the proposal did not place well: step 2 asks which group each belongs to.
+        "unplaced_datasources": unplaced_entries(checked["unplaced"], assets_by_id),
+        "grouping_problems": checked["problems"],
         "summary": {
             "datasource_count": len(semantic_assets),
             "semantic_group_count": len(group_entries),
             "ready_group_count": len(group_entries),
             "blocked_group_count": 0,
-            "excluded_helper_count": len(proposal["ungrouped_datasources"]),
+            "excluded_helper_count": len(checked["ungrouped"]),
+            "unplaced_datasource_count": len(checked["unplaced"]),
         },
         "provenance": {"generator": {"name": "datasource-semantic-migration", "version": __version__}},
     }

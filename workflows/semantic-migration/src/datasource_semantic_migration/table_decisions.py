@@ -63,6 +63,7 @@ def apply_table_decisions(
     catalog: Any,
     normalized_mapping: dict[str, Any] | None = None,
     only_group: str | None = None,
+    skip_groups: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Rewrite each group's mapping, manifest, and source summary for the saved answers; returns what changed.
 
@@ -70,12 +71,13 @@ def apply_table_decisions(
     undone, with its rows from the run's ``normalized_mapping``: a group left out at approval can be built later.
     ``catalog`` is a ``unity_catalog.UnityCatalog``: it reads each chosen table's columns, to pair it with a Tableau
     table. A group with no datasource left gets the status ``LEFT_OUT``; one brought back is ready again.
-    ``only_group`` applies the answers to one group (the build of one group).
+    ``only_group`` applies the answers to one group (the build of one group); ``skip_groups`` (group IDs) are left
+    as they are: groups built already, whose mapping step 3 may have changed since.
     """
     answers = decisions.get("datasources") or {}
     applied: list[dict[str, Any]] = []
     for group in groups_index.get("groups") or []:
-        if only_group and group["group_id"] != only_group:
+        if (only_group and group["group_id"] != only_group) or group["group_id"] in skip_groups:
             continue
         manifest_path = Path(group["group_manifest_path"])
         manifest = _read_json(manifest_path)
@@ -167,6 +169,34 @@ def apply_table_decisions(
         "applied": applied,
         "left_out_groups": [group["display_name"] for group in groups_index.get("groups") or [] if group["status"] == LEFT_OUT],
     }
+
+
+def datasources_without_tables(
+    groups_index: dict[str, Any], decisions: dict[str, Any], group_ids: set[str] | None = None
+) -> list[str]:
+    """Main datasources of the groups to build whose tables are not settled: none found, or a close call.
+
+    Grouping reads Tableau only, so a datasource without Databricks tables can be a main member; step 2 asks for
+    them, and the build stops here when it was started without the answers (the same rule as the App's approve).
+    Runs proposed before table matching have no matches: there is nothing to check.
+    """
+    matches = {match["datasource_id"]: match for match in groups_index.get("table_matches") or []}
+    if not matches:
+        return []
+    answers = decisions.get("datasources") or {}
+    missing = []
+    for group in groups_index.get("groups") or []:
+        if group_ids is not None and group["group_id"] not in group_ids:
+            continue
+        for member in _read_json(group["group_manifest_path"]).get("datasources") or []:
+            answer = answers.get(member["datasource_id"]) or {}
+            match = matches.get(member["datasource_id"]) or {}
+            if answer.get("left_out") or answer.get("tables"):
+                continue
+            if match.get("outcome") != "needs_choice" and (match.get("tables") or match.get("detailed_mapping_tables")):
+                continue
+            missing.append(f"{member['datasource_name']} ({group['display_name']})")
+    return missing
 
 
 def load_normalized_mapping(run_root: str | Path) -> dict[str, Any] | None:

@@ -189,9 +189,9 @@ The proposal Job:
 
 - inventories and deduplicates TDS, TDSX, TWB, and TWBX files, taking each workbook's datasources apart;
 - parses Datasource IR and Metric IR in batches;
-- asks Genie Code for readable semantic domains;
-- validates membership, confidence, helper classification, and target compatibility;
-- writes `reports/semantic-grouping-review.{json,html}`;
+- asks Genie Code for readable semantic domains, from the Tableau definitions only (a datasource whose Databricks tables were not found stays in its group; step 2 asks for its tables);
+- keeps the groups that follow the rules (a readable name used once, confidence, one BI tool, a main datasource); a datasource in a broken group, placed twice, or not placed is listed for step 2, which asks which group it belongs to. The Job fails only when no group is left;
+- writes `reports/semantic-grouping-review.{json,html}` and Propose's grouping as it was (`_internal/semantic-groups-proposed.json`);
 - stops with `GROUPING_REVIEW_REQUIRED` before creating Metric Views.
 
 ### 2. Review and migrate
@@ -219,7 +219,9 @@ How the Job chooses a proposal:
 
 The approver is recorded as `approved_by` when provided (the App sends the signed-in user); otherwise the Job records the user who started the run.
 
-The migration Job records the approver, launches one child Job per readable semantic group, and refreshes the run-level report.
+The migration Job records the approver, applies the step 2 answers in `decisions/grouping-and-tables.json` (datasources moved to another group or a new one and groups renamed, then each datasource's tables or leaving it out), launches one child Job per readable semantic group, and refreshes the run-level report. A changed group gets its folder, mapping, and Metric View name written again from its name; a datasource still without tables stops the run with its name.
+
+After the first approval, groups not built (left out, brought back, or made in step 2 since) are built with `build_groups=<group key>,…`: the App passes their keys. Groups built already never change; they wait as `NOT_BUILT` when not chosen.
 
 ### 3. Rerun repair only
 

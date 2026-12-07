@@ -9,9 +9,10 @@ import pytest
 from datasource_semantic_migration.artifacts import sha256_file
 from datasource_semantic_migration.sources.tableau.metric_compiler import compile_metric_ir
 from datasource_semantic_migration.semantic_groups import (
+    PROPOSED_GROUPING_FILE,
     _mapping_targets,
+    check_grouping_proposal,
     _relation_name,
-    _validate_grouping_proposal,
     build_grouping_request,
     build_semantic_groups,
     semantic_features,
@@ -133,7 +134,8 @@ def test_build_semantic_groups_writes_readable_group_contract(tmp_path):
     )
 
     assert request["status"] == "READY_FOR_GENIE"
-    assert request["datasources"][0]["target_tables"]
+    # Grouping reads Tableau only: the Databricks tables are not in the request.
+    assert "target_tables" not in request["datasources"][0]
 
     result = build_semantic_groups(
         inventory=inventory,
@@ -152,9 +154,10 @@ def test_build_semantic_groups_writes_readable_group_contract(tmp_path):
         "ready_group_count": 1,
         "blocked_group_count": 0,
         "excluded_helper_count": 0,
+        "unplaced_datasource_count": 0,
     }
     group = result["groups"][0]
-    assert group["group_id"] == "superstore"
+    assert group["group_id"] == group["step2_key"] == "superstore"
     assert group["display_name"] == "Superstore"
     assert Path(group["internal_path"]).name == "_internal"
     assert group["report_path"].endswith("/reports/groups/superstore")
@@ -170,6 +173,19 @@ def test_build_semantic_groups_writes_readable_group_contract(tmp_path):
         and relationship["right"]["table"] in manifest["target_tables"]
         for relationship in immutable_mapping["relationships"]
     )
+    proposed = json.loads((tmp_path / "run" / PROPOSED_GROUPING_FILE).read_text(encoding="utf-8"))
+    assert proposed["groups"] == [
+        {
+            "key": "superstore",
+            "display_name": "Superstore",
+            "domain": "Retail sales",
+            "confidence": 0.99,
+            "rationale": "Shared Superstore sales model",
+            "members": [datasource_ir["datasource_id"]],
+            "helpers": [],
+        }
+    ]
+    assert proposed["datasources"][datasource_ir["datasource_id"]]["datasource_name"] == datasource_ir["datasource_name"]
 
 
 def test_grouping_request_preserves_approved_business_context(tmp_path):
@@ -197,43 +213,86 @@ def test_grouping_request_preserves_approved_business_context(tmp_path):
     assert request["datasources"][0]["mapping_display_names"] == ["Orders"]
 
 
-def test_grouping_proposal_rejects_group_that_mixes_bi_tools():
-    assets = [
-        {"datasource_id": "sales-tableau", "source_system": "tableau", "target_tables": ["main.sales.orders"], "target_schemas": ["sales"]},
-        {"datasource_id": "sales-powerbi", "source_system": "powerbi", "target_tables": ["main.sales.orders"], "target_schemas": ["sales"]},
-    ]
-    proposal = {
-        "groups": [
-            {
-                "display_name": "Sales",
-                "member_datasource_ids": ["sales-tableau", "sales-powerbi"],
-                "helper_datasource_ids": [],
-                "confidence": 0.9,
-            }
-        ],
-        "ungrouped_datasources": [],
+def asset(datasource_id, *, tables=("main.sales.orders",), source_system="tableau", name=None):
+    return {
+        "datasource_id": datasource_id,
+        "datasource_name": name or datasource_id.title(),
+        "source_system": source_system,
+        "target_tables": list(tables),
     }
-    with pytest.raises(ValueError, match="mixes BI tools"):
-        _validate_grouping_proposal(proposal, assets)
+
+
+def group(name, members, helpers=(), confidence=0.9):
+    return {
+        "display_name": name,
+        "member_datasource_ids": list(members),
+        "helper_datasource_ids": list(helpers),
+        "confidence": confidence,
+    }
+
+
+def test_a_proposal_with_no_usable_group_stops_the_job():
+    assets = [asset("sales-tableau"), asset("sales-powerbi", source_system="powerbi")]
+    proposal = {"groups": [group("Sales", ["sales-tableau", "sales-powerbi"])], "ungrouped_datasources": []}
+
+    with pytest.raises(ValueError, match="no group that can be built.*mixes BI tools"):
+        check_grouping_proposal(proposal, assets)
 
 
 def test_grouping_proposal_accepts_members_whose_tables_sit_in_different_schemas():
-    assets = [
-        {"datasource_id": "orders", "source_system": "tableau", "target_tables": ["main.sales.orders"], "target_schemas": ["sales"]},
-        {"datasource_id": "customers", "source_system": "tableau", "target_tables": ["main.crm.customers"], "target_schemas": ["crm"]},
-    ]
+    assets = [asset("orders", tables=["main.sales.orders"]), asset("customers", tables=["main.crm.customers"])]
+    proposal = {"groups": [group("Sales", ["orders", "customers"])], "ungrouped_datasources": []}
+
+    checked = check_grouping_proposal(proposal, assets)
+
+    assert [item["member_datasource_ids"] for item in checked["groups"]] == [["orders", "customers"]]
+    assert checked["unplaced"] == [] and checked["problems"] == []
+
+
+def test_a_datasource_without_tables_can_be_a_main_member():
+    assets = [asset("orders"), asset("returns", tables=())]
+    proposal = {"groups": [group("Sales", ["orders", "returns"])], "ungrouped_datasources": []}
+
+    checked = check_grouping_proposal(proposal, assets)
+
+    assert checked["groups"][0]["member_datasource_ids"] == ["orders", "returns"]
+
+
+def test_a_broken_group_waits_for_a_person_and_the_valid_groups_are_kept():
+    assets = [asset("orders"), asset("visits"), asset("menu", tables=()), asset("hr")]
     proposal = {
         "groups": [
-            {
-                "display_name": "Sales",
-                "member_datasource_ids": ["orders", "customers"],
-                "helper_datasource_ids": [],
-                "confidence": 0.9,
-            }
+            group("Sales", ["orders"]),
+            group("Store visits", ["visits"], helpers=["menu"], confidence=0.4),
+            group("Sales", ["hr"]),
         ],
         "ungrouped_datasources": [],
     }
 
-    groups = _validate_grouping_proposal(proposal, assets)
+    checked = check_grouping_proposal(proposal, assets)
 
-    assert [group["member_datasource_ids"] for group in groups] == [["orders", "customers"]]
+    assert [item["display_name"] for item in checked["groups"]] == ["Sales"]
+    assert {item["datasource_id"]: (item["reason"], item.get("suggested_group")) for item in checked["unplaced"]} == {
+        "visits": ("Genie Code was not sure it belongs in Store visits.", "Store visits"),
+        "menu": ("Genie Code was not sure it belongs in Store visits.", "Store visits"),
+        "hr": ("Genie Code proposed two groups named Sales.", "Sales"),
+    }
+    assert len(checked["problems"]) == 2
+
+
+def test_a_datasource_placed_twice_or_not_at_all_waits_for_a_person():
+    assets = [asset("orders"), asset("returns"), asset("targets"), asset("notes", tables=())]
+    proposal = {
+        "groups": [group("Sales", ["orders", "returns"]), group("Finance", ["returns", "targets"])],
+        "ungrouped_datasources": [{"datasource_id": "ghost", "classification": "UI_HELPER", "reason": "x"}],
+    }
+
+    checked = check_grouping_proposal(proposal, assets)
+
+    assert [item["member_datasource_ids"] for item in checked["groups"]] == [["orders"], ["targets"]]
+    reasons = {item["datasource_id"]: item["reason"] for item in checked["unplaced"]}
+    assert reasons == {
+        "returns": "Genie Code put it in more than one place: Sales, Finance.",
+        "notes": "Genie Code did not place it in a group.",
+    }
+    assert any("not in this migration" in problem for problem in checked["problems"])

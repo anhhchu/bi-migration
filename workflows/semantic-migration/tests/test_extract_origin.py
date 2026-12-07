@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from datasource_semantic_migration.artifacts import sha256_file
-from datasource_semantic_migration.semantic_groups import build_grouping_request
+from datasource_semantic_migration.semantic_groups import _semantic_assets, load_table_mapping
 from datasource_semantic_migration.sources.tableau.extract_origin import extract_origin
 from datasource_semantic_migration.sources.tableau.metric_compiler import compile_metric_ir
 from datasource_semantic_migration.sources.tableau.parser import parse_tableau_datasource
@@ -90,13 +90,15 @@ def _request(tmp_path: Path, irs: list[dict], mapping: dict) -> dict:
         metric_entries.append({"datasource_id": ir["datasource_id"], "output_path": metric_path.as_posix()})
     mapping_path = tmp_path / "table-mapping.yaml"
     mapping_path.write_text(yaml.safe_dump(mapping), encoding="utf-8")
-    return build_grouping_request(
-        inventory={"workflow_run_id": "run", "assets": []},
-        datasource_ir_index={"datasources": datasource_entries},
-        metric_ir_index={"datasources": metric_entries},
-        mapping_path=mapping_path,
-        grouping_result_path=tmp_path / "proposal.json",
-    )
+    # Each datasource's mapped tables, as grouping and the group build read them (grouping does not use them).
+    return {
+        "datasources": _semantic_assets(
+            datasource_ir_index={"datasources": datasource_entries},
+            metric_ir_index={"datasources": metric_entries},
+            mapping=load_table_mapping(mapping_path),
+            inventory={"workflow_run_id": "run", "assets": []},
+        )
+    }
 
 
 def test_one_extract_row_for_different_extracts_stops_with_a_clear_message(tmp_path):

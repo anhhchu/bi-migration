@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTableChoices,
   choiceState,
+  effectiveGroups,
+  proposedGroups,
+  withNewGroup,
+  withoutPlacement,
+  withPlacement,
+  withRename,
   parseTableDecisions,
   tableChoiceSchema,
   withColumnDetail,
@@ -64,7 +70,7 @@ describe('table choices', () => {
       file: 'Ops.twbx',
       tables: ['main.logistics.shipments'],
     });
-    expect(view.summary).toEqual({ ready: 1, confirm: 1, missing: 0, leftOut: 0 });
+    expect(view.summary).toEqual({ ready: 1, confirm: 1, missing: 0, leftOut: 0, unplaced: 0 });
     expect(view.notMigrated.map((item) => item.name)).toEqual(['Menu']);
     expect(view.settled).toBe(false);
   });
@@ -110,6 +116,7 @@ describe('table choices', () => {
       confirm: 0,
       missing: 0,
       leftOut: 1,
+      unplaced: 0,
     });
     expect(choiceState({ outcome: 'given', tables: [], detailed_mapping_tables: ['orders'] }, null)).toBe('ready');
     expect(choiceState({ outcome: 'found', tables: [] }, null)).toBe('missing');
@@ -188,6 +195,108 @@ describe('after a first approval', () => {
       decisions: withGroupChoice(decisions, ['ds-shipments'], { reset: true }, 'a', 'c'),
       builtGroupIds: new Set(['sales']),
     });
-    expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0 });
+    expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0, unplaced: 0 });
+  });
+});
+
+describe('group answers in step 2', () => {
+  const visits = {
+    datasource_id: 'ds-visits',
+    datasource_name: 'Store visits',
+    source_path: '/Volumes/a/b/c/Ops.twbx',
+  };
+  const withVisits: TableMatch[] = [
+    ...matches,
+    { datasource_id: 'ds-visits', datasource_name: 'Store visits', outcome: 'not_found', tables: [] },
+  ];
+  const unplaced = [{ ...visits, reason: 'Genie Code did not place it in a group.', suggested_group: 'Logistics' }];
+
+  it('asks where a datasource the proposal could not place belongs, and placing it settles that', () => {
+    const asked = buildTableChoices({ groups, unplaced, matches: withVisits, decisions: parseTableDecisions(null) });
+    expect(asked.unplaced).toMatchObject([{ name: 'Store visits', state: 'unplaced', suggestedGroup: 'Logistics' }]);
+    expect(asked.summary.unplaced).toBe(1);
+    expect(asked.open).toBe(2);
+
+    const placed = withPlacement(parseTableDecisions(null), 'ds-visits', 'logistics', 'a', 'b');
+    const view = buildTableChoices({ groups, unplaced, matches: withVisits, decisions: placed });
+    expect(view.unplaced).toEqual([]);
+    // In its group it needs tables now: grouping does not depend on them, step 2 asks for them.
+    expect(
+      view.groups
+        .find((group) => group.groupId === 'logistics')
+        ?.datasources.map((item) => [item.name, item.state, item.moved])
+    ).toEqual([
+      ['Shipments', 'confirm', false],
+      ['Store visits', 'missing', true],
+    ]);
+    const leftOut = withTableChoice(parseTableDecisions(null), { datasourceId: 'ds-visits', leftOut: true }, 'a', 'b');
+    expect(buildTableChoices({ groups, unplaced, matches: withVisits, decisions: leftOut }).unplaced[0].state).toBe(
+      'left_out'
+    );
+  });
+
+  it('moves a datasource to its own group, renames groups, and undo brings it back', () => {
+    const made = withNewGroup(parseTableDecisions(null), 'ds-orders', 'Order history', 'new-1', 'a', 'b');
+    const renamed = withRename(made, 'logistics', 'Shipping', 'Logistics', 'a', 'c');
+    const view = buildTableChoices({ groups, matches, decisions: renamed });
+
+    expect(view.groups.map((group) => [group.groupId, group.displayName, group.isNew])).toEqual([
+      ['logistics', 'Shipping', false],
+      ['new-1', 'Order history', true],
+    ]);
+    expect(view.groups[1].datasources[0]).toMatchObject({ name: 'Orders', moved: true, proposedGroup: 'Sales' });
+    // Sales had only Orders: the group is dropped until Orders comes back.
+    const undone = withoutPlacement(renamed, 'ds-orders');
+    expect(undone.groups).toEqual({ logistics: { display_name: 'Shipping', decided_by: 'a', decided_at: 'c' } });
+    expect(buildTableChoices({ groups, matches, decisions: undone }).groups.map((group) => group.displayName)).toEqual([
+      'Shipping',
+      'Sales',
+    ]);
+    // Its Propose name again removes the rename.
+    expect(withRename(undone, 'logistics', 'Logistics', 'Logistics', 'a', 'd').groups).toEqual({});
+  });
+
+  it('works out the same groups as the migration Job for the same answers', () => {
+    // The case of test_group_decisions.test_effective_groups_follow_moves_new_groups_and_names.
+    const proposed = proposedGroups(
+      {
+        groups: [
+          { key: 'sales', display_name: 'Sales', members: ['orders', 'returns'], helpers: ['menu'] },
+          { key: 'finance', display_name: 'Finance', members: ['targets'], helpers: [] },
+        ],
+        unplaced: [{ datasource_id: 'visits', reason: 'x' }],
+      },
+      new Map()
+    );
+    const result = effectiveGroups(proposed.groups, proposed.unplaced, {
+      schema_version: '1.0',
+      datasources: {},
+      placements: { returns: { group: 'new-1' }, visits: { group: 'sales' }, targets: { group: 'gone' } },
+      groups: { 'new-1': { display_name: 'Returns', new: true }, finance: { display_name: 'Plan and budget' } },
+    });
+
+    expect(
+      result.groups.map((group) => [
+        group.groupId,
+        group.displayName,
+        group.datasources.map((item) => item.datasource_id),
+        group.supporting.map((item) => item.datasource_id),
+      ])
+    ).toEqual([
+      ['sales', 'Sales', ['orders', 'visits'], ['menu']],
+      ['finance', 'Plan and budget', ['targets'], []],
+      ['new-1', 'Returns', ['returns'], []],
+    ]);
+    expect(result.unplaced).toEqual([]);
+  });
+
+  it('accepts a move, a new group, or a rename, each on its own', () => {
+    expect(tableChoiceSchema.safeParse({ datasourceId: 'x', moveTo: 'sales' }).success).toBe(true);
+    expect(tableChoiceSchema.safeParse({ datasourceId: 'x', newGroup: 'Store visits' }).success).toBe(true);
+    expect(tableChoiceSchema.safeParse({ groupId: 'sales', rename: 'Retail sales' }).success).toBe(true);
+    expect(tableChoiceSchema.safeParse({ datasourceId: 'x', rename: 'Retail sales' }).success).toBe(false);
+    expect(tableChoiceSchema.safeParse({ groupId: 'sales', moveTo: 'finance' }).success).toBe(false);
+    expect(tableChoiceSchema.safeParse({ groupId: 'sales', rename: '--' }).success).toBe(false);
+    expect(tableChoiceSchema.safeParse({ datasourceId: 'x', moveTo: 'sales', leftOut: true }).success).toBe(false);
   });
 });

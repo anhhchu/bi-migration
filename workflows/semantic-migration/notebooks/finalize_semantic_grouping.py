@@ -33,6 +33,7 @@ review = build_grouping_review(
     run_folder=Path(manifest["runtime"]["run_root"]).name,
     table_mapping_skipped=groups_index.get("table_mapping_skipped"),
     table_matches=groups_index.get("table_matches"),
+    unplaced_datasources=groups_index.get("unplaced_datasources"),
 )
 reports_path = Path(manifest["runtime"]["reports_path"])
 review_path = write_json_artifact(review, reports_path / "semantic-grouping-review.json")

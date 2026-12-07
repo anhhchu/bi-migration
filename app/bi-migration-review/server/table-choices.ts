@@ -1,14 +1,20 @@
 /**
- * Step 2 "Check and approve": each datasource's Databricks tables, what still needs a person, and their answers.
+ * Step 2 "Check and approve": the groups, each datasource's Databricks tables, what still needs a person, and their
+ * answers.
  *
- * The Propose run finds each datasource's tables (the groups index's `table_matches`). A person confirms a close
- * call, changes a datasource's tables, or leaves it out; answers are saved in the run folder as
- * `decisions/grouping-and-tables.json`, and the migration Job applies them before it builds anything
- * (table_decisions.py). Approve is allowed once every datasource of a group has tables or is left out.
+ * The Propose run groups the datasources from their Tableau definitions and finds each one's tables (the groups
+ * index's `table_matches`). A person moves a datasource to another group or its own, renames a group, places a
+ * datasource the proposal could not place, confirms a close call, changes a datasource's tables, or leaves it out.
+ * Answers are saved in the run folder as `decisions/grouping-and-tables.json`, and the migration Job applies them
+ * before it builds anything (group_decisions.py, table_decisions.py): the groups here are worked out from Propose's
+ * grouping and the answers the same way there. Approve is allowed once every datasource is in a group with tables,
+ * or left out.
  */
 import { z } from 'zod';
 
 export const TABLE_DECISIONS_FILE = 'decisions/grouping-and-tables.json';
+// Groups not built after the first approval: left out, or waiting for a later Approve and build.
+export const NOT_BUILT_STATUSES = new Set(['LEFT_OUT', 'NOT_BUILT']);
 
 export type MatchOutcome = 'given' | 'found' | 'needs_choice' | 'not_found';
 export type TableEvidence = {
@@ -37,17 +43,32 @@ export type TableMatch = {
   reason?: string;
 };
 export type TableDecision = { tables?: string[]; left_out?: boolean; decided_by?: string; decided_at?: string };
-export type TableDecisions = { schema_version: string; datasources: Record<string, TableDecision> };
+// A datasource placed in another group (a group key: its Propose folder name, or new-… for a group made here).
+export type Placement = { group: string; decided_by?: string; decided_at?: string };
+// A group renamed, or made in step 2 (new).
+export type GroupAnswer = { display_name: string; new?: boolean; decided_by?: string; decided_at?: string };
+export type TableDecisions = {
+  schema_version: string;
+  datasources: Record<string, TableDecision>;
+  placements?: Record<string, Placement>;
+  groups?: Record<string, GroupAnswer>;
+};
 export type GroupMember = { datasource_id: string; datasource_name: string; source_path?: string };
+/** A group as Propose made it: `groupId` is its key, which answers use. */
 export type ProposedGroup = {
   groupId: string;
   displayName: string;
   datasources: GroupMember[];
   supporting: GroupMember[];
 };
+/** A datasource the proposal could not place: step 2 asks which group it belongs to. */
+export type UnplacedMember = GroupMember & { reason?: string; suggested_group?: string };
 
-/** ready: has tables; confirm: a close call to confirm; missing: no tables; left_out: not migrated. */
-export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out';
+/**
+ * ready: has tables; confirm: a close call to confirm; missing: no tables; left_out: not migrated; unplaced: not in
+ * a group yet.
+ */
+export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out' | 'unplaced';
 export type DatasourceChoice = {
   datasourceId: string;
   name: string;
@@ -66,10 +87,19 @@ export type DatasourceChoice = {
   // The tables the migration builds from: the person's answer, or what the Propose run found.
   tables: string[];
   state: ChoiceState;
+  // Placed here by a person; the group Propose gave it (null: none).
+  moved: boolean;
+  proposedGroup: string | null;
+  // Not in a group yet: why, and the group Genie Code meant, when there is one.
+  placeReason?: string;
+  suggestedGroup?: string;
 };
 export type GroupChoices = {
   groupId: string;
   displayName: string;
+  // The name Propose gave it (null: made in step 2).
+  proposedName: string | null;
+  isNew: boolean;
   datasources: DatasourceChoice[];
   helperCount: number;
   open: number;
@@ -81,8 +111,10 @@ export type GroupChoices = {
 };
 export type TableChoicesView = {
   groups: GroupChoices[];
+  // Datasources the proposal could not place, until placed (left out ones stay, with Undo).
+  unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
-  summary: { ready: number; confirm: number; missing: number; leftOut: number };
+  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number };
   open: number;
   settled: boolean;
   // Groups the next approval builds: not built yet, with a datasource that has tables.
@@ -95,7 +127,17 @@ const fullTableName = z
   .trim()
   .regex(/^[^.\s]+\.[^.\s]+\.[^.\s]+$/, 'Enter a full table name, catalog.schema.table.');
 
-/** One answer: a datasource's tables, leaving it (or a whole group) out, or undoing that. */
+const groupName = z
+  .string()
+  .trim()
+  .min(3, 'A group name needs at least 3 characters.')
+  .max(60, 'A group name can have at most 60 characters.')
+  .refine((value) => /[a-z0-9]/i.test(value), 'A group name needs a letter or a digit.');
+
+/**
+ * One answer: a datasource's tables, leaving it (or a whole group) out, or undoing that; moving a datasource to
+ * another group or a new one, or undoing the move; renaming a group.
+ */
 export const tableChoiceSchema = z
   .object({
     datasourceId: z.string().min(1).max(200).optional(),
@@ -103,22 +145,44 @@ export const tableChoiceSchema = z
     tables: z.array(fullTableName).min(1).max(20).optional(),
     leftOut: z.literal(true).optional(),
     reset: z.literal(true).optional(),
+    moveTo: z.string().min(1).max(200).optional(),
+    newGroup: groupName.optional(),
+    resetPlacement: z.literal(true).optional(),
+    rename: groupName.optional(),
   })
-  .refine((value) => [value.tables, value.leftOut, value.reset].filter((item) => item !== undefined).length === 1, {
-    message: 'Choose tables, leave the datasource out, or undo the answer.',
-  })
+  .refine(
+    (value) =>
+      [
+        value.tables,
+        value.leftOut,
+        value.reset,
+        value.moveTo,
+        value.newGroup,
+        value.resetPlacement,
+        value.rename,
+      ].filter((item) => item !== undefined).length === 1,
+    { message: 'Give one answer at a time.' }
+  )
   .refine((value) => Boolean(value.datasourceId) !== Boolean(value.groupId), {
     message: 'Answer for one datasource or one group.',
   })
-  .refine((value) => !value.groupId || !value.tables, {
-    message: 'A whole group can only be left out or brought back.',
+  .refine((value) => !value.groupId || value.leftOut || value.reset || value.rename !== undefined, {
+    message: 'A whole group can only be left out, brought back, or renamed.',
+  })
+  .refine((value) => !value.datasourceId || value.rename === undefined, {
+    message: 'Rename a group, not a datasource.',
   });
 export type TableChoiceInput = z.infer<typeof tableChoiceSchema>;
 
 export function parseTableDecisions(contents: string | null): TableDecisions {
   if (!contents) return { schema_version: '1.0', datasources: {} };
   const parsed = JSON.parse(contents) as Partial<TableDecisions>;
-  return { schema_version: parsed.schema_version ?? '1.0', datasources: parsed.datasources ?? {} };
+  return {
+    schema_version: parsed.schema_version ?? '1.0',
+    datasources: parsed.datasources ?? {},
+    ...(parsed.placements ? { placements: parsed.placements } : {}),
+    ...(parsed.groups ? { groups: parsed.groups } : {}),
+  };
 }
 
 /** The decisions document with one answer recorded (or removed, for undo), with who and when. */
@@ -138,7 +202,7 @@ export function withTableChoice(
       decided_by: decidedBy,
       decided_at: decidedAt,
     };
-  return { schema_version: document.schema_version || '1.0', datasources };
+  return { ...document, schema_version: document.schema_version || '1.0', datasources };
 }
 
 /**
@@ -158,7 +222,134 @@ export function withGroupChoice(
       datasources[datasourceId] = { left_out: true, decided_by: decidedBy, decided_at: decidedAt };
     if (input.reset && datasources[datasourceId]?.left_out) delete datasources[datasourceId];
   }
-  return { schema_version: document.schema_version || '1.0', datasources };
+  return { ...document, schema_version: document.schema_version || '1.0', datasources };
+}
+
+/** New groups that no datasource is placed in any more are dropped from the answers. */
+function withoutEmptyNewGroups(document: TableDecisions): TableDecisions {
+  const used = new Set(Object.values(document.placements ?? {}).map((placement) => placement.group));
+  const groups = Object.fromEntries(
+    Object.entries(document.groups ?? {}).filter(([key, answer]) => !answer.new || used.has(key))
+  );
+  return { ...document, groups };
+}
+
+/** A datasource placed in another group (a group key), with who and when. */
+export function withPlacement(
+  document: TableDecisions,
+  datasourceId: string,
+  group: string,
+  decidedBy: string,
+  decidedAt: string
+): TableDecisions {
+  const placements = { ...document.placements };
+  delete placements[datasourceId];
+  placements[datasourceId] = { group, decided_by: decidedBy, decided_at: decidedAt };
+  return withoutEmptyNewGroups({ ...document, placements });
+}
+
+/** "Make it its own group": a new group with this name, and the datasource placed in it. */
+export function withNewGroup(
+  document: TableDecisions,
+  datasourceId: string,
+  name: string,
+  key: string,
+  decidedBy: string,
+  decidedAt: string
+): TableDecisions {
+  const groups = {
+    ...document.groups,
+    [key]: { display_name: name, new: true, decided_by: decidedBy, decided_at: decidedAt },
+  };
+  return withPlacement({ ...document, groups }, datasourceId, key, decidedBy, decidedAt);
+}
+
+/** Undo a move: the datasource goes back to the group Propose gave it (or waits to be placed again). */
+export function withoutPlacement(document: TableDecisions, datasourceId: string): TableDecisions {
+  const placements = { ...document.placements };
+  delete placements[datasourceId];
+  return withoutEmptyNewGroups({ ...document, placements });
+}
+
+/** A group's new name; its Propose name again removes the answer. */
+export function withRename(
+  document: TableDecisions,
+  groupKey: string,
+  name: string,
+  proposedName: string | null,
+  decidedBy: string,
+  decidedAt: string
+): TableDecisions {
+  const groups = { ...document.groups };
+  const current = groups[groupKey];
+  if (current?.new) groups[groupKey] = { ...current, display_name: name, decided_by: decidedBy, decided_at: decidedAt };
+  else if (name === proposedName) delete groups[groupKey];
+  else groups[groupKey] = { display_name: name, decided_by: decidedBy, decided_at: decidedAt };
+  return { ...document, groups };
+}
+
+export type EffectiveGroup = ProposedGroup & { proposedName: string | null; isNew: boolean };
+
+/**
+ * The groups people see: Propose's groups with the moves and names, in Propose's order, then the groups made in
+ * step 2. A placed datasource leaves its Propose group and joins the other as a main member; a group whose main
+ * datasources all moved away is dropped. The same rules as group_decisions.effective_groups.
+ */
+export function effectiveGroups(
+  groups: ProposedGroup[],
+  unplaced: UnplacedMember[],
+  decisions: TableDecisions,
+  others: GroupMember[] = []
+): { groups: EffectiveGroup[]; unplaced: UnplacedMember[] } {
+  const placements = decisions.placements ?? {};
+  const answers = decisions.groups ?? {};
+  const byKey = new Map<string, EffectiveGroup>();
+  for (const group of groups)
+    byKey.set(group.groupId, {
+      groupId: group.groupId,
+      displayName: answers[group.groupId]?.display_name || group.displayName,
+      proposedName: group.displayName,
+      isNew: false,
+      datasources: [],
+      supporting: [],
+    });
+  for (const [key, answer] of Object.entries(answers))
+    if (answer.new && !byKey.has(key) && answer.display_name)
+      byKey.set(key, {
+        groupId: key,
+        displayName: answer.display_name,
+        proposedName: null,
+        isNew: true,
+        datasources: [],
+        supporting: [],
+      });
+  const placed = (datasourceId: string) => {
+    const target = placements[datasourceId]?.group;
+    return target && byKey.has(target) ? target : null;
+  };
+  const known = new Map<string, GroupMember>();
+  for (const member of [
+    ...others,
+    ...unplaced,
+    ...groups.flatMap((group) => [...group.datasources, ...group.supporting]),
+  ])
+    known.set(member.datasource_id, member);
+  for (const group of groups) {
+    const target = byKey.get(group.groupId)!;
+    target.datasources.push(...group.datasources.filter((member) => !placed(member.datasource_id)));
+    target.supporting.push(...group.supporting.filter((member) => !placed(member.datasource_id)));
+  }
+  for (const datasourceId of Object.keys(placements)) {
+    const key = placed(datasourceId);
+    const member = known.get(datasourceId);
+    const target = key ? byKey.get(key) : undefined;
+    if (target && member && !target.datasources.some((item) => item.datasource_id === datasourceId))
+      target.datasources.push(member);
+  }
+  return {
+    groups: Array.from(byKey.values()).filter((group) => group.datasources.length),
+    unplaced: unplaced.filter((member) => !placed(member.datasource_id)),
+  };
 }
 
 export function choiceState(
@@ -174,7 +365,12 @@ export function choiceState(
 
 const fileName = (path: string | undefined) => (path ?? '').split('/').pop() ?? '';
 
-function datasourceChoice(match: TableMatch, member: GroupMember | null, decisions: TableDecisions): DatasourceChoice {
+function datasourceChoice(
+  match: TableMatch,
+  member: GroupMember | null,
+  decisions: TableDecisions,
+  proposedGroup: string | null = null
+): DatasourceChoice {
   const decision = decisions.datasources[match.datasource_id] ?? null;
   const proposed = match.tables ?? [];
   return {
@@ -192,41 +388,59 @@ function datasourceChoice(match: TableMatch, member: GroupMember | null, decisio
     decision,
     tables: decision?.left_out ? [] : (decision?.tables ?? proposed.map((table) => table.table)),
     state: choiceState(match, decision),
+    moved: Boolean(decisions.placements?.[match.datasource_id]),
+    proposedGroup,
   };
 }
 
 const OPEN: ChoiceState[] = ['confirm', 'missing'];
 
-/** The step 2 view: each group's datasources with their tables and state, open questions first. */
+/** The step 2 view: the groups people see, each datasource with its tables and state, open questions first. */
 export function buildTableChoices({
   groups,
+  unplaced = [],
   matches,
   decisions,
   searchedSchemas = [],
   builtGroupIds = new Set<string>(),
 }: {
+  // Propose's groups (keys as groupId) and the datasources it could not place; the answers are applied here.
   groups: ProposedGroup[];
+  unplaced?: UnplacedMember[];
   matches: TableMatch[];
   decisions: TableDecisions;
   searchedSchemas?: string[];
-  // Groups approved and built already; the rest stay open in step 2, also after a first approval.
+  // Groups approved and built already (keys); the rest stay open in step 2, also after a first approval.
   builtGroupIds?: Set<string>;
 }): TableChoicesView {
   const byId = new Map(matches.map((match) => [match.datasource_id, match]));
+  const others = matches.map((match) => ({
+    datasource_id: match.datasource_id,
+    datasource_name: match.datasource_name,
+  }));
+  const effective = effectiveGroups(groups, unplaced, decisions, others);
+  const proposedGroupOf = new Map<string, string>();
+  for (const group of groups)
+    for (const member of [...group.datasources, ...group.supporting])
+      proposedGroupOf.set(member.datasource_id, group.displayName);
   const grouped = new Set<string>();
-  const order: Record<ChoiceState, number> = { confirm: 0, missing: 1, left_out: 2, ready: 3 };
-  const groupChoices = groups.map((group): GroupChoices => {
+  const order: Record<ChoiceState, number> = { unplaced: 0, confirm: 0, missing: 1, left_out: 2, ready: 3 };
+  const groupChoices = effective.groups.map((group): GroupChoices => {
     const datasources = group.datasources
       .flatMap((member) => {
         grouped.add(member.datasource_id);
         const match = byId.get(member.datasource_id);
-        return match ? [datasourceChoice(match, member, decisions)] : [];
+        return match
+          ? [datasourceChoice(match, member, decisions, proposedGroupOf.get(member.datasource_id) ?? null)]
+          : [];
       })
       .sort((left, right) => order[left.state] - order[right.state] || left.name.localeCompare(right.name));
     group.supporting.forEach((member) => grouped.add(member.datasource_id));
     return {
       groupId: group.groupId,
       displayName: group.displayName,
+      proposedName: group.proposedName,
+      isNew: group.isNew,
       datasources,
       helperCount: group.supporting.length,
       open: datasources.filter((item) => OPEN.includes(item.state)).length,
@@ -235,29 +449,81 @@ export function buildTableChoices({
       built: builtGroupIds.has(group.groupId),
     };
   });
-  // What is left to do: the groups not built yet.
+  const waiting = effective.unplaced.flatMap((member): DatasourceChoice[] => {
+    grouped.add(member.datasource_id);
+    const match = byId.get(member.datasource_id) ?? {
+      datasource_id: member.datasource_id,
+      datasource_name: member.datasource_name,
+      outcome: 'not_found' as const,
+    };
+    const choice = datasourceChoice(match, member, decisions);
+    return [
+      {
+        ...choice,
+        state: choice.state === 'left_out' ? 'left_out' : 'unplaced',
+        placeReason: member.reason,
+        suggestedGroup: member.suggested_group,
+      },
+    ];
+  });
+  // What is left to do: the groups not built yet, and the datasources not in a group yet.
   const openGroups = groupChoices.filter((group) => !group.built);
   const all = openGroups.flatMap((group) => group.datasources);
   const count = (state: ChoiceState) => all.filter((item) => item.state === state).length;
-  const open = count('confirm') + count('missing');
+  const toPlace = waiting.filter((item) => item.state === 'unplaced').length;
+  const open = count('confirm') + count('missing') + toPlace;
   return {
     // Groups with questions first, then the other groups to build, then the ones built, in the proposal's order.
     groups: [...groupChoices].sort(
       (left, right) => Number(left.built) - Number(right.built) || Number(right.open > 0) - Number(left.open > 0)
     ),
+    unplaced: waiting,
     notMigrated: matches
       .filter((match) => !grouped.has(match.datasource_id))
-      .map((match) => datasourceChoice(match, null, decisions)),
+      .map((match) => datasourceChoice(match, null, decisions, proposedGroupOf.get(match.datasource_id) ?? null)),
     summary: {
       ready: count('ready'),
       confirm: count('confirm'),
       missing: count('missing'),
       leftOut: count('left_out'),
+      unplaced: toPlace,
     },
     open,
     settled: open === 0 && all.some((item) => item.state === 'ready'),
     buildable: openGroups.filter((group) => group.datasources.some((item) => item.state === 'ready')).length,
     searchedSchemas,
+  };
+}
+
+/** Propose's grouping as it saved it (`_internal/semantic-groups-proposed.json`, never changed). */
+export type ProposedGrouping = {
+  groups?: Array<{ key: string; display_name: string; members?: string[]; helpers?: string[] }>;
+  unplaced?: Array<{ datasource_id: string; reason?: string; suggested_group?: string }>;
+  datasources?: Record<string, { datasource_name?: string; source_path?: string }>;
+};
+
+/** Propose's groups and the datasources it could not place, with names and files, as step 2 reads them. */
+export function proposedGroups(
+  grouping: ProposedGrouping,
+  names: Map<string, string>
+): { groups: ProposedGroup[]; unplaced: UnplacedMember[] } {
+  const member = (datasourceId: string): GroupMember => ({
+    datasource_id: datasourceId,
+    datasource_name: grouping.datasources?.[datasourceId]?.datasource_name ?? names.get(datasourceId) ?? datasourceId,
+    source_path: grouping.datasources?.[datasourceId]?.source_path,
+  });
+  return {
+    groups: (grouping.groups ?? []).map((group) => ({
+      groupId: group.key,
+      displayName: group.display_name,
+      datasources: (group.members ?? []).map(member),
+      supporting: (group.helpers ?? []).map(member),
+    })),
+    unplaced: (grouping.unplaced ?? []).map((item) => ({
+      ...member(item.datasource_id),
+      reason: item.reason,
+      suggested_group: item.suggested_group,
+    })),
   };
 }
 

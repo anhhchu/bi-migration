@@ -3905,3 +3905,78 @@ button,
   gap: 14px;
   white-space: nowrap;
 }
+
+/* Step 2 groups: place a datasource, move it, or rename a group. */
+.choice-group__actions small,
+.choice-row__actions small {
+  color: #4a5568;
+}
+
+.choice-place .table-question {
+  margin: 0;
+  padding: 14px 16px;
+}
+
+.group-placement {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f9f7f4;
+}
+
+.group-placement label,
+.group-rename label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.group-placement select,
+.group-placement input,
+.group-rename input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #d7dde4;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.group-placement .table-question__actions,
+.group-placement .table-question__next {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.group-rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin: 0 16px 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f9f7f4;
+}
+
+.group-rename label {
+  flex: 1 1 240px;
+}
+
+.group-rename small {
+  flex-basis: 100%;
+  color: #4a5568;
+}
+
+@media (max-width: 760px) {
+  .group-placement {
+    grid-template-columns: 1fr;
+  }
+}

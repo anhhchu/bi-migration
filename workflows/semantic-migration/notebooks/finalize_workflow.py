@@ -25,8 +25,8 @@ manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 groups_index = json.loads(groups_index_path.read_text(encoding="utf-8"))
 group_reviews = []
 for group in groups_index["groups"]:
-    if group.get("status") == "LEFT_OUT":
-        continue  # Every datasource was left out in step 2: not built now, and nothing failed.
+    if group.get("status") in {"LEFT_OUT", "NOT_BUILT"}:
+        continue  # Left out in step 2, or waiting to be built later: not built now, and nothing failed.
     group_path = Path(group["group_path"])
     group_internal_path = Path(group.get("internal_path") or group_path / "_internal")
     group_report_path = Path(group.get("report_path") or Path(manifest["runtime"]["reports_path"]) / "groups" / group["group_id"])

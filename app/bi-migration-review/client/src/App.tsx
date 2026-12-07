@@ -228,8 +228,8 @@ const MIGRATION_RUNNING_STATUSES = new Set(['MIGRATION_RUNNING', 'MIGRATION_SUBM
 
 /** Status shown for one group: its gate result once evaluated, otherwise where it is in the workflow. */
 function groupDisplayStatus(group: SemanticRunGroup, runStatus: string | undefined): string {
-  // Every datasource was left out in step 2: not built (it can be built later from step 3).
-  if (group.status === 'LEFT_OUT') return 'LEFT_OUT';
+  // Every datasource was left out in step 2, or the group waits for a later Approve and build: not built yet.
+  if (group.status === 'LEFT_OUT' || group.status === 'NOT_BUILT') return group.status;
   if (group.gateStatus || group.readiness) return group.gateStatus ?? group.readiness ?? group.status;
   if (runStatus && MIGRATION_RUNNING_STATUSES.has(runStatus)) return 'MIGRATION_IN_PROGRESS';
   if (runStatus && !PENDING_APPROVAL_STATUSES.has(runStatus)) return 'NO_RESULT';
@@ -2519,7 +2519,9 @@ function SemanticRunBrowser({
   // Step 3: a group left out in step 2 is not built; it can be built now.
   const leftOutGroup =
     stage === 3
-      ? selectedRun?.groups.find((group) => group.group_id === selectedGroupId && group.status === 'LEFT_OUT')
+      ? selectedRun?.groups.find(
+          (group) => group.group_id === selectedGroupId && (group.status === 'LEFT_OUT' || group.status === 'NOT_BUILT')
+        )
       : undefined;
 
   return (
@@ -2809,6 +2811,7 @@ function SemanticRunBrowser({
             {leftOutGroup ? (
               <LeftOutGroupCard
                 groupName={leftOutGroup.display_name}
+                waiting={leftOutGroup.status === 'NOT_BUILT'}
                 build={async () => {
                   const response = await fetch(
                     `/api/semantic-runs/${selectedRunId}/groups/${leftOutGroup.group_id}/build-left-out`,
@@ -2851,22 +2854,27 @@ function SemanticRunBrowser({
 /** Step 3, a group left out in step 2: not built; Build this group brings its datasources back and builds it. */
 function LeftOutGroupCard({
   groupName,
+  waiting,
   build,
 }: {
   groupName: string;
+  // Not left out: brought back or made in step 2 after the first approval, and not built yet.
+  waiting: boolean;
   build: () => Promise<{ runUrl?: string | null }>;
 }) {
   const [state, setState] = useState<{ running?: boolean; runUrl?: string | null; error?: string } | null>(null);
   return (
     <Card className="workspace-card">
       <CardHeader>
-        <CardTitle>{groupName} was left out</CardTitle>
+        <CardTitle>{waiting ? `${groupName} is not built yet` : `${groupName} was left out`}</CardTitle>
       </CardHeader>
       <CardContent className="semantic-review-section">
         <p>
-          Its datasources were left out in step 2, so no Metric View was built. Build this group brings them back with
-          the tables found for them and builds its Metric View; to check or change its tables first, bring it back in
-          step 2 and build it there. Other groups are not touched; it takes about as long as building one group.
+          {waiting
+            ? 'It was changed in step 2 after the first approval, so no Metric View was built yet. Build this group builds it with its datasources and tables as step 2 shows them.'
+            : 'Its datasources were left out in step 2, so no Metric View was built. Build this group brings them back with the tables found for them and builds its Metric View.'}{' '}
+          To check or change its datasources and tables first, open step 2 and build it there. Other groups are not
+          touched; it takes about as long as building one group.
         </p>
         <div className="outdated-report__actions">
           <Button

@@ -128,6 +128,9 @@ resources:
           default: ''
         - name: force_rerun
           default: 'false'
+        # Groups to build after the first approval: step 2 group keys, comma-separated (the App fills it).
+        - name: build_groups
+          default: ''
         - name: warehouse_id
           default: ${var.warehouse_id}
       tasks:
@@ -141,6 +144,7 @@ resources:
               migration_job_id: '{{job.id}}'
               approved_by: '{{job.parameters.approved_by}}'
               force_rerun: '{{job.parameters.force_rerun}}'
+              build_groups: '{{job.parameters.build_groups}}'
           environment_key: workflow
         - task_key: migrate_semantic_groups
           depends_on:
