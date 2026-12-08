@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import appkitCss from '@databricks/appkit-ui/styles.css?raw';
 import indexHtml from '../../index.html?raw';
+import brandCss from '../brand-tokens.css?raw';
+import appCss from '../index.css?raw';
 import { otherTheme, THEME_STORAGE_KEY } from './theme';
 
 const prePaintScript = indexHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? '';
@@ -39,6 +42,14 @@ describe('theme', () => {
 
   it('falls back to light when storage is unavailable', () => {
     expect(themeOnLoad('dark', true, true)).toEqual({ classes: ['light'], colorScheme: 'light' });
+  });
+
+  it('defines every CSS variable the app stylesheets use, so no color silently drops out', () => {
+    const defined = new Set(
+      [appkitCss, brandCss, appCss].flatMap((css) => [...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]))
+    );
+    const used = new Set([brandCss, appCss].flatMap((css) => [...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
+    expect([...used].filter((name) => !defined.has(name))).toEqual([]);
   });
 
   it('toggles to the other theme, and to dark before a theme resolves', () => {

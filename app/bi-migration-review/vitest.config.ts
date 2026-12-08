@@ -6,6 +6,8 @@ export default defineConfig({
     passWithNoTests: true,
     globals: true,
     environment: 'node',
+    // Vitest empties CSS imports by default; let `?raw` imports return the file so tests can read stylesheets.
+    css: { include: [/\.css\?raw$/] },
     exclude: ['**/node_modules/**', '**/dist/**', '**/.databricks/**'],
   },
   resolve: {

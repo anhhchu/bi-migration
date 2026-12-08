@@ -362,7 +362,7 @@ button,
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--db-blue-600);
+  color: var(--link);
   cursor: pointer;
   font: inherit;
   font-weight: 700;
@@ -846,7 +846,7 @@ button,
   place-items: center;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--db-neutral-200);
+  background: var(--muted);
   font-size: 0.75rem;
 }
 .group-workflow__step--active {
@@ -975,7 +975,7 @@ button,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   border-radius: var(--db-radius-sm);
-  background: var(--db-neutral-100);
+  background: var(--muted);
   font-size: 0.8125rem;
   line-height: 1.5;
 }
@@ -1036,7 +1036,7 @@ button,
   padding: var(--db-space-lg);
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-md);
-  background: var(--db-neutral-100);
+  background: var(--muted);
 }
 .mapping-approval-action p {
   margin: var(--db-space-xs) 0 0;
@@ -1119,7 +1119,7 @@ button,
   overflow: auto;
   white-space: pre-wrap;
   border-radius: var(--db-radius-sm);
-  background: var(--db-neutral-100);
+  background: var(--muted);
   font-size: 0.8125rem;
 }
 .derived-section {
@@ -1651,8 +1651,8 @@ button,
   width: 100%;
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-primary);
-  color: var(--db-text-primary);
+  background: var(--card);
+  color: var(--foreground);
   padding: 0.625rem 0.75rem;
   font: inherit;
 }
@@ -1682,7 +1682,7 @@ button,
   padding: var(--db-space-sm);
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-secondary);
+  background: var(--background);
 }
 .benchmark-findings article p {
   grid-column: 2;
@@ -1690,7 +1690,7 @@ button,
 }
 .benchmark-findings article small {
   grid-column: 2;
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
 }
 .gap-decision {
   grid-column: 2;
@@ -1709,8 +1709,8 @@ button,
   min-width: 0;
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-primary);
-  color: var(--db-text-primary);
+  background: var(--card);
+  color: var(--foreground);
   padding: 0.5rem 0.625rem;
   font: inherit;
 }
@@ -1725,7 +1725,7 @@ button,
 .run-browser__controls label {
   display: grid;
   gap: var(--db-space-xs);
-  color: var(--db-text-primary);
+  color: var(--foreground);
   font-size: 0.8125rem;
   font-weight: 700;
 }
@@ -1736,15 +1736,15 @@ button,
   min-width: 0;
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-primary);
-  color: var(--db-text-primary);
+  background: var(--card);
+  color: var(--foreground);
   padding: 0.625rem 0.75rem;
   font: inherit;
 }
 .migration-start-grid small,
 .volume-input-card small,
 .run-browser__controls p {
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
   font-weight: 400;
 }
 .volume-input-card {
@@ -1753,7 +1753,7 @@ button,
   padding: var(--db-space-lg);
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-md);
-  background: var(--db-background-secondary);
+  background: var(--background);
 }
 .volume-input-card__heading,
 .volume-input-card__action,
@@ -1772,7 +1772,7 @@ button,
 .volume-input-card__heading p,
 .volume-input-card__action span,
 .run-migration-action span {
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
   font-size: 0.8125rem;
 }
 .volume-input-card__action span {
@@ -1819,16 +1819,16 @@ button,
   border: 0.0625rem solid transparent;
   border-radius: var(--db-radius-sm);
   background: transparent;
-  color: var(--db-text-primary);
+  color: var(--foreground);
   cursor: pointer;
   text-align: left;
 }
 .semantic-run-group:hover {
-  background: var(--db-background-secondary);
+  background: var(--accent);
 }
 .semantic-run-group--selected {
   border-color: var(--foreground);
-  background: var(--db-background-secondary);
+  background: var(--accent);
 }
 .semantic-run-group span {
   display: grid;
@@ -1836,7 +1836,7 @@ button,
 }
 .semantic-run-group small {
   overflow: hidden;
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
   font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1850,12 +1850,12 @@ button,
   min-width: 0;
   padding: var(--db-space-sm);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-secondary);
+  background: var(--background);
 }
 .run-summary-grid dt,
 .artifact-path span,
 .review-kpis span {
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
   font-size: 0.75rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -1926,7 +1926,7 @@ button,
   flex: 1;
   border: 0.0625rem solid var(--border);
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-primary);
+  background: var(--db-white); /* the report is a light document */
 }
 .artifact-path {
   display: grid;
@@ -1937,17 +1937,17 @@ button,
   padding: var(--db-space-xs) var(--db-space-sm);
   overflow-wrap: anywhere;
   border-radius: var(--db-radius-sm);
-  background: var(--db-background-secondary);
+  background: var(--background);
 }
 .review-action-list > div {
   padding: var(--db-space-sm);
   border-inline-start: 0.1875rem solid var(--db-lava-600);
-  background: var(--db-background-secondary);
+  background: var(--background);
 }
 .review-action-list p,
 .review-action-list small {
   display: block;
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
 }
 .repair-decisions {
   margin: 0;
@@ -1958,7 +1958,7 @@ button,
 }
 .repair-gate-table td small {
   display: block;
-  color: var(--db-text-secondary);
+  color: var(--muted-foreground);
 }
 /* Table cells do not wrap by default; the gate column wraps so its description fits the panel. */
 .repair-gate-table td:first-child {
@@ -2919,7 +2919,7 @@ button,
 }
 .mapping-editor__column--mapped select,
 .mapping-editor__column--proposed select {
-  border-color: var(--db-blue-600);
+  border-color: var(--link);
 }
 .mapping-editor__column--unmatched select {
   border-color: var(--db-warning);
