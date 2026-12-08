@@ -29,15 +29,15 @@ function themeOnLoad(saved: string | null, prefersDark: boolean, storageFails = 
 }
 
 describe('theme', () => {
-  it('applies the theme saved under the toggle key over the OS appearance', () => {
+  it('applies the theme saved under the toggle key', () => {
     expect(themeOnLoad('dark', false)).toEqual({ classes: ['dark'], colorScheme: 'dark' });
     expect(themeOnLoad('light', true)).toEqual({ classes: ['light'], colorScheme: 'light' });
   });
 
-  it('follows the OS appearance until a theme is saved', () => {
-    expect(themeOnLoad(null, true)).toEqual({ classes: ['dark'], colorScheme: 'dark' });
+  it('opens light until dark is picked, even when the OS appearance is dark', () => {
+    expect(themeOnLoad(null, true)).toEqual({ classes: ['light'], colorScheme: 'light' });
     expect(themeOnLoad(null, false)).toEqual({ classes: ['light'], colorScheme: 'light' });
-    expect(themeOnLoad('system', true)).toEqual({ classes: ['dark'], colorScheme: 'dark' });
+    expect(themeOnLoad('system', true)).toEqual({ classes: ['light'], colorScheme: 'light' });
   });
 
   it('falls back to light when storage is unavailable', () => {

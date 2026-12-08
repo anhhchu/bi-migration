@@ -10,13 +10,13 @@ import { THEME_STORAGE_KEY } from './lib/theme.ts';
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {/*
-     * Follows the OS appearance until the user picks a theme with the header
-     * toggle; the choice is saved. index.html applies it before first paint.
+     * Opens light, whatever the OS appearance, until the user picks dark with the
+     * header toggle; the choice is saved. index.html applies it before first paint.
      */}
     <ThemeProvider
       attribute="class"
-      defaultTheme="system"
-      enableSystem
+      defaultTheme="light"
+      enableSystem={false}
       storageKey={THEME_STORAGE_KEY}
       disableTransitionOnChange
     >

@@ -3,17 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      // Apply the saved theme (else the OS appearance) before first paint, so the page
-      // never flashes the wrong theme. next-themes in main.tsx takes over after load;
-      // the key matches THEME_STORAGE_KEY in src/lib/theme.ts.
+      // The App opens light, whatever the OS appearance, until the user picks dark with
+      // the header toggle. Apply the saved choice before first paint so the page never
+      // flashes the wrong theme. next-themes in main.tsx takes over after load; the key
+      // matches THEME_STORAGE_KEY in src/lib/theme.ts.
       (function () {
         var theme = 'light';
         try {
-          var saved = localStorage.getItem('bi-migration-review:theme');
-          var dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-          theme = dark ? 'dark' : 'light';
+          if (localStorage.getItem('bi-migration-review:theme') === 'dark') theme = 'dark';
         } catch (error) {
-          // Storage or matchMedia can be unavailable; fall back to light.
+          // Storage can be unavailable; stay light.
         }
         document.documentElement.classList.add(theme);
         document.documentElement.style.colorScheme = theme;
