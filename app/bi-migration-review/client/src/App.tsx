@@ -35,6 +35,7 @@ import {
   type DecisionsDocument,
 } from '@/lib/decisions';
 import { HomePage } from './HomePage';
+import { ThemeToggle } from './ThemeToggle';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
 import { catalogExplorerUrl, catalogExplorerVolumeUrl, volumeNameFromPath } from '@/lib/catalog-links';
@@ -1223,6 +1224,7 @@ export default function App() {
                 <UserRound className="size-4" aria-hidden="true" />
                 <span>{sessionUser?.displayName || 'Loading user…'}</span>
               </div>
+              <ThemeToggle />
             </div>
           </div>
         </header>

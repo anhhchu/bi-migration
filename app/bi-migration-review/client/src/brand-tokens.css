@@ -44,4 +44,56 @@
   --border: var(--db-border);
   --input: var(--db-border);
   --ring: var(--db-lava-600);
+  --popover: var(--db-white);
+  --popover-foreground: var(--db-navy-900);
+  /* App roles beyond the appkit-ui set. */
+  --surface-inverse: var(--db-navy-900);
+  --surface-inverse-foreground: var(--db-white);
+  --border-subtle: #d7dde4;
+  --code-surface: var(--db-navy-900);
+  --accent-text: var(--db-lava-600);
+  --info-text: var(--db-info);
+  --link: #2272b4;
+  /* Status colors mix toward this for readable text: darker on light, lighter on dark. */
+  --shade-base: #000000;
+}
+
+/*
+ * Dark theme (brand guide surface hierarchy, not an inverted light palette).
+ * `:root.dark` outranks appkit-ui's `.dark` block and its
+ * `@media (prefers-color-scheme: dark) :root:not(.light)` block, so the brand
+ * values win whichever way the OS appearance is set.
+ */
+:root.dark {
+  color-scheme: dark;
+  --db-teal: #1b5162;
+  --background: var(--db-navy-900);
+  --foreground: var(--db-white);
+  --card: var(--db-dark-mid);
+  --card-foreground: var(--db-white);
+  --popover: var(--db-teal);
+  --popover-foreground: var(--db-white);
+  --primary: var(--db-lava-600);
+  --primary-foreground: var(--db-white);
+  --secondary: var(--db-teal);
+  --secondary-foreground: var(--db-white);
+  --muted: var(--db-teal);
+  --muted-foreground: var(--db-neutral-300);
+  --accent: var(--db-teal);
+  --accent-foreground: var(--db-white);
+  --destructive: var(--db-lava-600);
+  --destructive-foreground: var(--db-white);
+  --success: var(--db-success);
+  --warning: var(--db-warning);
+  --border: var(--db-neutral-700);
+  --input: var(--db-neutral-700);
+  --ring: var(--db-lava-600);
+  --surface-inverse: var(--db-white);
+  --surface-inverse-foreground: var(--db-navy-900);
+  --border-subtle: var(--db-teal);
+  --code-surface: var(--db-dark-mid);
+  --accent-text: #ff5a47;
+  --info-text: color-mix(in srgb, var(--db-info) 55%, white);
+  --link: color-mix(in srgb, var(--db-info) 55%, white);
+  --shade-base: #ffffff;
 }
