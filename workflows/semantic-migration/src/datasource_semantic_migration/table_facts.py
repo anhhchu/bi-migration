@@ -10,6 +10,13 @@ def _short(table: str) -> str:
     return str(table).split(".")[-1].strip("`").casefold()
 
 
+def _column_names(columns: Any) -> list[str]:
+    """A target profile's columns: a {name: type} map, or a list of names."""
+    if isinstance(columns, dict):
+        return list(columns)
+    return [str(column.get("name") if isinstance(column, dict) else column) for column in columns or []]
+
+
 def table_facts(target_profile: dict[str, Any] | None, column_reads: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """One entry per table of the target profile, in its order: the table, its row count, the key that makes a row
     unique (without the versioning columns of a versioned table), whether it keeps versions, why no key was found,
@@ -43,6 +50,8 @@ def table_facts(target_profile: dict[str, Any] | None, column_reads: list[dict[s
                 {"column": column, "fields": fields}
                 for column, fields in sorted(reads.get(_short(table), {}).items())
             ],
+            # Every column, for an answer that names the column holding a field.
+            "all_columns": sorted(str(column) for column in _column_names(target.get("columns"))),
         }
         if not key and target.get("key_evidence"):
             entry["key_evidence"] = str(target["key_evidence"])

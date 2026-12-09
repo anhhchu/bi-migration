@@ -270,10 +270,12 @@ def _parity_stage(parity: dict[str, Any] | None, source: str) -> dict[str, Any]:
             compared=compared, measures=total,
         )
     if skipped:
+        # Every compared measure matches, but some could not be compared: the stage stays Review (unchecked is not
+        # proven), though no person's answer is asked; sign-off accepts them unchecked.
         return _stage(
             "parity", "Parity", WARN,
             f"{compared} measures match {source}; {skipped} could not be compared.",
-            "See why under Show measures.",
+            "See why in the Measures tab; signing off accepts them unchecked.",
             compared=compared, measures=total,
         )
     return _stage(

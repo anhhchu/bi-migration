@@ -43,7 +43,7 @@ from .table_matching import OUTCOME_LABELS
 # The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
 # changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
 # older version. Reports before versions existed count as version 1.
-REPORT_VERSION = 7
+REPORT_VERSION = 8
 
 
 def build_grouping_review(

@@ -49,7 +49,7 @@ def test_card_payment_items_are_handled_automatically_not_sent_for_review():
     dashboard_names = {name for item in result["dashboard_only"] for name in item["names"]}
     assert automatic_names == {"Current Value"}
     assert dashboard_names == {"No.", "Action groups (Action (Card Brand))"}
-    assert set(by_category(result)) == {"metric_view", "sign_off"}
+    assert set(by_category(result)) == {"sign_off"}
     assert result["blocking_count"] == 0
 
 
@@ -68,7 +68,7 @@ def test_query_errors_are_routed_by_cause():
     categories = by_category(result)
     assert categories["databricks"] == ["Sales"]
     assert categories["table_mapping"] == ["Profit"]
-    assert categories["metric_view"] == ["Margin", NO_NUMBERS]
+    assert categories["metric_view"] == ["Margin"]
     assert result["blocking_count"] == 3
 
 
@@ -83,7 +83,7 @@ def test_every_lever_explains_who_acts_and_why_a_person_is_needed():
     # A datasource filter is an issue with the datasource; a table without a stated grain asks nothing.
     assert by_category(result)["table_mapping"] == ["Region filter"]
     assert len(item_named(result, "Region filter")[1]["options"]) == 2
-    assert by_category(result)["metric_view"] == [NO_NUMBERS]
+    assert "metric_view" not in by_category(result)
 
 
 def test_non_sum_aggregation_is_a_choice_with_the_sum_written_out():
@@ -92,7 +92,7 @@ def test_non_sum_aggregation_is_a_choice_with_the_sum_written_out():
         {"name": "Median Days", "expression": "PERCENTILE(days_to_ship, 0.5)"},
     ])
 
-    assert by_category(result)["metric_view"] == ["Days to Ship", "Median Days", NO_NUMBERS]
+    assert by_category(result)["metric_view"] == ["Days to Ship", "Median Days"]
     days = item_named(result, "Days to Ship")[1]
     assert days["suggested_edit"] == {"current": "AVG(days_to_ship)", "suggested": "SUM(days_to_ship)"}
     # Fix it uses the sum; keeping the average changes nothing.
@@ -123,7 +123,7 @@ def test_nested_aggregates_and_labels_do_not_need_review():
         ]
     )
 
-    assert set(by_category(result)) == {"metric_view", "sign_off"}
+    assert set(by_category(result)) == {"sign_off"}
     merged = next(item for item in result["automatic"] if item["title"] == "3 items")
     assert merged["names"] == ["Profit Color", "Sales arrow", "Number of Records"]
 
@@ -153,8 +153,9 @@ def test_unmapped_datasource_is_reported_once():
     )
 
     assert by_category(result)["table_mapping"] == ["Sales above Target?"]
-    assert by_category(result)["metric_view"] == [NO_NUMBERS]
-    assert item_named(result, "Sales above Target?")[1]["options"][0]["action"] == "map"
+    assert "metric_view" not in by_category(result)
+    unmapped = item_named(result, "Sales above Target?")[1]
+    assert [(option["action"], option.get("needs")) for option in unmapped["options"]] == [("draft", "note"), ("accept", None)]
 
 
 def test_lineage_error_stays_blocking_after_per_measure_checks():
@@ -191,9 +192,9 @@ def test_number_check_mismatches_block_and_matches_are_automatic():
     assert lever == "metric_view" and profit["stage"] == "parity" and labels(profit) == ["Fix it", "Keep it as it is"]
     assert profit["blocking"] and "Metric View 9 vs extract 10 for Region = East (and 1 more)" in profit["detail"]
     assert "Either side may be wrong" in profit["detail"]
-    lever, forecast = item_named(result, "Forecast")
-    assert lever == "metric_view" and forecast["detail"] == "Not compared with Tableau: The check can't run X yet."
-    assert labels(forecast) == ["Accept it unchecked"]
+    assert not any(item["title"] == "Forecast" for group in result["groups"] for item in group["items"])
+    certify = item_named(result, "Certify for production")[1]
+    assert "1 measure couldn't be checked against Tableau (see Measures); signing off accepts them unchecked." in certify["detail"]
     assert any(entry["detail"].startswith("Numbers match") for entry in result["automatic"])
     assert "table_mapping" not in by_category(result)
 
@@ -219,7 +220,7 @@ def test_a_formula_mismatch_with_a_safe_rewrite_shows_the_edit():
     assert price["suggested_edit"] == {"current": "SUM(price)", "suggested": "AVG(price)"}
 
 
-def test_items_left_out_for_an_unmapped_table_are_a_mapping_change():
+def test_items_left_out_for_a_missing_column_ask_which_column_holds_them():
     result = actions(business_untranslated=[
         {"name": "patients", "reason": "Physical column that does not exist in the approved target table daily_utilization"},
         {"items": "Menu, TOC", "reason": "no target tables in the approved mapping"},
@@ -227,8 +228,12 @@ def test_items_left_out_for_an_unmapped_table_are_a_mapping_change():
         {"name": "Data source filter on Country/Region", "reason": "member selection missing from the parsed definition"},
     ])
     assert by_category(result)["table_mapping"] == ["patients", "Menu, TOC", "Data source filter on Country/Region"]
-    assert by_category(result)["metric_view"] == ["State Alias", NO_NUMBERS]
-    assert labels(item_named(result, "patients")[1]) == ["Pick it in Table mapping", "Nothing holds it: leave it out"]
+    assert by_category(result)["metric_view"] == ["State Alias"]
+    # The tables were chosen in step 2: the person names the column (or leaves it out), Repair and recheck builds it.
+    patients = item_named(result, "patients")[1]
+    assert patients["question"] == "Which column holds it?"
+    assert labels(patients) == ["I know the column", "Nothing holds it: leave it out"]
+    assert patients["options"][0]["needs"] == "column" and patients["options"][0]["action"] == "draft"
     # A datasource filter is a filter choice even when the import did not label it kind: filter.
     restriction = item_named(result, "Data source filter on Country/Region")[1]["options"][0]
     assert restriction["label"] == "Yes: write the filter" and restriction["needs"] == "filter"
@@ -261,7 +266,7 @@ def test_display_only_formats_need_no_review_but_value_changes_do():
             {"name": "Legacy flag", "detail": "Yes/No instead of true/false."},
         ]
     )
-    assert by_category(result).get("metric_view") == ["Current Value Formatted", "Legacy flag", NO_NUMBERS]
+    assert by_category(result).get("metric_view") == ["Current Value Formatted", "Legacy flag"]
     display = next(item for item in result["automatic"] if "only the display format" in item["detail"])
     assert display["names"] == ["% MOM Value", "Maximum Date"]
     assert result["review_count"] == actions()["review_count"] + 2
@@ -285,34 +290,27 @@ def test_a_value_difference_proven_by_an_exact_number_match_needs_no_review():
     assert shown["names"] == ["Current Value Formatted", "Prior Value Formatted"]
 
 
-def test_a_measure_not_compared_says_what_would_allow_a_comparison():
+def test_a_measure_the_check_could_not_compare_is_not_a_question():
     def not_compared(measure, code, reason):
         return {"measure": measure, "status": "NOT_COMPARABLE", "reason_code": code, "reason": reason, "checks": []}
     parity = {"outcomes": [
         not_compared("Volume Growth(-)", "EMPTY_EVERYWHERE", "No row..."),
         not_compared("Margin", "MISSING_COLUMN", "Column(s) margin not found"),
         not_compared("Rank", "NO_REFERENCE", "No reference value: function MAKEPOINT is not supported yet"),
-        not_compared("Doctors", "NO_REFERENCE", "No reference value: field 'doctors' is not in the extract."),
         {**not_compared("Visits.csv", "TABLE_NOT_IN_EXTRACT", "Its table visits.csv is not in the extract."), "table_row_count": True},
         not_compared("Count of Customers", "NO_SOURCE_MEASURE", "No matching measure in the source definition."),
+        {"measure": "Sales", "status": "PASS_EXACT", "checks": []},
     ]}
     result = actions(parity=parity)
-    levers = {title: item_named(result, title)[0] for title in ["Volume Growth(-)", "Margin", "Rank", "Doctors", "Visits.csv", "Count of Customers"]}
-    assert levers == {
-        "Volume Growth(-)": "metric_view", "Margin": "table_mapping", "Rank": "metric_view",
-        "Doctors": "metric_view", "Visits.csv": "metric_view", "Count of Customers": "metric_view",
-    }
-    # One answer, whatever the reason: accept it unchecked. The reason says why it was not compared.
-    for title in ["Volume Growth(-)", "Rank", "Doctors", "Visits.csv", "Count of Customers"]:
-        assert labels(item_named(result, title)[1]) == ["Accept it unchecked"], title
-    assert "Empty in both Tableau and the Metric View" in item_named(result, "Volume Growth(-)")[1]["detail"]
-    # A column the extract misses is named in Table mapping.
-    margin = item_named(result, "Margin")[1]
-    assert labels(margin) == ["Pick it in Table mapping", "Accept it unchecked"] and margin["options"][0]["action"] == "map"
-    assert "The extract has no field 'doctors'" in item_named(result, "Doctors")[1]["detail"]
-    # Tableau's automatic per-table count is named after its table; the item says so.
-    assert '("Visits.csv (Count)" in Tableau)' in item_named(result, "Visits.csv")[1]["detail"]
-    assert all(item["stage"] == "parity" for group in result["groups"] if group["category"] != "sign_off" for item in group["items"])
+    # Whatever the reason, a person's answer would change nothing: no item. The Measures tab lists them with their
+    # reason, and sign-off says it accepts them unchecked.
+    titles = {item["title"] for group in result["groups"] for item in group["items"]}
+    assert titles == {"Certify for production"}
+    assert "5 measures couldn't be checked against Tableau (see Measures); signing off accepts them unchecked." in (
+        item_named(result, "Certify for production")[1]["detail"]
+    )
+    # Without a number check at all, sign-off says that instead.
+    assert "No numbers were compared with Tableau" in item_named(actions(), "Certify for production")[1]["detail"]
 
 
 def test_unlabelled_differences_are_display_only_only_when_their_description_says_so():
@@ -372,7 +370,7 @@ def test_what_a_metric_view_cannot_express_is_listed_for_the_dashboard_not_for_r
     assert set(dashboard) == {"CSAT - Min/Max", "Heatmap", "page number"}
     assert dashboard["page number"] == "Built on Customer Name Index (a table calculation (INDEX), through Page Customer Name Index)."
     # A real decision stays a review item.
-    assert by_category(result)["metric_view"] == ["Order Diff", NO_NUMBERS]
+    assert by_category(result)["metric_view"] == ["Order Diff"]
     assert labels(item_named(result, "Order Diff")[1]) == ["Yes, build it", "No, leave it out"]
 
 
@@ -412,7 +410,7 @@ def test_a_hidden_field_no_calculation_reads_is_handled_automatically():
     assert any("Hidden in Tableau and not used anywhere" in entry["detail"] and entry["names"] == ["patients"] for entry in result["automatic"])
 
 
-def test_an_item_left_out_because_of_the_column_a_field_reads_is_a_table_mapping_change():
+def test_an_item_left_out_because_of_the_column_a_field_reads_asks_which_column_holds_its_values():
     reads = [
         {"datasource": "Superstore", "table": "Orders", "column": "State", "field": "State",
          "reads": [{"table": "main.s.customers", "column": "state_code"}], "expression": None},
@@ -430,18 +428,16 @@ def test_an_item_left_out_because_of_the_column_a_field_reads_is_a_table_mapping
                      "dimensions": [{"name": "State", "expr": "customer.state_code"}]},
     )
     lever, item = item_named(result, "State Alias")
-    assert lever == "table_mapping"
-    assert item["mapping_fix"] == {
-        "datasource": "Superstore", "table": "Orders", "column": "State",
-        "target_table": "main.s.customers", "target_column": "state_code",
-    }
+    assert lever == "table_mapping" and "mapping_fix" not in item
     assert "The Metric View reads State from customers.state_code." in item["detail"]
-    # Another column holds the values (Table mapping), this one does and the field is adapted to it (a Genie Code
-    # draft), or nothing holds them. Nothing here is particular to states: cents and dollars read the same way.
+    # Another column holds the values (the person picks it), this one does and the field is adapted to it (a Genie
+    # Code draft), or nothing holds them. Nothing here is particular to states: cents and dollars read the same way.
     assert item["question"] == "Which column holds the values State Alias needs?"
-    assert labels(item) == ["Pick it in Table mapping", "state_code is right: adapt State Alias to it", "Nothing holds it: leave it out"]
-    assert [option["action"] for option in item["options"]] == ["map", "draft", "accept"]
-    assert item["options"][1]["operation"]["measures"] == ["State Alias"]
+    assert labels(item) == ["I know the column", "state_code is right: adapt State Alias to it", "Nothing holds it: leave it out"]
+    assert [(option["action"], option.get("needs")) for option in item["options"]] == [
+        ("draft", "column"), ("draft", None), ("accept", None),
+    ]
+    assert item["options"][0]["operation"]["measures"] == ["State Alias"]
     # A column read under its own name says nothing about the pairing: the item is one the import couldn't build.
     assert item_named(result, "Week Start")[0] == "metric_view"
 
@@ -534,27 +530,16 @@ def test_merged_items_keep_one_draft_for_all_their_fields_and_edits_apart():
 
 
 
-def test_mapping_items_say_which_table_table_mapping_opens_on():
-    mapping = {"table_mappings": [
-        {"source": {"datasource": "Ops", "table": "Deliveries"}, "target": {"table": "main.ops.deliveries", "grain": "one row per delivery"}},
-        {"source": {"datasource": "Ops", "table": "Daily"}, "target": {"table": "main.ops.daily_utilization", "grain": "one row per day"}},
-    ]}
-    parity = {"outcomes": [{"measure": "On-Time %", "status": "NOT_COMPARABLE", "reason_code": "MISSING_COLUMN",
-                            "reason": "Column(s) on_time_pct not found in the extract; add a column mapping.", "checks": []}]}
-    result = actions(
-        parity=parity, group_mapping=mapping, column_tables={"on_time_pct": "main.ops.deliveries"},
-        business_untranslated=[
-            {"name": "patients", "reason": "Physical column that does not exist in the approved target table daily_utilization"},
-            {"name": "Menu", "reason": "no target tables in the approved mapping"},
-        ],
-    )
-    # The column the extract misses is read from deliveries: the form opens on that entry, naming the column.
-    assert item_named(result, "On-Time %")[1]["mapping_fix"] == {
-        "datasource": "Ops", "table": "Deliveries", "column": "", "target_table": "main.ops.deliveries", "target_column": "on_time_pct",
-    }
-    # A reason naming a mapped table opens on it; one naming none opens the list of tables.
-    assert item_named(result, "patients")[1]["mapping_fix"]["target_table"] == "main.ops.daily_utilization"
-    assert "mapping_fix" not in item_named(result, "Menu")[1]
+def test_a_query_reading_a_missing_column_asks_genie_code_or_the_person_for_the_column():
+    result = actions(scorecard_evaluation={
+        "blocking_findings": [failed_query("Profit", "[UNRESOLVED_COLUMN] A column `profit_amt` cannot be resolved")],
+        "relationship_blockers": [],
+    })
+    lever, profit = item_named(result, "Profit")
+    assert lever == "table_mapping" and profit["question"] == "Which column holds it?" and "mapping_fix" not in profit
+    assert labels(profit) == ["Let Genie Code find the right column", "I know the column"]
+    assert [option.get("needs") for option in profit["options"]] == [None, "column"]
+    assert all(option["operation"]["op"] == "genie_draft" for option in profit["options"])
 
 
 def test_the_table_each_metric_view_column_comes_from():
@@ -566,7 +551,7 @@ def test_the_table_each_metric_view_column_comes_from():
     assert column_tables(view, profile) == {"on_time_pct": "main.ops.deliveries", "region": "main.ops.deliveries", "hours": "main.ops.daily"}
 
 
-def test_a_column_the_mapping_already_pairs_is_not_a_mapping_question():
+def test_a_conversion_that_is_just_a_column_pairs_it_for_the_number_check():
     from datasource_semantic_migration.number_check import column_mappings
 
     mapping = {"table_mappings": [{
@@ -576,11 +561,6 @@ def test_a_column_the_mapping_already_pairs_is_not_a_mapping_question():
     }]}
     # A conversion that is just a column pairs the two for the number check; a real conversion does not.
     assert column_mappings(mapping) == {"On-Time %": "on_time_pct"}
-    parity = {"outcomes": [{"measure": "On-Time %", "status": "NOT_COMPARABLE", "reason_code": "MISSING_COLUMN",
-                            "reason": "Column(s) on_time_pct not found in the extract; add a column mapping.", "checks": []}]}
-    lever, item = item_named(actions(parity=parity, group_mapping=mapping, column_tables={"on_time_pct": "main.ops.daily"}), "On-Time %")
-    assert lever == "metric_view" and labels(item) == ["Accept it unchecked"]
-    assert "The mapping already pairs it with On-Time %" in item["detail"]
 
 
 def test_an_item_genie_code_could_not_settle_shows_its_note():
@@ -617,3 +597,14 @@ def test_what_the_automatic_repair_asks_genie_code_about():
     assert not left_out_for_genie({"name": "Rank", "reason": "RANK() table calculation over the worksheet"})
     assert not left_out_for_genie({"kind": "filter", "name": "Region filter", "reason": "No member selection"})
     assert not left_out_for_genie({"name": "patients", "reason": "column not in the approved mapping"})
+
+
+def test_items_say_where_the_field_stands():
+    result = actions(
+        business_untranslated=[{"name": "Order Diff", "reason": "aggregation ambiguous"}],
+        approximations=[{"name": "Returned", "kind": "value", "detail": "Yes/No instead of true/false."}],
+    )
+    assert item_named(result, "Order Diff")[1]["situation"] == "Left out of the Metric View"
+    assert item_named(result, "Returned")[1]["situation"] == "Built, but shown differently from Tableau"
+    assert "situation" not in item_named(result, "Certify for production")[1]
+

@@ -18,16 +18,15 @@ import re
 from typing import Any
 
 from .decisions import GENIE_DRAFT, UNCHANGED, decided_names, decision_for, item_id, latest_decisions, resolves_item
-from .plain_reasons import not_compared_reason
 from .source_systems import fill_source
 
 # Items are grouped by where the issue is: the input (datasource and table mapping) first, since rebuilding the
 # group from a changed mapping builds the Metric View again, then the Metric View, then Databricks setup.
 CATEGORIES: dict[str, dict[str, str]] = {
     "table_mapping": {
-        "label": "Review the datasource and table mapping",
+        "label": "Check the rows and columns",
         "owner": "Data owner",
-        "why_human": "The input is wrong or incomplete. Someone who knows the data answers; each answer says what happens next.",
+        "why_human": "Someone who knows the data says which rows or column the Metric View needs. Each answer says what happens next.",
     },
     "metric_view": {
         "label": "Review the Metric View",
@@ -61,31 +60,6 @@ def _column_key(name: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(name or "").casefold()).strip("_")
 
 
-def _mapping_target(
-    group_mapping: dict[str, Any] | None, target_table: str | None, *, column: str = "", target_column: str = ""
-) -> dict[str, Any] | None:
-    """Where Table mapping opens for an item: the mapping entry reading target_table (its BI datasource and table),
-    and the BI or Databricks column the item is about when known. None when no entry reads that table."""
-    for entry in (group_mapping or {}).get("table_mappings") or []:
-        if target_table and str((entry.get("target") or {}).get("table") or "").casefold() == str(target_table).casefold():
-            return {
-                "datasource": (entry.get("source") or {}).get("datasource"), "table": (entry.get("source") or {}).get("table"),
-                "column": column, "target_table": entry["target"]["table"], "target_column": target_column,
-            }
-    return None
-
-
-def _tables_named(text: str, group_mapping: dict[str, Any] | None) -> list[str]:
-    """The mapped Databricks tables a reason names (daily_utilization, or main.ops.daily_utilization)."""
-    names = []
-    for entry in (group_mapping or {}).get("table_mappings") or []:
-        table = str((entry.get("target") or {}).get("table") or "")
-        short = table.split(".")[-1]
-        if short and re.search(rf"(?<![\w.]){re.escape(short)}(?!\w)", text or "", flags=re.IGNORECASE):
-            names.append(table)
-    return names
-
-
 def _column_mismatch(reason: str, column_reads: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     """The BI column a left-out item's reason is about, when the reason names the Databricks column Genie Code
     paired it with under another name (State read from state_code, which holds codes, not names).
@@ -116,8 +90,23 @@ def _column_mismatch(reason: str, column_reads: list[dict[str, Any]] | None) -> 
 _LEGACY_OUTSIDE = re.compile(r"\bI will\b")
 
 # The answers every item draws on.
+# Where the field stands, said before an item's question in a table of items that ask it: the same question can be
+# about a field that is built but differs, or one that was left out.
+SITUATIONS = {
+    "not_migrated": "Left out of the Metric View",
+    "formula_mismatch": "Built, but different from {source}'s formula",
+    "approximation": "Built, but shown differently from {source}",
+    "value_mismatch": "Built, but its numbers differ from {source}",
+    "query_failed": "Built, but its query fails",
+    "missing_table_or_column": "Built, but it reads a column that doesn't exist",
+    "average": "Built, but it may total differently from {source}",
+    "duplicate_name": "Two fields have the same name",
+    "filter": "{source} keeps only some rows",
+    "unmapped_datasource": "Uses a field from another {source} datasource",
+}
 FIX, KEEP, REMOVE = "Fix it", "Keep it as it is", "Remove it"
-ACCEPT_UNCHECKED = "Accept it unchecked"
+# A column problem: Genie Code looks in the step 2 tables, or the person picks the column.
+FIND_COLUMN, KNOW_COLUMN = "Let Genie Code find the right column", "I know the column"
 
 _ACCESS_ERRORS = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have .*privilege|USE CATALOG|USE SCHEMA", re.IGNORECASE)
 _PLATFORM_ERRORS = re.compile(r"WAREHOUSE|TIMEOUT|TIMED OUT|RESOURCE_EXHAUSTED|SERVICE_UNAVAILABLE", re.IGNORECASE)
@@ -218,9 +207,17 @@ def _draft(label: str, names: list[str], request: str) -> dict[str, Any]:
     return _option(label, {"op": "genie_draft", "measures": names, "request": request})
 
 
+def _column(label: str, names: list[str], request: str) -> dict[str, Any]:
+    """An answer where the person picks the column that holds the field, from the tables chosen in step 2; Repair and
+    recheck asks Genie Code to read it (the choice goes with the request). No mapping edit, no rebuild."""
+    return _option(label, {"op": "genie_draft", "measures": names, "request": request}, needs="column")
+
+
 def _tell_genie(option: dict[str, Any]) -> dict[str, Any]:
     """A Genie Code answer on an item Genie Code already tried: the same inputs would give the same answer, so
-    asking again needs a note saying what to do differently."""
+    asking again needs a note saying what to do differently. A column the person picks is that difference."""
+    if option.get("needs") == "column":
+        return option
     label = f"{option['label']}: tell Genie Code how"
     return {**option, "id": _slug(label), "label": label, "needs": "note"}
 
@@ -296,7 +293,16 @@ def _scorecard_item(
             name, f"Uses a field from another {source} datasource that the table mapping does not map.", "",
             question="Which Databricks table holds that datasource's data?",
             blocking=True, stage="design", kind="unmapped_datasource",
-            options=[_map("Map its tables in Table mapping"), _option("Nothing holds it: leave it out")], **extra,
+            options=[
+                _option(
+                    "Build it: tell Genie Code which table holds it",
+                    {"op": "genie_draft", "measures": [target_name or name],
+                     "request": f"Build {target_name or name}; it uses a field from another {source} datasource. "
+                                "The person's note says which Databricks table holds that data."},
+                    needs="note",
+                ),
+                _option("Nothing holds it: leave it out"),
+            ], **extra,
         )
     if "MEASURE_QUERY_FAILED" in codes:
         error = _query_error(scorecard)
@@ -314,15 +320,16 @@ def _scorecard_item(
             )
         if _DATA_ERRORS.search(error):
             # F: the query reads a table or column that is not there.
+            field = target_name or name
             return "table_mapping", _item(
                 name, f"The query reads a table or column that does not exist: {error}", "",
-                question="Which Databricks table or column holds it?",
+                question="Which column holds it?",
                 blocking=True, stage="design", kind="missing_table_or_column",
-                **({"mapping_fix": target} if (target := next((
-                    _mapping_target(group_mapping, table) for table in _tables_named(error, group_mapping)
-                ), None)) else {}),
                 options=[
-                    _map("Pick it in Table mapping"),
+                    _draft(FIND_COLUMN, [field], f"{field} reads a table or column that does not exist ({error}). "
+                           "Find the column that holds it in this group's tables and rewrite it to read that column."),
+                    _column(KNOW_COLUMN, [field], f"{field} reads a table or column that does not exist ({error}). "
+                            "Rewrite it to read the column the person chose."),
                     *([_option(REMOVE, {"op": "remove_field", "name": target_name, "before": current})] if current is not None else []),
                 ], **extra,
             )
@@ -523,69 +530,6 @@ def _value_mismatch_item(
     )
 
 
-_MISSING_COLUMNS = re.compile(r"^Column\(s\) (.+?) not found in the extract")
-_PLAIN_COLUMN = re.compile(r"\s*`?([A-Za-z_]\w*)`?\s*")
-
-
-def _mapped_columns(group_mapping: dict[str, Any] | None) -> dict[str, str]:
-    """Databricks columns the mapping pairs with a BI field (by column key -> the BI field): its column mappings, and
-    unit conversions that are just a column."""
-    paired = {}
-    for entry in (group_mapping or {}).get("table_mappings") or []:
-        for conversion in entry.get("unit_conversions") or []:
-            plain = _PLAIN_COLUMN.fullmatch(str(conversion.get("target_expression") or ""))
-            if plain and conversion.get("source_field"):
-                paired[_column_key(plain.group(1))] = str(conversion["source_field"])
-        for field, column in (entry.get("columns") or {}).items():
-            paired[_column_key(column)] = str(field)
-    return paired
-
-
-def _not_compared_item(
-    outcome: dict[str, Any],
-    source: str,
-    parameters: list[dict[str, Any]] | None = None,
-    *,
-    group_mapping: dict[str, Any] | None = None,
-    column_tables: dict[str, str] | None = None,
-) -> tuple[str, dict[str, Any]]:
-    """E: a measure the number check could not compare. Accepting it unchecked is the answer, except when the
-    extract misses a column the table mapping can name (F)."""
-    code = outcome.get("reason_code")
-    name = outcome["measure"]
-    detail = f"Not compared with {source}: {not_compared_reason(outcome, source, parameters)}"
-    if outcome.get("table_row_count"):
-        detail = f"{source}'s automatic row count for {name} (\"{name} (Count)\" in {source}). " + detail
-    found = _MISSING_COLUMNS.match(str(outcome.get("reason") or ""))
-    columns = [part.strip() for part in found.group(1).split(",")] if found else []
-    paired = _mapped_columns(group_mapping)
-    if code == "MISSING_COLUMN" and columns and all(_column_key(column) in paired for column in columns):
-        # The mapping already pairs them (a check written before it used every pairing): nothing to map.
-        fields = ", ".join(paired[_column_key(column)] for column in columns)
-        return "metric_view", _item(
-            name, f"{detail} The mapping already pairs it with {fields}, so the next number check compares it.", "",
-            question="Accept it without a number check?", blocking=False, stage="parity", kind="not_compared",
-            options=[_option(ACCEPT_UNCHECKED)],
-        )
-    if code == "MISSING_COLUMN":
-        # The Databricks columns no BI column is paired with: Table mapping opens on the table that has them.
-        target = next((
-            fix for column in columns
-            if (fix := _mapping_target(group_mapping, (column_tables or {}).get(_column_key(column)), target_column=column))
-        ), None)
-        return "table_mapping", _item(
-            name, detail, "", question="Which extract column holds it?",
-            blocking=False, stage="parity", kind="not_compared",
-            options=[_map("Pick it in Table mapping"), _option(ACCEPT_UNCHECKED)],
-            **({"mapping_fix": target} if target else {}),
-        )
-    return "metric_view", _item(
-        name, detail, "", question="Accept it without a number check?",
-        blocking=False, stage="parity", kind="not_compared",
-        options=[_option(ACCEPT_UNCHECKED)],
-    )
-
-
 def _add_parity_items(
     buckets: dict[str, list[dict[str, Any]]],
     automatic: list[dict[str, str]],
@@ -596,18 +540,10 @@ def _add_parity_items(
     group_mapping: dict[str, Any] | None = None,
     column_tables: dict[str, str] | None = None,
 ) -> None:
-    """Number-check results: mismatches need a fix, unverified measures need evidence, matches are done."""
+    """Number-check results: mismatches need a fix and matches are done. A measure the check could not compare is the
+    check's limit, not a person's question: it is listed with its reason (measure_breakdown), and sign-off says how
+    many it accepts unchecked."""
     if not parity:
-        buckets["metric_view"].append(
-            _item(
-                f"Compare numbers with {source}",
-                f"No numbers were compared with {source}. To compare them, upload the TDSX or TWBX with its extract "
-                "and run the number check.", "",
-                question="Accept the Metric View without a number check?",
-                blocking=False, stage="parity", kind="numbers_not_compared",
-                options=[_option(ACCEPT_UNCHECKED)],
-            )
-        )
         return
     outcomes = parity.get("outcomes") or []
     for outcome in outcomes:
@@ -615,20 +551,6 @@ def _add_parity_items(
         if outcome["status"] == "FAILED_VALUE" and outcome["measure"].casefold() not in already_reported:
             category, item = _value_mismatch_item(outcome["measure"], outcome, source, None)
             buckets[category].append(item)
-    for outcome in outcomes:
-        if outcome["status"] == "NOT_COMPARABLE":
-            category, item = _not_compared_item(
-                outcome, source, parameters, group_mapping=group_mapping, column_tables=column_tables
-            )
-            buckets[category].append(item)
-    if not outcomes:
-        reason = (parity.get("summary") or {}).get("reason") or "no measure could be compared"
-        buckets["metric_view"].append(
-            _item(f"Compare numbers with {source}",
-                  f"Not compared: {reason}. To compare them, upload the TDSX or TWBX with its extract and run the number check.",
-                  "", question="Accept the Metric View without a number check?", blocking=False, stage="parity",
-                  kind="numbers_not_compared", options=[_option(ACCEPT_UNCHECKED)])
-        )
     for item in outcomes:
         # A match within rounding (a ratio computed in DECIMAL) is a match.
         if item["status"] in {"PASS_EXACT", "PASS_WITH_TOLERANCE"}:
@@ -913,9 +835,10 @@ def build_action_groups(
                 _item(
                     name, f"{reason.rstrip('.')}. The Metric View reads {column} from {target}.", "",
                     question=f"Which column holds the values {name} needs?",
-                    blocking=False, stage="translation", kind="not_migrated", mapping_fix=mismatch,
+                    blocking=False, stage="translation", kind="not_migrated",
                     options=[
-                        _map("Pick it in Table mapping"),
+                        _column(KNOW_COLUMN, names,
+                                f"Build {name} from the column the person chose. It was left out because: {reason}"),
                         _draft(f"{target_column} is right: adapt {name} to it", names,
                                f"Build {name} for the values {target} holds. It was left out because: {reason}"),
                         _option("Nothing holds it: leave it out"),
@@ -926,12 +849,13 @@ def build_action_groups(
             # F: the table or column it needs is not in the mapping.
             buckets["table_mapping"].append(
                 _item(
-                    name, reason, "", question="Which Databricks table or column holds it?",
+                    name, reason, "", question="Which column holds it?",
                     blocking=False, stage="translation", kind="not_migrated",
-                    options=[_map("Pick it in Table mapping"), _option("Nothing holds it: leave it out")],
-                    **({"mapping_fix": target} if (target := next((
-                        _mapping_target(group_mapping, table) for table in _tables_named(reason, group_mapping)
-                    ), None)) else {}),
+                    options=[
+                        _column(KNOW_COLUMN, names,
+                                f"Build {name} from the column the person chose. It was left out because: {reason}"),
+                        _option("Nothing holds it: leave it out"),
+                    ],
                 )
             )
         else:
@@ -1038,10 +962,14 @@ def build_action_groups(
     }
     _add_parity_items(buckets, automatic, parity, source, value_mismatches, (metric_view or {}).get("parameters"),
                       group_mapping=group_mapping, column_tables=column_tables)
+    unchecked = sum(item.get("status") == "NOT_COMPARABLE" for item in (parity or {}).get("outcomes") or [])
     buckets["sign_off"].append(
         _item(
             "Certify for production",
-            "Not approved for production yet.",
+            "Not approved for production yet."
+            + (f" {unchecked} {'measure' if unchecked == 1 else 'measures'} couldn't be checked against {source}"
+               " (see Measures); signing off accepts them unchecked." if unchecked else "")
+            + ("" if parity else f" No numbers were compared with {source}; signing off accepts them unchecked."),
             "Approve it once the numbers match.",
             blocking=False, stage="certify", kind="certify",
         )
@@ -1125,6 +1053,9 @@ def build_action_groups(
             if decision:
                 item["decision"] = decision
             kept.append(item)
+        for item in kept:
+            if item.get("kind") in SITUATIONS:
+                item["situation"] = SITUATIONS[item["kind"]].format(source=source)
         if kept:
             groups.append({"category": key, **fill_source(CATEGORIES[key], source), "items": kept,
                            "blocking": any(item["blocking"] for item in kept)})

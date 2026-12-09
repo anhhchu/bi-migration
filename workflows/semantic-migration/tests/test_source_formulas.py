@@ -61,6 +61,7 @@ def test_each_measure_in_the_report_carries_its_formula_and_datasource():
 def test_tables_list_rows_key_versions_and_the_fields_each_column_gives():
     profile = {"targets": [
         {"table": "main.shop.customer_versions", "row_count": 5200, "worked_out_key": ["customer_id", "valid_from"],
+         "columns": {"customer_id": "string", "display_name": "string", "customer_tier": "string", "valid_from": "date"},
          "versioned": {"periods": [["valid_from", "valid_to"]], "current_rows": "valid_to is null"}},
         {"table": "main.shop.manager_assignments", "row_count": 5, "worked_out_key": [], "versioned": {"periods": [["valid_from", "valid_to"]]},
          "key_evidence": "No column is unique"},
@@ -80,6 +81,7 @@ def test_tables_list_rows_key_versions_and_the_fields_each_column_gives():
         {"column": "customer_tier", "fields": ["Segment"]},
         {"column": "display_name", "fields": ["Customer Name", "Customer"]},
     ]
+    assert facts[0]["all_columns"] == ["customer_id", "customer_tier", "display_name", "valid_from"]
     assert facts[1]["key"] == [] and facts[1]["key_evidence"] == "No column is unique" and facts[1]["columns"] == []
 
 

@@ -149,7 +149,10 @@ def test_parity_stage_reports_the_number_check():
     assert parity_stage(None)["status"] == "NOT_RUN"
     assert parity_stage(_parity(["PASS_EXACT", "PASS_WITH_TOLERANCE"]))["status"] == "PASS"
     assert gate(parity=_parity(["PASS_EXACT"]))["status"] == "READY_FOR_SIGN_OFF"
-    assert parity_stage(_parity(["PASS_EXACT", "NOT_COMPARABLE"]))["status"] == "WARN"
+    # Unchecked is not proven: Parity stays Review and says where to see why; no person's answer is asked.
+    skipped = parity_stage(_parity(["PASS_EXACT", "NOT_COMPARABLE"]))
+    assert skipped["status"] == "WARN" and "1 could not be compared" in skipped["summary"]
+    assert "signing off accepts them unchecked" in skipped["next_step"]
     failed = gate(parity=_parity(["PASS_EXACT", "FAILED_VALUE"]))
     assert failed["status"] == "BLOCKED" and "differ from Tableau" in failed["headline"] + str(failed["stages"])
     assert parity_stage(_parity([], reason="no extract"))["status"] == "NOT_RUN"
