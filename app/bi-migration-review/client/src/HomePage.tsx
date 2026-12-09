@@ -312,9 +312,12 @@ export function HomePage({ onStart }: { onStart: (option: StartOption) => void }
         <figure className="home-figure">
           <img
             src="/metric-view-report-example.png"
-            alt="Semantic group review: run status, group list, membership, Metric View link, and release gate stages"
+            alt="Step 3 review of a semantic group: run details, group list, release gate stages, how many measures match Tableau, and the Measures tab with each Tableau formula next to its Metric View SQL"
           />
-          <figcaption>Step 3: each group shows its status, membership, Metric View link, and release gate.</figcaption>
+          <figcaption>
+            Step 3: each group shows its release gate, how many measures match Tableau, and tabs for what needs you, its
+            measures with their Tableau formulas, its tables, and its business questions.
+          </figcaption>
         </figure>
       </section>
     </div>
