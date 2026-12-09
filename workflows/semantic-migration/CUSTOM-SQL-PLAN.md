@@ -200,6 +200,7 @@ New `test_custom_sql.py` (reading); additions to `test_tableau_parser.py`, `test
 3. Matching and mapping rows: case A, then case B.
 4. Step 2 evidence, the other-workspace warning, and the SQL toggle; Genie Code hand-off.
 5. Live check: a real Databricks-SQL workbook (not committed) and a synthetic case B workbook against copied tables.
+6. Grouping score fixes (section 12), only after their test passes.
 
 ## 10. Cost
 
@@ -213,3 +214,41 @@ Parsing is in memory, well under a second per datasource. Case A adds one Unity 
 4. Grouping uses the Databricks tables as evidence where they are certain, for every datasource (section 3). This partly reverses `TABLE-MATCHING-PLAN.md` section 5, which points here.
 
 To check on real files: the connection class names Tableau writes for Synapse, Fabric, and the other new connectors (section 2).
+
+## 12. Grouping score: proposed fixes, to test with more sample files
+
+Status: proposed 2026-12-09, not decided. Release 0.1.0 ships the current score, which the Home page describes.
+
+### 12.1 Two problems
+
+Both were found by scoring all 120 pairs of the 16 datasources in 11 public Tableau sample workbooks with `semantic_groups.semantic_similarity`:
+
+1. **Connection types add the same points to unrelated pairs.** Nearly every datasource has the `federated` wrapper and an extract (`hyper`), so the connections list (10%) gives every pair 0.05 to 0.10. As a result, 53 of the 120 pairs reach the 0.10 cutoff that sends a pair to Genie Code. Leaving out the wrapper and extract types is not enough: unrelated Excel datasources still share `excel-direct`, and a migration on one warehouse would share `snowflake`.
+2. **A list empty in both datasources counts as a full match.** `_jaccard` returns 1.0 when both lists are empty, so two datasources without calculations get 0.30 for nothing. No sample pair has this, so the samples cannot show its effect.
+
+### 12.2 What the samples show
+
+Subjects were labeled by hand: the four Superstore business datasources are one subject, the in-store and online transactions another, and each other workbook its own. Helpers were left out.
+
+| 120 sample pairs | Current score | Wrapper and extract types left out, empty lists left out |
+|---|---|---|
+| Same subject | 0.34 to 0.64 | 0.34 to 0.64 |
+| Different subjects | at most 0.11, median 0.08 | at most 0.11, median 0.05 |
+| Gap between the two | 0.22 | 0.22 |
+| Pairs at 0.10 or more | 53 | 52 |
+
+The samples already separate well, and the first version of the fixes changes almost nothing. So nothing is shipped until more varied files show a difference.
+
+### 12.3 Proposed fixes
+
+- **A. Drop the connection-types list.** The source system becomes part of each table's identity instead: its full name, with server, database, and schema, when the Databricks table is not certain (section 3). Starting value: the list's 10% is shared out over the other lists in proportion to their weights.
+- **B. Leave out a list empty in both datasources,** and share its weight out over the lists either datasource has.
+- **C. The 0.10 cutoff** is set again from the measurements once A is in.
+
+### 12.4 How the fixes are tested before they are built
+
+1. **More sample files**, with the cases the fixes target: datasources without calculations, many datasources on one warehouse (Snowflake, SQL Server), unrelated subjects on the same connection, copies of one workbook, and custom SQL. Real customer files are scored locally and never committed.
+2. **Labels:** for each set of files, a person writes down which datasources share a subject, which are the groups expected.
+3. **Scoring check** (`scripts/check_grouping_scores.py`, committed with the fixes): it scores every pair with the current and the proposed score, reading the labels from a file, and reports the range within subjects, the highest score across subjects, the gap, and the pairs at or above the cutoff. It runs locally, without Databricks.
+4. **Genie Code check, only with the user's approval**, because it costs Job runs: Propose a few times on each set with each score, and compare the groups with the labels: datasource pairs put together that should be, and pairs put together that should not be.
+5. **Ship when** the gap shrinks on no set, widens on a set with the targeted cases, and Genie Code's groups are no worse. The same commit updates the Home page ("How datasources are grouped") and the release notes.
