@@ -26,7 +26,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "Unlicensed",
+  "license": "MIT",
   "description": "Review BI migration groups, mappings, and readiness evidence",
   "dependencies": {
     "@databricks/appkit": "0.84.0",
