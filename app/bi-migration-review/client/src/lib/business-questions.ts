@@ -60,6 +60,65 @@ export function questionsBySheet(
   return [...groups.values()];
 }
 
+export type QuestionGroup = {
+  key: string;
+  // The workbook the questions come from, or the datasource whose KPIs they ask about.
+  title: string;
+  kpis: boolean;
+  dashboards: string[];
+  questions: BusinessQuestion[];
+};
+
+/** The questions by workbook (most cover several sheets, so a sheet heading would repeat per question), or by the
+ * datasource whose KPIs they ask about; in each, the ones that need attention (waiting, failing) first. */
+export function questionsByWorkbook(questions: BusinessQuestion[]): QuestionGroup[] {
+  const groups = new Map<string, QuestionGroup>();
+  for (const question of questions) {
+    const sheet = question.sheets?.[0];
+    const kpiSource = question.kpis?.[0]?.datasource;
+    const key = sheet
+      ? `workbook:${sheet.workbook ?? ''}`
+      : question.kpis?.length
+        ? `kpis:${kpiSource ?? ''}`
+        : 'other';
+    const title = sheet
+      ? sheet.workbook || 'Workbook'
+      : question.kpis?.length
+        ? `${kpiSource || 'Datasource'} · KPIs (uploaded without its reports)`
+        : 'Other questions';
+    const group = groups.get(key) ?? {
+      key,
+      title,
+      kpis: !sheet && Boolean(question.kpis?.length),
+      dashboards: [],
+      questions: [],
+    };
+    for (const dashboard of (question.sheets ?? []).flatMap((item) => item.dashboards ?? [])) {
+      if (!group.dashboards.includes(dashboard)) group.dashboards.push(dashboard);
+    }
+    group.questions.push(question);
+    groups.set(key, group);
+  }
+  const attention = (question: BusinessQuestion) => (question.status === 'ANSWERED' ? 1 : 0);
+  return [...groups.values()].map((group) => ({
+    ...group,
+    questions: [...group.questions].sort((left, right) => attention(left) - attention(right)),
+  }));
+}
+
+/** Left-out fields that answerable-in-waiting questions need, with how many questions wait on each (by name key). */
+export function questionsWaitingOn(questions: BusinessQuestion[] | undefined): Map<string, number> {
+  const waiting = new Map<string, number>();
+  for (const question of questions ?? []) {
+    if (question.dropped || question.status !== 'WAITING') continue;
+    for (const name of question.waiting_on ?? []) {
+      const key = name.split(/\s+/).join(' ').trim().toLowerCase();
+      waiting.set(key, (waiting.get(key) ?? 0) + 1);
+    }
+  }
+  return waiting;
+}
+
 /** The questions after a person drops one (or keeps one they dropped), counted again. */
 export function withQuestionDropped(
   part: BusinessQuestions,

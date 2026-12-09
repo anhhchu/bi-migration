@@ -22,10 +22,20 @@ from .action_items import (
     plain_language,
     reconcile_import_exclusions,
 )
-from .business_questions import QUESTIONS_FILE, dropped_questions, questions_dir, report_part
+from .business_questions import (
+    DIGEST_FILE,
+    FROM_IMPORT_FILE,
+    QUESTIONS_FILE,
+    dropped_questions,
+    questions_dir,
+    report_part,
+    restated,
+)
 from .gate import build_gate
 from .repair_history import history_for_report, load_history, requesters, saved_runs
 from .source_systems import fill_source, source_label, source_system_of
+from .source_formulas import source_formulas
+from .table_facts import table_facts
 from .report_html import render_workflow_html  # noqa: F401  (re-exported for notebooks)
 from .proposal_handoff import build_handoff
 from .table_matching import OUTCOME_LABELS
@@ -33,7 +43,7 @@ from .table_matching import OUTCOME_LABELS
 # The shape of the group reports (migration-review.json, repair-review.json). Raise it whenever a report gains or
 # changes a part the App reads; the App (client/src/lib/report-version.ts) offers to rebuild a report written by an
 # older version. Reports before versions existed count as version 1.
-REPORT_VERSION = 6
+REPORT_VERSION = 7
 
 
 def build_grouping_review(
@@ -241,6 +251,27 @@ def _group_datasource_irs(group: dict[str, Any]) -> list[dict[str, Any]]:
     return irs
 
 
+def _read_json_file(path: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _group_metric_irs(group: dict[str, Any]) -> list[dict[str, Any]]:
+    """The group's datasources' metric IR (each source measure with its formula), through its manifest, when the files
+    can be read here (in a Job)."""
+    manifest_path = Path(str(group.get("internal_path") or "")) / "group-manifest.json"
+    if not group.get("internal_path") or not manifest_path.is_file():
+        return []
+    irs = []
+    for datasource in json.loads(manifest_path.read_text(encoding="utf-8")).get("datasources") or []:
+        path = Path(str(datasource.get("metric_ir_path") or ""))
+        if datasource.get("metric_ir_path") and path.is_file():
+            irs.append(json.loads(path.read_text(encoding="utf-8")))
+    return irs
+
+
 def _group_target_profile(group: dict[str, Any]) -> dict[str, Any] | None:
     """The group's target profile (each mapped table's columns), when it can be read here (in a Job)."""
     path = Path(str(group.get("internal_path") or "")) / "target-profile.json"
@@ -262,8 +293,11 @@ def build_group_review(
     repair_history: dict[str, Any] | None = None,
     business_questions: dict[str, Any] | None = None,
     dropped: dict[str, dict[str, Any]] | None = None,
+    metric_irs: list[dict[str, Any]] | None = None,
+    questions_import: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """repair_history is the group's _internal/repair/history.json, read from the group's internal folder when not
+    """metric_irs are the group's datasources' metric IR, read from the group manifest when not given (Jobs): each
+    measure's formula as people read it comes from them. repair_history is the group's _internal/repair/history.json, read from the group's internal folder when not
     given (Jobs); business_questions (the checked report questions, business-questions/questions.json) and dropped
     (the questions people dropped, by id) likewise. parity is the latest number check result for the group (parity-results.json), when one ran; decisions are
     people's decisions on its action items (groups/<group>/decisions.json). datasource_irs are the group's parsed
@@ -274,6 +308,8 @@ def build_group_review(
         datasource_irs = _group_datasource_irs(group)
     if target_profile is None:
         target_profile = _group_target_profile(group)
+    if metric_irs is None:
+        metric_irs = _group_metric_irs(group)
     if repair_history is None and group.get("internal_path") and Path(str(group["internal_path"])).is_dir():
         # Before any run records history, the runs the group saved (the App adds their links).
         repair_history = load_history(str(group["internal_path"])) or {
@@ -282,6 +318,18 @@ def build_group_review(
     if business_questions is None and group.get("internal_path"):
         questions_path = questions_dir(str(group["internal_path"])) / QUESTIONS_FILE
         business_questions = json.loads(questions_path.read_text(encoding="utf-8")) if questions_path.is_file() else None
+    # questions_import is the import's questions and the report digest ({"from_import", "digest"}), read from the
+    # group's internal folder when not given (Jobs): questions that wait on a field are stated again from them.
+    if questions_import is None and group.get("internal_path"):
+        folder = questions_dir(str(group["internal_path"]))
+        questions_import = {
+            "from_import": _read_json_file(folder / FROM_IMPORT_FILE),
+            "digest": _read_json_file(folder / DIGEST_FILE),
+        }
+    if business_questions and questions_import:
+        business_questions = restated(
+            business_questions, questions_import.get("from_import"), questions_import.get("digest"), metric_view
+        )
     source = source_label(group)
     agent_result = evaluation.get("agent_result") or {}
     measure_expressions = {
@@ -458,6 +506,10 @@ def build_group_review(
             {
                 "priority": "BLOCKING" if any(item["blocking"] for item in design) else "REVIEW",
                 "title": action_group["label"],
+                # What blocks, by name: the Design stage says it.
+                "blocking_names": [
+                    name for item in design if item["blocking"] for name in (item.get("names") or [item["title"]])
+                ],
             }
             for action_group in action_groups["groups"]
             # Business decisions are reported under Translation and numbers under Parity; Design covers
@@ -478,6 +530,7 @@ def build_group_review(
         reasons={name: str(entry.get("reason") or "") for entry in untranslated for name in entry_names(entry)},
         source=source,
         parameters=(metric_view or {}).get("parameters"),
+        formulas=source_formulas(metric_irs),
     )
     for stage in gate["stages"]:
         if stage["key"] in STAGE_BUCKETS and breakdown:
@@ -527,6 +580,8 @@ def build_group_review(
         # The questions the BI reports answer, each with its SQL and whether it runs on the Metric View.
         "business_questions": report_part(business_questions, dropped if dropped is not None else dropped_questions(group_path)),
         "column_reads": reads,
+        # Each table the Metric View reads: rows, key, versions, and the BI fields each column gives.
+        "tables": table_facts(target_profile, reads),
         "notes": agent_result.get("notes", []),
         "repair": repair,
         "report_path": report_path,

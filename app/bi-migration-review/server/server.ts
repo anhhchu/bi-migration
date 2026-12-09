@@ -959,13 +959,29 @@ await createApp({
                   const migrationReview = await readJson<{
                     readiness?: string;
                     status?: string;
-                    gate?: { status?: string };
+                    gate?: { status?: string; headline?: string };
+                    action_groups?: { groups?: Array<{ category?: string; items?: Array<{ settled?: boolean }> }> };
+                    business_questions?: { answerable?: number; total?: number } | null;
                   }>(`${entryPath}/reports/groups/${group.group_id}/migration-review.json`);
                   return {
                     ...group,
                     readiness: migrationReview?.readiness ?? null,
                     gateStatus: migrationReview?.gate?.status ?? null,
+                    gateHeadline: migrationReview?.gate?.headline ?? null,
                     migrationStatus: migrationReview?.status ?? null,
+                    // What the group list shows under each name: items to decide (sign-off apart) and questions.
+                    toDecide: migrationReview?.action_groups
+                      ? (migrationReview.action_groups.groups ?? [])
+                          .filter((item) => item.category !== 'sign_off')
+                          .flatMap((item) => item.items ?? [])
+                          .filter((item) => !item.settled).length
+                      : null,
+                    questions: migrationReview?.business_questions
+                      ? {
+                          answerable: migrationReview.business_questions.answerable ?? 0,
+                          total: migrationReview.business_questions.total ?? 0,
+                        }
+                      : null,
                   };
                 })
               );

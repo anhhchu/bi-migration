@@ -84,9 +84,20 @@ GATE_TEXT = {
 }
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
 def _translation_stage(
-    *, has_candidate: bool, coverage: dict[str, Any], untranslated: list[dict[str, Any]], source: str
+    *,
+    has_candidate: bool,
+    coverage: dict[str, Any],
+    untranslated: list[dict[str, Any]],
+    source: str,
+    measure_names: set[str] | None = None,
 ) -> dict[str, Any]:
+    """measure_names are the source measures' names (casefolded): the stage counts measures, and says how many other
+    items (dimensions, parameters, filters) also wait for a decision."""
     if not has_candidate:
         return _stage(
             "translation", "Translation", FAIL, "No Metric View was created.",
@@ -97,15 +108,22 @@ def _translation_stage(
     ratio = f"{translated} of {total} {source} measures are in the Metric View" if total else "Not recorded"
     if untranslated:
         all_names = [name for item in untranslated for name in (entry_names(item) or ["unnamed"])]
-        count = entry_field_count(untranslated)
-        names = ", ".join(_short(name) for name in all_names[:3])
-        if len(all_names) > 3:
-            names += ", …"
-        return _stage(
-            "translation", "Translation", WARN,
-            f"{ratio}; {count} left out {'needs' if count == 1 else 'need'} a decision ({names}).",
-            "Decide on each item left out.",
-        )
+
+        def named(names: list[str]) -> str:
+            return ", ".join(_short(name) for name in names[:3]) + (", …" if len(names) > 3 else "")
+
+        if measure_names:
+            measures = [name for name in all_names if " ".join(name.split()).casefold() in measure_names]
+            others = len(all_names) - len(measures)
+            if measures:
+                summary = f"{ratio}; {len(measures)} left out {'needs' if len(measures) == 1 else 'need'} a decision ({named(measures)})"
+                summary += f"; so {'does' if others == 1 else 'do'} {others} other {'item' if others == 1 else 'items'}." if others else "."
+            else:
+                summary = f"{ratio}; {_plural(others, 'other item')} left out {'needs' if others == 1 else 'need'} a decision ({named(all_names)})."
+        else:
+            count = entry_field_count(untranslated)
+            summary = f"{ratio}; {count} left out {'needs' if count == 1 else 'need'} a decision ({named(all_names)})."
+        return _stage("translation", "Translation", WARN, summary, "Decide on each item left out.")
     left_out = (total or 0) - (translated or 0)
     return _stage(
         "translation", "Translation", PASS,
@@ -114,12 +132,16 @@ def _translation_stage(
 
 
 def _contract_stage(*, metric_view: dict[str, Any] | None, group_mapping: dict[str, Any] | None) -> dict[str, Any]:
-    tables = []
+    # One entry per table: several datasources can map the same table, each with its own mapping entry.
+    tables: list[dict[str, Any]] = []
     for entry in (group_mapping or {}).get("table_mappings", []):
         target = entry.get("target", {})
-        tables.append(
-            {"table": target.get("table"), "grain": target.get("grain") or entry.get("source", {}).get("grain")}
-        )
+        grain = target.get("grain") or entry.get("source", {}).get("grain")
+        same = next((item for item in tables if item["table"] == target.get("table")), None)
+        if same is None:
+            tables.append({"table": target.get("table"), "grain": grain})
+        elif grain and not same["grain"]:
+            same["grain"] = grain
     measures = [
         {"name": item.get("name"), "expression": str(item.get("expr", "")), **infer_additivity(str(item.get("expr", "")))}
         for item in (metric_view or {}).get("measures", [])
@@ -128,7 +150,7 @@ def _contract_stage(*, metric_view: dict[str, Any] | None, group_mapping: dict[s
     # Grain is information (worked out in the build when the mapping does not state it), never something to fix.
     missing_grain = [item["table"] for item in tables if not item["grain"]]
     unknown = [item["name"] for item in measures if item["additivity"] == "unknown"]
-    summary = f"Grain known for {len(tables) - len(missing_grain)} of {len(tables)} table(s)."
+    summary = f"Grain known for {len(tables) - len(missing_grain)} of {_plural(len(tables), 'table')}."
     if not tables or unknown:
         problems = []
         if not tables:
@@ -139,8 +161,7 @@ def _contract_stage(*, metric_view: dict[str, Any] | None, group_mapping: dict[s
     else:
         status, next_step = PASS, None
     return _stage(
-        "contract", "Contract", status, summary + " How each measure totals is inferred; owners confirm it.",
-        next_step, tables=tables, measures=measures,
+        "contract", "Contract", status, summary, next_step, tables=tables, measures=measures,
     )
 
 
@@ -174,8 +195,13 @@ def _design_summary(
 def _design_stage(*, scorecard_evaluation: dict[str, Any] | None, repair: dict[str, Any], review_actions: list[dict[str, Any]]) -> dict[str, Any]:
     blocking_actions = [action for action in review_actions if action.get("priority") == "BLOCKING"]
     if blocking_actions:
-        titles = "; ".join(str(action.get("title")) for action in blocking_actions)
-        return _stage("design", "Design", FAIL, f"Blocked: {titles}.", "Fix the blocking items below.")
+        names = [str(name) for action in blocking_actions for name in action.get("blocking_names") or []]
+        if names:
+            listed = ", ".join(_short(name) for name in names[:3]) + (", …" if len(names) > 3 else "")
+            summary = f"Blocked by {_plural(len(names), 'item')}: {listed}."
+        else:
+            summary = f"Blocked: {'; '.join(str(action.get('title')) for action in blocking_actions)}."
+        return _stage("design", "Design", FAIL, summary, "Fix the blocking items below.")
     if not scorecard_evaluation:
         return _stage(
             "design", "Design", NOT_RUN, "The measure checks have not run yet.",
@@ -271,7 +297,14 @@ def build_gate(
     """source is the display name of the BI tool; parity is the number check result, when it ran."""
     coverage = repair.get("coverage_after") or {}
     stages = [
-        _translation_stage(has_candidate=has_candidate, coverage=coverage, untranslated=untranslated, source=source),
+        _translation_stage(
+            has_candidate=has_candidate, coverage=coverage, untranslated=untranslated, source=source,
+            measure_names={
+                " ".join(str(card["source_name"]).split()).casefold()
+                for card in (scorecard_evaluation or {}).get("scorecards") or []
+                if card.get("source_name")
+            } or None,
+        ),
         _contract_stage(metric_view=metric_view, group_mapping=group_mapping),
         _design_stage(scorecard_evaluation=scorecard_evaluation, repair=repair, review_actions=review_actions),
         _parity_stage(parity, source),

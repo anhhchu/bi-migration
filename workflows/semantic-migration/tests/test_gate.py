@@ -100,7 +100,7 @@ def test_an_unknown_grain_is_information_and_review_actions_still_need_review():
     contract = next(stage for stage in result["stages"] if stage["key"] == "contract")
 
     assert result["status"] == "NEEDS_REVIEW"
-    assert contract["status"] == "PASS" and contract["summary"].startswith("Grain known for 0 of 1 table(s).")
+    assert contract["status"] == "PASS" and contract["summary"] == "Grain known for 0 of 1 table."
     assert "grain" not in str(contract["next_step"] or "")
     assert statuses(result)["design"] == "WARN"
 

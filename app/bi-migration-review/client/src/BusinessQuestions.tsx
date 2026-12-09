@@ -1,36 +1,39 @@
 import { useState } from 'react';
 import { Badge, Button } from '@databricks/appkit-ui/react';
-import { FoldableCard } from './FoldableCard';
-import { ExternalLink, MessageSquareText } from 'lucide-react';
+import { ExternalLink, Sparkles } from 'lucide-react';
 import { SqlBlock } from './SqlBlock';
 import {
   QUESTION_STATUS,
-  questionsBySheet,
+  questionsByWorkbook,
   type BusinessQuestion,
   type BusinessQuestions,
-  type QuestionSheet,
 } from '@/lib/business-questions';
 import { benchmarkCount, type GenieAgent } from '@/lib/genie-agent';
-
-const sheetTitle = (sheet: QuestionSheet | null, kpiSource?: string) =>
-  sheet
-    ? [sheet.workbook, sheet.name].filter(Boolean).join(' · ') +
-      (sheet.dashboards?.length ? ` (on ${sheet.dashboards.join(', ')})` : '')
-    : kpiSource !== undefined
-      ? `${kpiSource || 'Datasource'} · KPIs (uploaded without its reports)`
-      : 'Other questions';
 
 function QuestionRow({
   question,
   saving,
   onChange,
+  onOpenNeeds,
 }: {
   question: BusinessQuestion;
   saving: boolean;
   onChange?: (question: BusinessQuestion, dropped: boolean) => void;
+  // Opens the Needs you tab, where the left-out field a waiting question needs is decided.
+  onOpenNeeds?: () => void;
 }) {
   const status = question.status ? QUESTION_STATUS[question.status] : null;
-  const otherSheets = (question.sheets ?? []).slice(1);
+  const dashboards = [...new Set((question.sheets ?? []).flatMap((sheet) => sheet.dashboards ?? []))];
+  const sheets = (question.sheets ?? []).map((sheet) => sheet.name).filter(Boolean);
+  const wordings = question.phrasings?.length ?? 0;
+  // Where people see it: its dashboards, else its sheets, or the KPIs it asks about.
+  const where = dashboards.length
+    ? `On ${dashboards.join(', ')}`
+    : sheets.length
+      ? `From ${sheets.join(', ')}`
+      : question.kpis?.length
+        ? `KPIs: ${question.kpis.map((kpi) => kpi.name).join(', ')}`
+        : null;
   return (
     <li className="business-question">
       <div className="business-question__line">
@@ -58,21 +61,30 @@ function QuestionRow({
           Dropped{question.dropped.by ? ` by ${question.dropped.by}` : ''}.
         </small>
       ) : question.reason && question.status !== 'ANSWERED' ? (
-        <small className="business-question__note">{question.reason}</small>
+        <small className="business-question__note">
+          {question.reason}
+          {question.status === 'WAITING' && question.waiting_on?.length && onOpenNeeds ? (
+            <>
+              {' '}
+              <button type="button" className="link-button" onClick={onOpenNeeds}>
+                Decide it in Needs you
+              </button>
+            </>
+          ) : null}
+        </small>
       ) : null}
-      {question.phrasings?.length ? (
-        <small className="business-question__note">Also asked as: {question.phrasings.join(' · ')}</small>
-      ) : null}
-      {question.kpis?.length ? (
-        <small className="business-question__note">KPIs: {question.kpis.map((kpi) => kpi.name).join(', ')}</small>
-      ) : null}
-      {otherSheets.length ? (
-        <small className="business-question__note">Also on: {otherSheets.map((sheet) => sheet.name).join(', ')}</small>
-      ) : null}
-      {question.sql ? (
+      {where ? <small className="business-question__note">{where}</small> : null}
+      {question.sql || wordings ? (
         <details className="business-question__sql">
-          <summary>SQL · {question.sql.trim().split('\n').length} lines</summary>
-          <SqlBlock sql={question.sql} fold={false} />
+          <summary>
+            {[question.sql ? 'SQL' : null, wordings ? `${wordings} other wording${wordings === 1 ? '' : 's'}` : null]
+              .filter(Boolean)
+              .join(' and ')}
+          </summary>
+          {wordings ? (
+            <p className="business-question__note">Also asked as: {question.phrasings?.join(' · ')}</p>
+          ) : null}
+          {question.sql ? <SqlBlock sql={question.sql} fold={false} /> : null}
         </details>
       ) : null}
     </li>
@@ -80,11 +92,13 @@ function QuestionRow({
 }
 
 /** Create or update the group's development Genie Agent, and open it once it exists. */
-function GenieAgentActions({
+function GenieAgentBox({
   agent,
+  benchmarks,
   create,
 }: {
   agent?: GenieAgent | null;
+  benchmarks: number;
   create?: () => Promise<{ runUrl?: string | null }>;
 }) {
   const [state, setState] = useState<{ starting: boolean; runUrl?: string | null; error?: string }>({
@@ -101,51 +115,88 @@ function GenieAgentActions({
           );
       }
     : undefined;
+  // The questions changed since the Agent was made (a question dropped, kept, or newly answerable).
+  const changed = agent && agent.benchmark_questions !== undefined && agent.benchmark_questions !== benchmarks;
   return (
-    <div className="genie-agent-actions">
-      {agent ? (
-        <a className="genie-agent-actions__open" href={agent.url} target="_blank" rel="noreferrer">
-          Open Genie Agent <ExternalLink aria-hidden="true" />
-        </a>
-      ) : null}
-      {start ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={state.starting || state.runUrl !== undefined}
-          onClick={start}
-        >
-          {agent ? 'Update Genie Agent' : 'Create Genie Agent'}
-        </Button>
-      ) : null}
-      {state.runUrl ? (
-        <a href={state.runUrl} target="_blank" rel="noreferrer">
-          Started · View Job run <ExternalLink aria-hidden="true" />
-        </a>
-      ) : null}
-      {state.error ? (
-        <small role="alert" className="business-questions__error">
-          {state.error}
-        </small>
-      ) : null}
+    <div className="genie-agent-box">
+      <span className="genie-agent-box__icon" aria-hidden="true">
+        <Sparkles className="size-4" />
+      </span>
+      <div className="genie-agent-box__text">
+        {agent ? (
+          <>
+            <strong>{agent.title ?? 'Development Genie Agent'}</strong>
+            <small>
+              {agent.benchmark_questions ?? 0} benchmark questions
+              {agent.updated_at ? ` · updated ${agent.updated_at.slice(0, 10)}` : ''}
+              {agent.updated_by ? ` by ${agent.updated_by}` : ''}.
+              {changed ? ` The questions changed since: updating gives ${benchmarks}.` : ''}
+              {agent.note ? ` ${agent.note}` : ''}
+            </small>
+          </>
+        ) : (
+          <>
+            <strong>Try it in Genie</strong>
+            <small>
+              Create Genie Agent makes a development Genie Agent on this Metric View, with {benchmarks} benchmark
+              questions: each answerable question people kept, in all its wordings. You can do it now; it doesn&apos;t
+              wait for sign-off. It is a Job run of a few minutes; the link appears here when it finishes (reload the
+              page).
+            </small>
+          </>
+        )}
+        {state.error ? (
+          <small role="alert" className="business-questions__error">
+            {state.error}
+          </small>
+        ) : null}
+      </div>
+      <div className="genie-agent-box__actions">
+        {agent ? (
+          <a href={agent.url} target="_blank" rel="noreferrer">
+            Open Genie Agent <ExternalLink aria-hidden="true" />
+          </a>
+        ) : null}
+        {state.runUrl ? (
+          <a href={state.runUrl} target="_blank" rel="noreferrer">
+            View Job run <ExternalLink aria-hidden="true" />
+          </a>
+        ) : null}
+        {start && (!agent || changed) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={agent ? 'outline' : 'default'}
+            disabled={state.starting || state.runUrl !== undefined || benchmarks === 0}
+            onClick={start}
+          >
+            {state.starting || state.runUrl !== undefined
+              ? 'Creating…'
+              : agent
+                ? 'Update Genie Agent'
+                : 'Create Genie Agent'}
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }
 
-/** The questions the BI reports answer, by sheet, with whether each runs on the Metric View. A person can drop a
- * question nobody asks: it stays listed under Dropped and is not counted. */
-export function BusinessQuestionsCard({
+/** The Business questions tab: what the BI reports answer, by workbook, with whether each runs on the Metric View.
+ * A person can drop a question nobody asks: it stays listed under Dropped and is not counted. */
+export function BusinessQuestionsPanel({
   part,
   onDrop,
   agent,
   onCreateAgent,
+  onOpenNeeds,
 }: {
   part: BusinessQuestions;
   onDrop?: (question: BusinessQuestion, dropped: boolean) => Promise<void>;
   // The group's development Genie Agent, and how to create or update it (a Job run).
   agent?: GenieAgent | null;
   onCreateAgent?: () => Promise<{ runUrl?: string | null }>;
+  onOpenNeeds?: () => void;
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -162,65 +213,61 @@ export function BusinessQuestionsCard({
           .finally(() => setSaving(null));
       }
     : undefined;
+  const groups = questionsByWorkbook(listed);
   return (
-    <FoldableCard
-      id="business-questions"
-      className="review-evidence-card"
-      title={
-        <>
-          <MessageSquareText className="size-5" aria-hidden="true" />
-          Business questions · {part.answerable} of {part.total} answerable
-        </>
-      }
-      actions={<GenieAgentActions agent={agent} create={onCreateAgent} />}
-    >
-      <div className="business-questions">
-        <p className="business-questions__intro">
-          What people read each report sheet to answer, with SQL on the Metric View. A question is answerable when its
-          SQL runs and returns rows; they are rechecked after every build and Repair and recheck. A datasource uploaded
-          without its reports has no sheets, so its questions come from the KPIs it defines.
+    <div className="business-questions">
+      <p className="step3-panel__intro">
+        What people read these reports to answer, run as SQL on this Metric View. A question is answerable when its SQL
+        runs and returns rows; they run again after every Repair and recheck. Drop a question nobody asks.
+      </p>
+      <GenieAgentBox agent={agent} benchmarks={benchmarkCount(part)} create={onCreateAgent} />
+      {error ? (
+        <p role="alert" className="business-questions__error">
+          {error}
         </p>
-        {agent ? (
-          <p className="business-questions__intro">
-            Development Genie Agent{agent.title ? ` "${agent.title}"` : ''}: this Metric View, with{' '}
-            {agent.benchmark_questions ?? 0} benchmark questions
-            {agent.updated_at ? `, updated ${agent.updated_at.slice(0, 10)}` : ''}
-            {agent.updated_by ? ` by ${agent.updated_by}` : ''}. Update it after the questions change.
-            {agent.note ? ` ${agent.note}` : ''}
-          </p>
-        ) : onCreateAgent ? (
-          <p className="business-questions__intro">
-            Create Genie Agent makes a development Genie Agent on this Metric View, with {benchmarkCount(part)}{' '}
-            benchmark questions: each answerable question people kept, in all its wordings. The link appears here when
-            its Job run finishes (reload the page).
-          </p>
-        ) : null}
-        {error ? (
-          <p role="alert" className="business-questions__error">
-            {error}
-          </p>
-        ) : null}
-        {questionsBySheet(listed).map((group) => (
-          <section key={group.key} className="business-questions__sheet">
-            <h4>{sheetTitle(group.sheet, group.kpiSource)}</h4>
+      ) : null}
+      {groups.map((group, index) => {
+        const answerable = group.questions.filter((question) => question.status === 'ANSWERED').length;
+        const needsLook = answerable < group.questions.length;
+        return (
+          <details key={group.key} className="business-questions__workbook" open={index === 0 || needsLook}>
+            <summary>
+              <strong>{group.title}</strong>
+              <small>
+                {group.dashboards.length ? `${group.dashboards.join(', ')} · ` : ''}
+                {group.questions.length} question{group.questions.length === 1 ? '' : 's'}
+              </small>
+              <Badge variant="outline" className={`status-badge status-badge--${needsLook ? 'warning' : 'success'}`}>
+                {needsLook ? `${group.questions.length - answerable} to look at` : `${answerable} answerable`}
+              </Badge>
+            </summary>
             <ul>
               {group.questions.map((question) => (
-                <QuestionRow key={question.id} question={question} saving={saving === question.id} onChange={change} />
-              ))}
-            </ul>
-          </section>
-        ))}
-        {dropped.length ? (
-          <details className="business-questions__list">
-            <summary>Dropped · {dropped.length}</summary>
-            <ul>
-              {dropped.map((question) => (
-                <QuestionRow key={question.id} question={question} saving={saving === question.id} onChange={change} />
+                <QuestionRow
+                  key={question.id}
+                  question={question}
+                  saving={saving === question.id}
+                  onChange={change}
+                  onOpenNeeds={onOpenNeeds}
+                />
               ))}
             </ul>
           </details>
-        ) : null}
-      </div>
-    </FoldableCard>
+        );
+      })}
+      {dropped.length ? (
+        <details className="business-questions__workbook">
+          <summary>
+            <strong>Dropped</strong>
+            <small>{dropped.length}</small>
+          </summary>
+          <ul>
+            {dropped.map((question) => (
+              <QuestionRow key={question.id} question={question} saving={saving === question.id} onChange={change} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
   );
 }

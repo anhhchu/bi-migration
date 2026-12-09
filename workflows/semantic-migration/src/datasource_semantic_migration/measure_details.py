@@ -17,6 +17,7 @@ from typing import Any
 
 from .plain_reasons import not_compared_reason
 from .source_systems import fill_source
+from .source_formulas import formula_of
 from .sql_format import sql_html
 
 BUCKETS: dict[str, str] = {
@@ -122,14 +123,25 @@ def measure_breakdown(
     reasons: dict[str, str] | None = None,
     source: str = "Tableau",
     parameters: list[dict[str, Any]] | None = None,
+    formulas: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The measures of each bucket, in BUCKETS order; empty buckets are left out.
 
     scorecards are the evaluation's (one per source measure); parity is the latest number check; reasons are the
     import's stated reasons for what it left out, by measure name; parameters are the Metric View's (a measure
-    empty because it needs another parameter choice says which).
+    empty because it needs another parameter choice says which). formulas are each source measure's formula as people
+    read it and its datasource, by measure_id (source_formulas.source_formulas); without them a measure's formula is
+    read from its scorecard, with the references the scorecards name.
     """
     outcomes = {_key(item.get("measure")): item for item in (parity or {}).get("outcomes") or []}
+    formulas = formulas or {}
+    # Without the datasources' names, the source measures' own names still make most references readable.
+    sources = [card.get("source") for card in scorecards or []]
+    card_names = {
+        str(measure["source_id"]): str(measure["display_name"])
+        for measure in sources
+        if isinstance(measure, dict) and measure.get("source_id") and measure.get("display_name")
+    }
     reasons = {_key(name): reason for name, reason in (reasons or {}).items()}
     found: dict[str, list[dict[str, Any]]] = {key: [] for key in BUCKETS}
     for card in scorecards or []:
@@ -143,6 +155,12 @@ def measure_breakdown(
             item["metric_view_name"] = target["name"]
         if target.get("expr"):
             item["expression"] = str(target["expr"])
+        known = formulas.get(str(card.get("metric_id") or ""))
+        formula = known["formula"] if known else formula_of(card.get("source") or {}, card_names)
+        if formula:
+            item["source_formula"] = formula
+        if known and known.get("datasource"):
+            item["source_datasource"] = known["datasource"]
         if card.get("target_name") is None and status in EXCLUDED_STATUSES:
             bucket = "left_out"
             if status == "EXCLUDED_BY_DECISION":

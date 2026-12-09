@@ -28,7 +28,14 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from datasource_semantic_migration.business_questions import DROPPED_FILE, QUESTIONS_DIR, QUESTIONS_FILE, dropped_by_id  # noqa: E402
+from datasource_semantic_migration.business_questions import (  # noqa: E402
+    DIGEST_FILE,
+    DROPPED_FILE,
+    FROM_IMPORT_FILE,
+    QUESTIONS_DIR,
+    QUESTIONS_FILE,
+    dropped_by_id,
+)
 from datasource_semantic_migration.parity import with_number_formats  # noqa: E402
 from datasource_semantic_migration.reporting import (  # noqa: E402
     build_group_review,
@@ -136,6 +143,11 @@ def main() -> None:
             continue
         workflow_run_id = manifest.get("workflow_run_id") or workflow_run_id
         report = manifest.get("report_path") or f"{run}/reports/groups/{manifest['group_id']}"
+        final_result = read_json(args.profile, f"{internal}/final-result.json")
+        # A group never built (left out in step 2, or waiting for Approve and build) has no report to rewrite.
+        if not final_result:
+            print(f"{group}: not built, skipped")
+            continue
         parity = with_number_formats(read_json(args.profile, f"{internal}/parity/parity-results.json"))
         decisions = read_json(args.profile, f"{group_path}/decisions.json")
         evaluation = read_json(args.profile, f"{internal}/evaluation.json") or {}
@@ -152,7 +164,7 @@ def main() -> None:
                 "report_path": report,
                 "source_summary_path": f"{internal}/source-summary.json",
             },
-            final_result=read_json(args.profile, f"{internal}/final-result.json") or {"status": "PARTIAL"},
+            final_result=final_result,
             evaluation=evaluation,
             metric_view=read_yaml(args.profile, f"{group_path}/metric-view.yaml") or {},
             scorecard_evaluation=scorecard_evaluation,
@@ -164,9 +176,17 @@ def main() -> None:
                 if (found := read_json(args.profile, str(item.get("datasource_ir_path") or "")))
             ],
             target_profile=read_json(args.profile, f"{internal}/target-profile.json"),
+            metric_irs=[
+                found for item in manifest.get("datasources") or []
+                if (found := read_json(args.profile, str(item.get("metric_ir_path") or "")))
+            ],
             repair_history=read_json(args.profile, f"{internal}/repair/history.json")
             or {"runs": saved_runs_from_volume(args.profile, internal, decisions)},
             business_questions=read_json(args.profile, f"{internal}/{QUESTIONS_DIR}/{QUESTIONS_FILE}"),
+            questions_import={
+                "from_import": read_json(args.profile, f"{internal}/{QUESTIONS_DIR}/{FROM_IMPORT_FILE}"),
+                "digest": read_json(args.profile, f"{internal}/{QUESTIONS_DIR}/{DIGEST_FILE}"),
+            },
             dropped=dropped_by_id(read_json(args.profile, f"{group_path}/{DROPPED_FILE}")),
         )
         write_text(args.profile, f"{report}/migration-review.json", json.dumps(review, indent=2, sort_keys=True, default=str) + "\n", preview)

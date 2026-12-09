@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { questionsBySheet, withQuestionDropped, type BusinessQuestions } from './business-questions';
+import {
+  questionsBySheet,
+  questionsByWorkbook,
+  questionsWaitingOn,
+  withQuestionDropped,
+  type BusinessQuestions,
+} from './business-questions';
 
 const part: BusinessQuestions = {
   answerable: 2,
@@ -54,5 +60,46 @@ describe('business questions', () => {
     const kept = withQuestionDropped(dropped, 'a', null);
     expect([kept.answerable, kept.total, kept.dropped]).toEqual([2, 3, 0]);
     expect(kept.questions[0].dropped).toBeUndefined();
+  });
+
+  it('groups questions by workbook with its dashboards, waiting ones first, and KPI questions by datasource', () => {
+    const groups = questionsByWorkbook([
+      {
+        id: '1',
+        question: 'Sales by region?',
+        status: 'ANSWERED',
+        sheets: [{ sheet_id: 's1', workbook: 'Finance', dashboards: ['Exec'] }],
+      },
+      {
+        id: '2',
+        question: 'Top employees?',
+        status: 'WAITING',
+        waiting_on: ['Metrics_Employee'],
+        sheets: [{ sheet_id: 's2', workbook: 'Finance', dashboards: ['People', 'Exec'] }],
+      },
+      {
+        id: '3',
+        question: 'Revenue by unit?',
+        status: 'ANSWERED',
+        kpis: [{ kpi_id: 'k1', datasource: 'Financial Performance', name: 'Revenue' }],
+      },
+    ]);
+    expect(
+      groups.map((group) => [group.title, group.dashboards, group.questions.map((question) => question.id)])
+    ).toEqual([
+      ['Finance', ['Exec', 'People'], ['2', '1']],
+      ['Financial Performance · KPIs (uploaded without its reports)', [], ['3']],
+    ]);
+    expect(groups[1].kpis).toBe(true);
+  });
+
+  it('counts the waiting questions that need each left-out field', () => {
+    const waiting = questionsWaitingOn([
+      { id: '1', question: 'a', status: 'WAITING', waiting_on: ['Metrics_Employee'] },
+      { id: '2', question: 'b', status: 'WAITING', waiting_on: ['Metrics  Employee'.replace('  ', '_')] },
+      { id: '3', question: 'c', status: 'WAITING', waiting_on: ['Age (bin)'], dropped: { by: 'x' } },
+      { id: '4', question: 'd', status: 'ANSWERED', waiting_on: ['Age (bin)'] },
+    ]);
+    expect([...waiting.entries()]).toEqual([['metrics_employee', 2]]);
   });
 });
