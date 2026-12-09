@@ -175,6 +175,8 @@ Grain and keys are information, for Genie Code and for people, never a question:
 
 ## 5. Grouping from Tableau only
 
+> Planned change (`CUSTOM-SQL-PLAN.md` section 3): grouping will use the Databricks tables as evidence where they are certain (named in the mapping or table list, or found with no question). Point 2 below stays true otherwise: a datasource without tables is still a main member, and a step 2 table change does not regroup.
+
 Today (`semantic_groups.py`): code gathers evidence and a similarity score from the Tableau definitions (tables read 35%, formulas 30%, fields 20%, connection types 10%, metadata 5%); Genie Code proposes groups by business subject; code then checks the proposal with hard rules, and any broken rule fails the whole Job. Two of those rules depend on the Databricks tables:
 
 - **Rule 1:** a datasource with no mapped table cannot be a main member of a group, so it quietly becomes a helper and is not migrated.
