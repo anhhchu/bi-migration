@@ -132,7 +132,7 @@ function TableChip({ table, evidence }: { table: string; evidence?: TableEvidenc
 function StatePill({ state }: { state: ChoiceState }) {
   if (state === 'ready')
     return (
-      <span className="choice-pill choice-pill--ok">
+      <span className="choice-pill choice-pill--ready">
         <CheckCircle2 aria-hidden="true" /> Ready
       </span>
     );
@@ -824,8 +824,8 @@ function GroupCard({
           </span>
           <h3>{group.displayName}</h3>
           {group.built ? (
-            // Built already (locked): its own color, apart from Ready (can be built now).
-            <span className="choice-pill choice-pill--built">
+            // Built already (locked): green, apart from Ready (blue: can be built now).
+            <span className="choice-pill choice-pill--ok">
               <CheckCircle2 aria-hidden="true" /> Approved · built
             </span>
           ) : allLeftOut ? (
@@ -835,7 +835,7 @@ function GroupCard({
               <AlertCircle aria-hidden="true" /> {group.open} to answer
             </span>
           ) : (
-            <span className="choice-pill choice-pill--ok">
+            <span className="choice-pill choice-pill--ready">
               <CheckCircle2 aria-hidden="true" /> Ready
             </span>
           )}
