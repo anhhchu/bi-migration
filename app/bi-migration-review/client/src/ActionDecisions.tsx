@@ -11,6 +11,7 @@ import {
   undoDecision,
   type DecidableItem,
   type Decision,
+  type DecisionOption,
   type DecisionInput,
   type DecisionsDocument,
   type Listed,
@@ -20,6 +21,8 @@ import {
 export type DecisionContext = {
   decisions: DecisionsDocument;
   save: (decision: DecisionInput) => Promise<void>;
+  // Several decisions written at once (one answer for a table of items), with one report refresh.
+  saveMany?: (decisions: DecisionInput[]) => Promise<void>;
   recheck: () => Promise<{ runUrl?: string | null } | void>;
 };
 
@@ -31,7 +34,21 @@ const INPUT_LABEL = {
   name: 'New name',
   filter: 'Filter (Databricks SQL condition; empty removes the filter)',
   note: 'What should Genie Code do differently?',
+  column: 'Which column holds it? (the columns of the tables chosen in step 2)',
 } as const;
+
+/** A column the person can pick: the full name Genie Code reads, and how it is shown. */
+export type ColumnChoice = { value: string; label: string };
+
+/** Where an answer's input starts: the current value, so an expression or filter is edited rather than retyped. */
+function startValue(option: DecisionOption | undefined): string {
+  const operation = option?.operation;
+  return option?.needs === 'expression' || option?.needs === 'filter'
+    ? text(operation?.before)
+    : option?.needs === 'name'
+      ? text(operation?.measure)
+      : '';
+}
 
 /** One item's decision: what was decided, and a form to decide (again). */
 export function ItemDecision({
@@ -39,16 +56,30 @@ export function ItemDecision({
   latest,
   context,
   onMap,
+  startWith,
+  onClose,
+  columns = [],
 }: {
   item: DecidableItem;
+  /** The columns an answer that names a column picks from. */
+  columns?: ColumnChoice[];
   latest: Decision | undefined;
   context: DecisionContext;
   /** Opens Table mapping where the item is about: a "map" answer is made there, not saved as a decision. */
   onMap?: () => void;
+  /** Opens the form on this answer (a row of a table of items, where the answer needs a note or a value). */
+  startWith?: string;
+  /** Called when the form closes (saved or cancelled). */
+  onClose?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [optionId, setOptionId] = useState<string | null>(null);
-  const [input, setInput] = useState('');
+  const startOption = (item.options ?? []).find((candidate) => candidate.id === startWith);
+  const [open, setOpenState] = useState(Boolean(startOption));
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    if (!next) onClose?.();
+  };
+  const [optionId, setOptionId] = useState<string | null>(startOption?.id ?? null);
+  const [input, setInput] = useState(() => startValue(startOption));
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,16 +96,7 @@ export function ItemDecision({
 
   const choose = (id: string) => {
     setOptionId(id);
-    const picked = options.find((candidate) => candidate.id === id);
-    // Start from the current value, so an expression or filter is edited rather than retyped.
-    const operation = picked?.operation;
-    const start =
-      picked?.needs === 'expression' || picked?.needs === 'filter'
-        ? text(operation?.before)
-        : picked?.needs === 'name'
-          ? text(operation?.measure)
-          : '';
-    setInput(start);
+    setInput(startValue(options.find((candidate) => candidate.id === id)));
   };
 
   const save = async (decision: DecisionInput) => {
@@ -144,7 +166,16 @@ export function ItemDecision({
           {option?.needs ? (
             <label className="action-decision__input">
               {INPUT_LABEL[option.needs]}
-              {option.needs === 'name' ? (
+              {option.needs === 'column' ? (
+                <select value={input} onChange={(event) => setInput(event.target.value)}>
+                  <option value="">Choose a column</option>
+                  {columns.map((column) => (
+                    <option key={column.value} value={column.value}>
+                      {column.label}
+                    </option>
+                  ))}
+                </select>
+              ) : option.needs === 'name' ? (
                 <input value={input} onChange={(event) => setInput(event.target.value)} />
               ) : (
                 <textarea value={input} rows={3} onChange={(event) => setInput(event.target.value)} />

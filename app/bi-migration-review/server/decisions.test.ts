@@ -4,6 +4,7 @@ import {
   decisionInputSchema,
   hasWorkForRepair,
   latestDecisions,
+  parseDecisionInputs,
   parseDecisions,
   repairRunsToShow,
   withStartedRun,
@@ -151,5 +152,18 @@ describe('decisions', () => {
     const later = repairRunsToShow([done, ...reported], JSON.stringify({ runs: [started] }), urlFor);
     expect(later.filter((run) => run.job_run_id === '3')).toHaveLength(1);
     expect(repairRunsToShow(undefined, 'not json', urlFor)).toEqual([]);
+  });
+
+  it('reads one decision or several at once from a save request', () => {
+    const one = parseDecisionInputs({ decision: keepIt });
+    expect(one.success && one.data.map((decision) => decision.item_id)).toEqual(['approximation-1']);
+    const several = parseDecisionInputs({ decisions: [keepIt, { ...keepIt, item_id: 'approximation-2' }] });
+    expect(several.success && several.data.map((decision) => decision.item_id)).toEqual([
+      'approximation-1',
+      'approximation-2',
+    ]);
+    expect(parseDecisionInputs({}).success).toBe(false);
+    expect(parseDecisionInputs({ decisions: [] }).success).toBe(false);
+    expect(parseDecisionInputs({ decisions: [{ ...keepIt, option_id: '' }] }).success).toBe(false);
   });
 });

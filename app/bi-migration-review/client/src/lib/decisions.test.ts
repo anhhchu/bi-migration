@@ -237,4 +237,23 @@ describe('decisions', () => {
     };
     expect(withSavedDecisions(groups, { schema_version: '1.0', decisions: [waiting] }).review_count).toBe(1);
   });
+
+  it("sends the column a person picked to Genie Code in the note, with the answer's request", () => {
+    const option = {
+      id: 'i-know-the-column',
+      label: 'I know the column',
+      needs: 'column' as const,
+      action: 'draft' as const,
+      operation: {
+        op: 'genie_draft',
+        measures: ['Profit'],
+        request: 'Rewrite it to read the column the person chose.',
+      },
+    };
+    const item = { id: 'missing-1', kind: 'missing_table_or_column', title: 'Profit', options: [option] };
+    expect(isComplete(option, '')).toBe(false);
+    const decision = decisionFor(item, option, 'main.sales.orders.profit_usd', 'Use the net figure.');
+    expect(decision.note).toBe('Read it from main.sales.orders.profit_usd. Use the net figure.');
+    expect(decision.operation).toEqual(option.operation);
+  });
 });

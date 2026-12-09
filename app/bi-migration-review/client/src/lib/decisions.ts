@@ -8,7 +8,7 @@ export type DecisionOption = {
   /** The Metric View edit the option makes; none means the item is accepted as it is. */
   operation?: DecisionOperation;
   /** What the person types to complete the option. */
-  needs?: 'expression' | 'name' | 'filter' | 'note';
+  needs?: 'expression' | 'name' | 'filter' | 'note' | 'column';
   /** Work the person does outside the workflow: the item stays open, waiting on them, until a run no longer has it. */
   outside?: boolean;
   /** What the answer does: edit the Metric View, ask Genie Code to build or fix it, open Table mapping, or accept. */
@@ -91,7 +91,13 @@ export function decisionFor(item: DecidableItem, option: DecisionOption, input: 
     option_id: option.id,
     label: option.label,
     operation,
-    note: (option.needs === 'note' ? input : note).trim(),
+    // A column the person picked goes to Genie Code with the answer's request, in the note.
+    note: (option.needs === 'note'
+      ? input
+      : option.needs === 'column'
+        ? [`Read it from ${input.trim()}.`, note.trim()].filter(Boolean).join(' ')
+        : note
+    ).trim(),
     outside: option.outside ?? false,
   };
 }

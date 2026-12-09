@@ -53,6 +53,16 @@ export const decisionInputSchema = z
   );
 
 export type DecisionInput = z.infer<typeof decisionInputSchema>;
+
+/** The decisions a save request carries: one (`decision`, older Apps) or several at once (`decisions`, one answer
+ * for a table of items), each checked like one decision. */
+export function parseDecisionInputs(body: { decision?: unknown; decisions?: unknown }) {
+  return z
+    .array(decisionInputSchema)
+    .min(1)
+    .max(500)
+    .safeParse(body.decisions ?? (body.decision === undefined ? undefined : [body.decision]));
+}
 export type Decision = DecisionInput & {
   id: string;
   decided_by: string;

@@ -43,8 +43,8 @@ import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
 import {
   appendDecision,
   DECISIONS_FILE,
-  decisionInputSchema,
   hasWorkForRepair,
+  parseDecisionInputs,
   parseDecisions,
   REPAIR_HISTORY_FILE,
   repairRunsToShow,
@@ -1215,15 +1215,16 @@ await createApp({
 
       // Save one decision on an action item, as the signed-in user (it needs write access to the output Volume).
       app.post('/api/semantic-runs/:runId/groups/:groupId/decisions', async (request, response) => {
-        const body = (request.body ?? {}) as { root?: string; decision?: unknown };
+        // One decision, or several at once (one answer for a table of items): written together, one report refresh.
+        const body = (request.body ?? {}) as { root?: string; decision?: unknown; decisions?: unknown };
         const params = semanticGroupParams.safeParse({ root: body.root, ...request.params });
-        const decision = decisionInputSchema.safeParse(body.decision);
-        if (!params.success || !decision.success) {
+        const decisions = parseDecisionInputs(body);
+        if (!params.success || !decisions.success) {
           response.status(400).json({
-            error: decision.success
+            error: decisions.success
               ? 'A valid run folder and semantic group are required.'
               : 'The decision is incomplete.',
-            detail: decision.success ? undefined : decision.error.issues.map((issue) => issue.message).join(' '),
+            detail: decisions.success ? undefined : decisions.error.issues.map((issue) => issue.message).join(' '),
           });
           return;
         }
@@ -1236,11 +1237,12 @@ await createApp({
           );
           const decisionsPath = `${runPath}/groups/${params.data.groupId}/${DECISIONS_FILE}`;
           const current = parseDecisions(await volume.read(decisionsPath).catch(() => null));
-          const updated = appendDecision(current, decision.data, {
-            id: randomUUID(),
-            decidedBy: signedInUser(request) || 'unknown user',
-            now: new Date(),
-          });
+          const decidedBy = signedInUser(request) || 'unknown user';
+          const now = new Date();
+          const updated = decisions.data.reduce(
+            (document, decision) => appendDecision(document, decision, { id: randomUUID(), decidedBy, now }),
+            current
+          );
           await volume.upload(decisionsPath, `${JSON.stringify(updated, null, 2)}\n`, { overwrite: true });
           // The App shows the decision at once; this rebuilds the saved reports (counts, gate, HTML) to match.
           // The decision is saved even when the refresh cannot start; the next refresh or run counts it.

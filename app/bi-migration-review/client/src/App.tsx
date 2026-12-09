@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DocsDialog, type AppDocument } from './DocsDialog';
-import { ItemDecision, RecheckBar, type DecisionContext } from './ActionDecisions';
+import { ItemDecision, RecheckBar, type ColumnChoice, type DecisionContext } from './ActionDecisions';
+import { ItemBatch } from './ActionBatch';
+import { batchItems } from '@/lib/batches';
 import {
   MappingEditor,
   RebuildGroupButton,
@@ -45,6 +47,7 @@ import {
   listedOnReview,
   withSavedDecisions,
   type Decision,
+  type DecisionInput,
   type DecisionOption,
   type DecisionsDocument,
 } from '@/lib/decisions';
@@ -322,6 +325,8 @@ type ActionItem = {
   // Stable across runs, so a person's decision finds the item again.
   id?: string;
   kind?: string;
+  // Where the field stands, said before the question in a table of items (report version 8).
+  situation?: string;
   // What a person can decide; an option with an operation edits the Metric View. Older reports hold labels only.
   options?: DecisionOption[];
   // The person's decision when it is not settled yet (an edit waiting for Repair and recheck).
@@ -442,8 +447,11 @@ function ActionGroupsView({
   repairHistory = [],
   showRecheck = true,
   questionsNeeding,
+  columnChoices,
 }: {
   actionGroups: ActionGroups;
+  // The columns of the tables chosen in step 2, for an answer that names the column holding a field.
+  columnChoices?: ColumnChoice[];
   // False when Repair and recheck sits in the page's action bar instead.
   showRecheck?: boolean;
   // How many waiting business questions need each left-out field, by name key.
@@ -474,6 +482,30 @@ function ActionGroupsView({
   const blockingCount = openReview.filter((item) => item.blocking).length;
   const reviewCount = openReview.length - blockingCount;
 
+  // A business question waits for this field: the reports need it.
+  const neededTag = (item: { names?: string[]; title: string; settled?: boolean }) => {
+    const waiting = (item.names ?? [item.title]).reduce(
+      (total, name) => total + (questionsNeeding?.get(nameKey(name)) ?? 0),
+      0
+    );
+    return waiting && !item.settled ? (
+      <span className="action-item__needed">
+        {waiting} business question{waiting === 1 ? '' : 's'} need{waiting === 1 ? 's' : ''} it
+      </span>
+    ) : null;
+  };
+  // Table mapping changes saved for this item since the report was built; else a change to the column it is about.
+  const mappingNote = (item: ActionItem) => {
+    if (item.settled) return null;
+    const saved = changesForItem(mappingChanges, item.id, reportGeneratedAt);
+    const column = item.mapping_fix ? mappingChange?.(item.mapping_fix) : null;
+    const lines = saved.length
+      ? saved
+      : column && item.mapping_fix
+        ? [`${item.mapping_fix.column} reads ${column}`]
+        : [];
+    return lines.length ? <MappingChangeNote lines={lines} rebuild={onRebuild} /> : null;
+  };
   const itemView = (item: ActionItem) => (
     <li key={item.id ?? item.title} className={item.settled ? 'action-item--settled' : undefined}>
       <div className="action-group__title">
@@ -487,18 +519,7 @@ function ActionGroupsView({
           ))}
         </div>
       ) : null}
-      {(() => {
-        // A business question waits for this field: the reports need it.
-        const waiting = (item.names ?? [item.title]).reduce(
-          (total, name) => total + (questionsNeeding?.get(nameKey(name)) ?? 0),
-          0
-        );
-        return waiting && !item.settled ? (
-          <span className="action-item__needed">
-            {waiting} business question{waiting === 1 ? '' : 's'} need{waiting === 1 ? 's' : ''} it
-          </span>
-        ) : null;
-      })()}
+      {neededTag(item)}
       <p>{item.detail}</p>
       {item.settled ? null : item.suggested_edit ? (
         <div className="action-edit">
@@ -516,19 +537,7 @@ function ActionGroupsView({
       ) : (
         <small>What to do: {item.what_to_do}</small>
       )}
-      {item.settled
-        ? null
-        : (() => {
-            // Changes saved for this item since the report was built; else a change to the column it is about.
-            const saved = changesForItem(mappingChanges, item.id, reportGeneratedAt);
-            const column = item.mapping_fix ? mappingChange?.(item.mapping_fix) : null;
-            const lines = saved.length
-              ? saved
-              : column && item.mapping_fix
-                ? [`${item.mapping_fix.column} reads ${column}`]
-                : [];
-            return lines.length ? <MappingChangeNote lines={lines} rebuild={onRebuild} /> : null;
-          })()}
+      {mappingNote(item)}
       {/* Items from a report written before decisions existed have no id and plain-text options. */}
       {decisionContext && item.id ? (
         <ItemDecision
@@ -536,6 +545,7 @@ function ActionGroupsView({
           latest={latest.get(item.id) ?? item.decision ?? undefined}
           context={decisionContext}
           onMap={onOpenMapping ? () => onOpenMapping(item.mapping_fix ?? null, item) : undefined}
+          columns={columnChoices}
         />
       ) : item.options?.length ? (
         <ol className="action-options">
@@ -564,8 +574,31 @@ function ActionGroupsView({
           <strong>Who:</strong> {group.owner}. <strong>Why a person is needed:</strong> {group.why_human}
         </p>
         <ul>
-          {open.map(itemView)}
-          {decided.map(itemView)}
+          {/* Items that ask the same question share one table, with one answer for all; the rest stand alone. */}
+          {batchItems([...open, ...decided]).map((entry) =>
+            !Array.isArray(entry) ? (
+              itemView(entry)
+            ) : decisionContext ? (
+              <ItemBatch
+                key={`batch-${entry[0].id}`}
+                items={entry}
+                latest={(item) => latest.get(item.id ?? '') ?? (item as ActionItem).decision ?? undefined}
+                context={decisionContext}
+                onMap={
+                  onOpenMapping ? (item) => onOpenMapping((item as ActionItem).mapping_fix ?? null, item) : undefined
+                }
+                columns={columnChoices}
+                extra={(item) => (
+                  <>
+                    {neededTag(item)}
+                    {mappingNote(item as ActionItem)}
+                  </>
+                )}
+              />
+            ) : (
+              entry.map(itemView)
+            )
+          )}
         </ul>
       </section>
     );
@@ -2210,30 +2243,31 @@ function SemanticRunBrowser({
     void loadGroup();
   }, [root, selectedRunId, selectedGroupId, selectedGroupResult]);
 
-  // Decisions on the selected group's action items, saved as the signed-in user.
+  // Decisions on the selected group's action items, saved as the signed-in user. Several at once (one answer for a
+  // table of items) go in one request: one write and one report refresh.
+  const saveDecisions = async (decisions: DecisionInput[]) => {
+    const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/decisions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, decisions }),
+    });
+    const payload = (await response.json()) as {
+      decisions?: DecisionsDocument;
+      error?: string;
+      detail?: string;
+    };
+    if (!response.ok || !payload.decisions) {
+      throw new Error([payload.error, payload.detail].filter(Boolean).join(' ') || 'The decision was not saved.');
+    }
+    const saved = payload.decisions;
+    setGroupReview((current) => (current ? { ...current, decisions: saved } : current));
+  };
   const decisionContext: DecisionContext | undefined =
     groupReview && selectedRunId && selectedGroupId && root
       ? {
           decisions: groupReview.decisions ?? { schema_version: '1.0', decisions: [] },
-          save: async (decision) => {
-            const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/decisions`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ root, decision }),
-            });
-            const payload = (await response.json()) as {
-              decisions?: DecisionsDocument;
-              error?: string;
-              detail?: string;
-            };
-            if (!response.ok || !payload.decisions) {
-              throw new Error(
-                [payload.error, payload.detail].filter(Boolean).join(' ') || 'The decision was not saved.'
-              );
-            }
-            const saved = payload.decisions;
-            setGroupReview((current) => (current ? { ...current, decisions: saved } : current));
-          },
+          save: (decision) => saveDecisions([decision]),
+          saveMany: (decisions) => saveDecisions(decisions),
           recheck: async () => {
             const response = await fetch(`/api/semantic-runs/${selectedRunId}/groups/${selectedGroupId}/recheck`, {
               method: 'POST',
@@ -2759,7 +2793,8 @@ function SemanticRunBrowser({
                         group.status !== 'LEFT_OUT' &&
                         group.status !== 'NOT_BUILT'
                           ? [
-                              group.gateHeadline?.replace(/\.$/, ''),
+                              // Where the gate stopped (the badge says the status; a group ready for sign-off needs no more).
+                              group.gateStatus === 'READY_FOR_SIGN_OFF' ? null : group.gateHeadline?.replace(/\.$/, ''),
                               group.toDecide != null
                                 ? group.toDecide
                                   ? `${group.toDecide} to decide`
@@ -3046,6 +3081,13 @@ function SemanticGroupReviewPanel({
   const needsAnswer = new Set(openItems.flatMap((item) => item.names ?? [item.title]).map(nameKey));
   const questions = migration?.business_questions ?? null;
   const questionsNeeding = questionsWaitingOn(questions?.questions);
+  // Every column of the tables chosen in step 2: what "I know the column" picks from (full name for Genie Code).
+  const columnChoices = (migration?.tables ?? []).flatMap((table) =>
+    (table.all_columns ?? table.columns.map((column) => column.column)).map((column) => ({
+      value: `${table.table}.${column}`,
+      label: `${table.table.split('.').pop()}.${column}`,
+    }))
+  );
   const waiting =
     questions?.questions.filter((question) => !question.dropped && question.status === 'WAITING').length ?? 0;
   const contract = migration?.gate?.stages.find((stage) => stage.key === 'contract');
@@ -3155,6 +3197,7 @@ function SemanticGroupReviewPanel({
                   onRebuild={mappingContext?.rebuild}
                   showRecheck={false}
                   questionsNeeding={questionsNeeding}
+                  columnChoices={columnChoices}
                 />
               ) : (
                 <p className="step3-panel__intro">{migration.headline ?? 'No review items were recorded.'}</p>
@@ -3201,7 +3244,7 @@ function SemanticGroupReviewPanel({
               ) : null}
               {signOff ? (
                 <p className="step3-actions__signoff">
-                  <strong>Sign-off:</strong> {signOff.detail} {signOff.what_to_do}
+                  <strong>Sign-off:</strong> {signOff.detail}
                 </p>
               ) : null}
             </footer>

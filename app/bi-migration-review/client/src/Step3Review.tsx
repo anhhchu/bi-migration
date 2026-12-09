@@ -36,6 +36,8 @@ export type TableFact = {
   versioned: boolean;
   key_evidence?: string;
   columns: Array<{ column: string; fields: string[] }>;
+  // Every column of the table (report version 8).
+  all_columns?: string[];
 };
 
 const STAGE_WORD: Record<GateStageView['status'], string> = {
