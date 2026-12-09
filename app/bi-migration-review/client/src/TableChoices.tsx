@@ -824,7 +824,8 @@ function GroupCard({
           </span>
           <h3>{group.displayName}</h3>
           {group.built ? (
-            <span className="choice-pill choice-pill--ok">
+            // Built already (locked): its own color, apart from Ready (can be built now).
+            <span className="choice-pill choice-pill--built">
               <CheckCircle2 aria-hidden="true" /> Approved · built
             </span>
           ) : allLeftOut ? (

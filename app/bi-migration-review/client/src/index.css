@@ -3681,6 +3681,11 @@ button,
   color: var(--db-success);
 }
 
+.choice-pill--built {
+  background: color-mix(in srgb, var(--db-info) 12%, var(--card));
+  color: color-mix(in srgb, var(--db-info) 75%, var(--shade-base));
+}
+
 .choice-pill--todo {
   background: color-mix(in srgb, var(--db-warning) 13%, var(--card));
   color: color-mix(in srgb, var(--db-warning) 73%, var(--shade-base));
