@@ -16,6 +16,7 @@ from datasource_semantic_migration.business_questions import (
     plain_error,
     questions_dir,
     report_part,
+    restated,
     save_questions,
     sql_problem,
     waiting_questions,
@@ -166,6 +167,45 @@ def test_current_questions_starts_again_when_the_import_wrote_new_questions(tmp_
     assert len(current_questions(tmp_path)["questions"]) == 2
 
 
+def test_normalize_reads_a_waiting_on_string_as_one_field_name():
+    from_import = {"questions": [
+        {"sheet_ids": ["s2"], "question": "Who are the most satisfied employees?", "waiting_on": "Metrics_Employee"},
+        {"sheet_ids": ["s2"], "question": "How did the arrows change?", "waiting_on": "Profit CM, Diff $ +"},
+    ]}
+
+    questions = normalize(from_import, DIGEST)
+
+    assert [item["waiting_on"] for item in questions] == [["Metrics_Employee"], ["Profit CM, Diff $ +"]]
+    checked = check_questions(questions[:1], metric_view_fqn=FQN, metric_view={}, run_query=lambda sql: [],
+                              definition_hash="h")
+    assert checked[0]["reason"] == "Needs Metrics_Employee, which the Metric View doesn't have."
+
+
+def test_saved_questions_take_waiting_on_from_the_import_and_are_checked_again(tmp_path):
+    folder = questions_dir(tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "report-digest.json").write_text(json.dumps(DIGEST), encoding="utf-8")
+    from_import = {"questions": [
+        FROM_IMPORT["questions"][0],
+        {"sheet_ids": ["s2"], "question": "Who are the most satisfied employees?", "waiting_on": "Metrics_Employee"},
+    ]}
+    (folder / "from-import.json").write_text(json.dumps(from_import), encoding="utf-8")
+    current = current_questions(tmp_path)
+    # Saved before a waiting_on string was read as one name: the name split into letters.
+    split = [{**current["questions"][1], "waiting_on": list("Metrics"), "status": WAITING, "reason": "Needs M, e, t."}]
+    answered = [{**current["questions"][0], "status": ANSWERED, "row_count": 4}]
+    save_questions(tmp_path, {**current, "questions": answered + split, "definition_hash": "h", "checked_at": "now"})
+
+    again = current_questions(tmp_path)
+
+    assert again["questions"][0] == answered[0]
+    assert again["questions"][1]["waiting_on"] == ["Metrics_Employee"] and "reason" not in again["questions"][1]
+    checked = check_questions(again["questions"], metric_view_fqn=FQN, metric_view={}, definition_hash="h",
+                              run_query=lambda sql: [], previous=again)
+    assert checked[0]["status"] == ANSWERED and checked[0]["row_count"] == 4
+    assert checked[1]["reason"] == "Needs Metrics_Employee, which the Metric View doesn't have."
+
+
 def test_report_part_counts_answerable_questions_without_dropped_ones(tmp_path):
     checked = check_questions(_questions(), metric_view_fqn=FQN, metric_view={}, run_query=lambda sql: [1], definition_hash="h")
     (tmp_path / "business-questions-dropped.json").write_text(
@@ -226,3 +266,25 @@ def test_questions_of_a_datasource_without_sheets_point_to_its_kpis():
     assert questions[0]["kpis"] == [{"kpi_id": "k1", "datasource": "HR Data", "name": "Actual"}]
     part = report_part({"questions": [{**questions[0], "status": ANSWERED}], "checked_at": "now"})
     assert part["questions"][0]["kpis"][0]["name"] == "Actual"
+
+
+def test_a_report_rebuilt_without_a_check_states_waiting_questions_again():
+    from_import = {"questions": [
+        FROM_IMPORT["questions"][0],
+        {"sheet_ids": ["s2"], "question": "Who ranks first?", "waiting_on": "Performance Watch Rank"},
+    ]}
+    current = normalize(from_import, DIGEST)
+    # Saved by a check before the fix: the name split into letters, spaces dropped.
+    saved = {"checked_at": "now", "questions": [
+        {**current[0], "status": ANSWERED, "row_count": 3},
+        {**current[1], "waiting_on": list("PerformanceWatchRank"), "status": WAITING, "reason": "Needs P, e, r."},
+    ]}
+
+    again = restated(saved, from_import, DIGEST, {"measures": []})
+
+    assert again["questions"][0] == saved["questions"][0]
+    assert again["questions"][1]["waiting_on"] == ["Performance Watch Rank"]
+    assert again["questions"][1]["reason"] == "Needs Performance Watch Rank, which the Metric View doesn't have."
+    built = restated(saved, from_import, DIGEST, {"measures": [{"name": "Performance Watch Rank"}]})
+    assert built["questions"][1]["reason"] == "Its SQL is written the next time Genie Code repairs this Metric View."
+    assert restated(saved, None, DIGEST, None) is saved

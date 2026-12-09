@@ -41,7 +41,7 @@ After the Metric View is saved and the result is written, write the business que
 - `question` — what a business person reads the sheet to answer, in plain words, with the sheet's fixed filters (for example "in 2023"), without Tableau or SQL terms.
 - `phrasings` — two other ways a person would ask it.
 - `sql` — one Databricks SQL query against `{{metric_view_fqn}}` that answers it: `MEASURE(<name>)` for each measure, the sheet's dimensions in `SELECT` with `GROUP BY ALL`, its filters in `WHERE`, its sort and top-N as `ORDER BY` and `LIMIT`, a parameter at the value the digest gives; name each column, never `SELECT *`. Code runs every query after the build, so run one yourself only when unsure of its syntax.
-- `waiting_on` — when the question needs a field you left out of the Metric View, that field's name as listed in `items_not_translated`, and no `sql`.
+- `waiting_on` — when the question needs fields you left out of the Metric View, a list of their names as listed in `items_not_translated` (a list even for one field), and no `sql`.
 - `note` — when this Metric View can never answer it (a field from another datasource, a table calculation SQL cannot express), one plain sentence why, and no `sql`.
 
 Write `{"questions": []}` when the digest lists no sheets and no KPIs. These questions never change the Metric View or the import result, and a problem writing them must not fail the task.

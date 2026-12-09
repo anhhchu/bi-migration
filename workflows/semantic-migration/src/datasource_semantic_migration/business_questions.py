@@ -60,6 +60,13 @@ def _key(value: Any) -> str:
     return _plain(value).casefold()
 
 
+def _names(value: Any) -> list[str]:
+    """Field names as a list: Genie Code may write one name as a plain string. A name is never split, since field
+    names can hold commas ("Profit CM, Diff $ +")."""
+    values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    return [_plain(name) for name in values if isinstance(name, str) and _plain(name)]
+
+
 def question_id(sheet_ids: list[str], question: str) -> str:
     basis = "\0".join([*sorted(sheet_ids), _key(question)])
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:12]
@@ -104,7 +111,7 @@ def normalize(from_import: dict[str, Any], digest: dict[str, Any]) -> list[dict[
             if text and _key(text) != _key(question) and _key(text) not in {_key(value) for value in phrasings}:
                 phrasings.append(text)
         sql = str(item.get("sql") or "").strip() or None
-        waiting_on = [_plain(name) for name in item.get("waiting_on") or [] if _plain(name)]
+        waiting_on = _names(item.get("waiting_on"))
         entry: dict[str, Any] = {
             "id": identifier,
             "question": question,
@@ -134,11 +141,26 @@ def current_questions(internal_path: str | Path) -> dict[str, Any] | None:
     if source_sha256 is None:
         return None
     saved = _json(folder / QUESTIONS_FILE)
-    if saved and saved.get("source_sha256") == source_sha256:
-        return saved
     from_import = _json(from_import_path) or {}
     digest = _json(folder / DIGEST_FILE) or {}
+    if saved and saved.get("source_sha256") == source_sha256:
+        return _with_imported_waiting_on(saved, normalize(from_import, digest))
     return {"schema_version": "1.0", "source_sha256": source_sha256, "questions": normalize(from_import, digest)}
+
+
+def _with_imported_waiting_on(saved: dict[str, Any], imported: list[dict[str, Any]]) -> dict[str, Any]:
+    """Saved questions with the fields they wait on as the import wrote them, the only source of waiting_on. A
+    question saved with other names (a name once split into letters) loses its saved result, so the next check
+    states it again."""
+    waiting_on = {item["id"]: item.get("waiting_on") for item in imported}
+    questions = []
+    for item in saved.get("questions") or []:
+        if not item.get("sql") and item.get("id") in waiting_on and item.get("waiting_on") != waiting_on[item["id"]]:
+            item = {key: value for key, value in item.items() if key not in {"waiting_on", "status", "reason", "row_count"}}
+            if waiting_on[item["id"]]:
+                item["waiting_on"] = waiting_on[item["id"]]
+        questions.append(item)
+    return {**saved, "questions": questions}
 
 
 def waiting_questions(questions: list[dict[str, Any]], field_names: list[str]) -> list[dict[str, Any]]:
@@ -280,6 +302,31 @@ def check_questions(
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         return list(pool.map(check, questions))
+
+
+def restated(
+    document: dict[str, Any] | None,
+    from_import: dict[str, Any] | None,
+    digest: dict[str, Any] | None,
+    metric_view: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Saved questions with each one that has no SQL stated again: the fields it waits on as the import wrote them,
+    and why it waits, against the Metric View as it is now. No SQL runs, so a report rebuilt without a check (the
+    report refresh) still says rightly what each question waits for, also for questions saved with a field name split
+    into letters."""
+    if not document or not from_import:
+        return document
+    waiting_on = {item["id"]: item.get("waiting_on") for item in normalize(from_import, digest or {})}
+    questions = []
+    for item in document.get("questions") or []:
+        if not item.get("sql") and item.get("id") in waiting_on:
+            item = {key: value for key, value in item.items() if key != "waiting_on"}
+            if waiting_on[item["id"]]:
+                item["waiting_on"] = waiting_on[item["id"]]
+            # A question without SQL is never run: the check only reads the Metric View's fields.
+            item = _checked(item, "", metric_view, run_query=lambda _sql: [])
+        questions.append(item)
+    return {**document, "questions": questions}
 
 
 def save_questions(internal_path: str | Path, document: dict[str, Any]) -> Path:
