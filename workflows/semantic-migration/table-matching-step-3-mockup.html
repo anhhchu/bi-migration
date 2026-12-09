@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Step 3 mockup: Check results and sign off (busy report)</title>
+<title>Step 3 mockup: Check results and sign off</title>
 <style>
   :root {
     --lava: #ff3621; --navy: #0b2026; --oat: #eeede9; --oat-light: #f9f7f4; --white: #fff;
     --green: #00a972; --green-bg: #e6f6f0; --amber: #b77f00; --amber-line: #fbb300; --amber-bg: #fff6dd;
-    --red: #d1291a; --blue: #4462c9; --grey: #4a5568; --grey-light: #a0aec0; --border: #d7dde4;
+    --red: #d1291a; --red-bg: #fde8e6; --blue: #4462c9; --blue-bg: #eef1fb; --grey: #4a5568; --grey-light: #a0aec0; --border: #d7dde4;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--oat-light); color: var(--navy); font: 15px/1.45 'DM Sans', system-ui, -apple-system, sans-serif; }
@@ -15,19 +15,26 @@
   .eyebrow { color: var(--lava); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
   h1 { margin: 4px 0 6px; font-size: 30px; }
   .lead { margin: 0 0 20px; color: var(--grey); font-size: 16px; }
-  .layout { display: grid; grid-template-columns: 260px 1fr; gap: 18px; align-items: start; }
+  .mocknote { margin: 0 0 8px; font-size: 12px; color: var(--grey-light); }
+  .layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 18px; align-items: start; }
+  a { color: var(--blue); }
 
   .rail { background: var(--white); border: 1px solid var(--border); border-radius: 14px; padding: 8px; position: sticky; top: 12px; }
   .rail h3 { margin: 8px 10px 6px; font-size: 13px; color: var(--grey); letter-spacing: .04em; }
   .mv { display: block; padding: 10px; border-radius: 10px; }
   .mv.on { background: var(--oat-light); box-shadow: inset 3px 0 0 var(--navy); }
   .mv strong { display: block; font-size: 14px; }
+  .mv small { display: block; color: var(--grey); font-size: 13px; margin-top: 3px; }
   .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
-  .pill.ok { background: var(--green-bg); color: var(--green); } .pill.todo { background: var(--amber-bg); color: var(--amber); } .pill.done { background: #e7ecef; color: var(--navy); }
-  .pill.fix { background: #fde8e6; color: var(--red); }
-  .mv small { display: block; color: var(--grey); font-size: 12px; margin-top: 3px; }
+  .pill.ok { background: var(--green-bg); color: var(--green); } .pill.todo { background: var(--amber-bg); color: var(--amber); }
+  .pill.fix { background: var(--red-bg); color: var(--red); } .pill.done { background: #e7ecef; color: var(--navy); }
 
-  /* The release gate, as in today's App: six stages, each with a status word, a summary, and a next step. */
+  .card { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px; }
+  .head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+  .head h2 { margin: 0; font-size: 20px; }
+  .links { margin-left: auto; display: flex; gap: 14px; font-size: 13px; }
+
+  /* The release gate, as in today's App: six stages, each with a status word and a summary. */
   .gate { padding: 14px 20px 16px; border-bottom: 1px solid var(--oat); }
   .gate-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
   .gate-head h3 { margin: 0; font-size: 16px; }
@@ -39,167 +46,458 @@
   .stage small { display: block; color: var(--grey); font-size: 12px; line-height: 1.35; margin-top: 3px; }
   .stage.pass { --c: var(--green); } .stage.review { --c: var(--amber); } .stage.fix { --c: var(--red); } .stage.notrun { --c: var(--grey-light); }
 
-  .card { background: var(--white); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px; }
-  .head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
-  .head h2 { margin: 0; font-size: 20px; }
-  .links { margin-left: auto; display: flex; gap: 14px; font-size: 13px; } .links a { color: var(--blue); }
-
-  .result { padding: 16px 20px 18px; }
+  .result { padding: 14px 20px 16px; }
   .result strong { font-size: 17px; }
-  .stack { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 10px 0 8px; background: var(--oat); }
+  .stack { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 10px 0 8px; background: var(--oat); }
   .stack i { display: block; height: 100%; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--grey); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--grey); }
   .legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; background: var(--c); vertical-align: -1px; }
 
-  .needs { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--oat); border-bottom: 1px solid var(--oat); background: var(--oat-light); flex-wrap: wrap; }
-  .needs h3 { margin: 0; font-size: 16px; }
-  .needs .prog { color: var(--grey); font-size: 13px; }
-  .filters { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  /* Tabs: Needs you · Business questions · Tables. Each tab says its count, so nothing that needs a person hides. */
+  .tabs { display: flex; gap: 4px; padding: 0 20px; border-top: 1px solid var(--oat); border-bottom: 1px solid var(--border); background: var(--oat-light); }
+  .tab { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; font-size: 15px; font-weight: 700; color: var(--grey); text-decoration: none; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+  .tab { cursor: pointer; }
+  .tab.on, body:not([data-tab]) .tab[data-tab="needs"], body[data-tab="needs"] .tab[data-tab="needs"],
+  body[data-tab="questions"] .tab[data-tab="questions"], body[data-tab="measures"] .tab[data-tab="measures"], body[data-tab="tables"] .tab[data-tab="tables"] { color: var(--navy); border-bottom-color: var(--navy); background: var(--white); border-radius: 8px 8px 0 0; }
+  .tab .count { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--amber-bg); color: var(--amber); }
+  .tab .count.ok { background: var(--green-bg); color: var(--green); } .tab .count.n { background: var(--oat); color: var(--grey); }
+  .panel { display: none; }
+  body:not([data-tab]) #needs, body[data-tab="needs"] #needs, body[data-tab="questions"] #questions, body[data-tab="measures"] #measures, body[data-tab="tables"] #tables { display: block; }
+  .panel-intro { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--oat); flex-wrap: wrap; }
+  .panel-intro p { margin: 0; color: var(--grey); font-size: 14px; flex: 1; min-width: 300px; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
   .filter { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--white); font-size: 13px; }
   .filter.on { background: var(--navy); color: var(--white); border-color: var(--navy); }
 
   .item { padding: 16px 20px; border-bottom: 1px solid var(--oat); box-shadow: inset 4px 0 0 var(--amber-line); background: #fffdf6; }
+  .item.block { box-shadow: inset 4px 0 0 var(--red); background: #fffafa; }
   .item h4 { margin: 0 0 4px; font-size: 16px; }
   .item p { margin: 0 0 10px; color: var(--grey); font-size: 14px; }
-  .compare { display: inline-flex; gap: 10px; margin-bottom: 12px; }
-  .compare span { background: var(--white); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 13px; }
-  .compare b { display: block; font-size: 18px; }
-  .seg { display: inline-flex; border: 1.5px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--white); }
+  .item .kicker { font-size: 12px; font-weight: 700; color: var(--red); letter-spacing: .03em; margin-bottom: 2px; }
+  code { font-size: 13px; background: var(--oat); padding: 1px 5px; border-radius: 4px; color: var(--navy); }
+  .seg { display: inline-flex; border: 1.5px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--white); vertical-align: middle; }
   .seg span { padding: 6px 12px; font-size: 13px; font-weight: 700; border-left: 1px solid var(--border); white-space: nowrap; }
   .seg span:first-child { border-left: 0; }
   .seg span.on { background: var(--navy); color: var(--white); }
-  .tag { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-bg); padding: 2px 8px; border-radius: 999px; }
+  .tag { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-bg); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .tag.need { color: var(--blue); background: var(--blue-bg); } .tag.grey { color: var(--grey); background: var(--oat); }
+  .then { display: block; margin-top: 8px; font-size: 13px; color: var(--grey); }
 
-  .batch-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .batch-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
   .batch-head .all { margin-left: auto; display: flex; gap: 8px; }
-  .btn { border: 1.5px solid var(--navy); background: var(--white); color: var(--navy); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 700; }
+  .btn { border: 1.5px solid var(--navy); background: var(--white); color: var(--navy); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .btn.sm { padding: 4px 10px; font-size: 13px; border-width: 1px; border-color: var(--border); }
   .btn.primary { background: var(--navy); color: var(--white); }
   .btn:disabled { background: var(--oat); border-color: var(--oat); color: var(--grey-light); }
   table { width: 100%; border-collapse: collapse; background: var(--white); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 14px; }
   th { text-align: left; font-size: 12px; color: var(--grey); font-weight: 700; padding: 8px 12px; background: var(--oat-light); border-bottom: 1px solid var(--border); }
   td { padding: 8px 12px; border-bottom: 1px solid var(--oat); vertical-align: middle; }
   tr:last-child td { border-bottom: 0; }
-  td small { color: var(--grey); }
-  .showmore { display: block; padding: 9px 12px; color: var(--blue); font-size: 13px; text-decoration: underline; }
+  td:first-child { white-space: nowrap; }
+  td:last-child { white-space: nowrap; width: 1%; }
+  td small { color: var(--grey); font-size: 13px; }
+  .showmore { display: block; padding: 9px 12px; font-size: 13px; text-decoration: underline; }
 
   .fold { padding: 12px 20px; border-bottom: 1px solid var(--oat); color: var(--grey); font-size: 14px; display: flex; gap: 8px; align-items: center; }
   .fold b { color: var(--navy); }
   .fold::before { content: '▸'; color: var(--grey-light); }
 
-  /* In the App this bar stays on screen while scrolling (position: sticky). */
+  /* Business questions tab: the Genie Agent box, then the questions by workbook. */
+  .pad { padding: 16px 20px 8px; }
+  .agent { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border: 1.5px solid var(--blue); background: var(--blue-bg); border-radius: 12px; margin-bottom: 14px; }
+  .agent .ico { width: 34px; height: 34px; border-radius: 9px; background: var(--white); border: 1px solid var(--border); display: grid; place-items: center; font-size: 17px; flex: none; }
+  .agent div { flex: 1; }
+  .agent strong { display: block; font-size: 15px; }
+  .agent small { display: block; color: var(--grey); font-size: 13px; margin-top: 2px; }
+  .agent .acts { flex: none; display: flex; gap: 10px; align-items: center; }
+  .agent .acts a { font-size: 14px; font-weight: 700; }
+  .wb { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; overflow: hidden; }
+  .wb-head { display: flex; align-items: center; gap: 10px; padding: 9px 12px; background: var(--oat-light); font-size: 14px; }
+  .wb-head::before { content: '▸'; color: var(--grey-light); }
+  .wb.open .wb-head::before { content: '▾'; }
+  .wb-head small { color: var(--grey); font-size: 13px; }
+  .wb-head .pill { margin-left: auto; }
+  .q { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--oat); }
+  .q .text { font-size: 14px; }
+  .q .meta { grid-column: 1 / -1; font-size: 13px; color: var(--grey); }
+
+  /* Stage cards open the tab that lists what they count. */
+  .stage .more { display: block; margin-top: 6px; font-size: 12px; font-weight: 700; }
+
+  /* Measures tab: Tableau formula next to the Metric View SQL, with what the number check found. */
+  .tools { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  .search { flex: 1; min-width: 220px; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 14px; color: var(--grey-light); background: var(--white); }
+  .msr td { vertical-align: top; white-space: normal; }
+  .msr td:first-child { width: 22%; }
+  .msr td:nth-child(2), .msr td:nth-child(3) { width: 31%; }
+  .msr td:last-child { width: 16%; white-space: normal; }
+  .msr code { display: block; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.4; padding: 4px 6px; }
+  .msr .from { display: block; margin-top: 3px; font-size: 12px; color: var(--grey); }
+  .msr .tot { display: block; margin-top: 2px; font-size: 12px; color: var(--grey); }
+  .msr .none { color: var(--grey); font-size: 13px; }
+  .msr tr.sec td { background: var(--oat-light); font-size: 13px; font-weight: 700; color: var(--grey); padding: 7px 12px; }
+  .msr tr.open td { border-bottom: 0; background: #fbfcfe; }
+  .msr tr.detail td { background: #fbfcfe; padding: 4px 12px 14px; }
+  .msr td .pill { white-space: normal; }
+  .msr td small a { font-weight: 700; }
+  .detail-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 16px; }
+  .detail-grid h5 { margin: 0 0 6px; font-size: 12px; color: var(--grey); letter-spacing: .03em; }
+  .vals { width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid var(--border); }
+  .vals th, .vals td { padding: 4px 8px; border-bottom: 1px solid var(--oat); white-space: nowrap; width: auto; }
+  .vals td:not(:first-child), .vals th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+  .vals td:last-child { width: auto; }
+  .ex .code { position: relative; }
+  .ex pre { margin: 0; background: var(--navy); color: #e8edf2; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; }
+  .ex .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; padding: 2px 8px; border-radius: 6px; border: 1px solid #47606a; color: #e8edf2; background: transparent; }
+  .detail-grid .note { margin: 8px 0 0; font-size: 12px; color: var(--grey); }
+  .detail-grid .note code { display: inline; padding: 1px 4px; }
+
+  /* Result groups fold; problems start open, Match and Left out start folded. */
+  .msr .sec { cursor: pointer; }
+  .msr .sec td::before { content: '▾ '; color: var(--grey); }
+  .msr .grp.folded .sec td::before { content: '▸ '; }
+  .msr .grp.folded tr:not(.sec) { display: none; }
+  .msr .sec small { font-weight: 400; margin-left: 6px; }
+  /* Long SQL shows two lines until Show all. */
+  .msr code.clamp { max-height: calc(2 * 1.4em + 4px); padding-bottom: 0; overflow: hidden; border-bottom: 4px solid var(--oat); }
+  .msr code.clamp.full { max-height: none; padding-bottom: 4px; border-bottom: 0; }
+  .msr a.all { display: inline-block; margin-top: 2px; font-size: 12px; font-weight: 700; }
+
+  /* Tables tab: read-only facts about each table. */
+  .tbls td { vertical-align: top; }
+  .tbls td:nth-child(2), .tbls td:nth-child(5), .tbls small { white-space: nowrap; }
+  .tbls td:nth-child(3) small { white-space: normal; }
+  .tbls td:nth-child(3) { min-width: 180px; }
+  .tbls td:first-child { white-space: normal; }
+  .tbls td a { font-size: 13px; font-weight: 700; }
+  .tbls tr.open td { border-bottom: 0; }
+  .tbls tr.reads td { background: var(--oat-light); white-space: normal; padding: 8px 12px 10px; }
+  .read { display: inline-block; margin: 2px 14px 2px 0; font-size: 13px; color: var(--grey); white-space: nowrap; }
+
+  /* In the App this bar stays on screen while scrolling (position: sticky), under whichever tab is open. */
   .bar { display: flex; align-items: center; gap: 14px; padding: 14px 20px; background: var(--white); border-top: 1px solid var(--border); border-radius: 0 0 14px 14px; }
-  .bar p { margin: 0; flex: 1; font-size: 14px; } .bar p small { display: block; color: var(--grey); }
+  .bar p { margin: 0; flex: 1; font-size: 14px; } .bar p small { display: block; color: var(--grey); font-size: 13px; }
+
+  /* Situations the open Metric View doesn't show, drawn below the page for review. */
+  .states { margin-top: 30px; border-top: 2px dashed var(--border); padding-top: 18px; }
+  .states h2 { font-size: 18px; margin: 0 0 4px; }
+  .states > p { margin: 0 0 14px; color: var(--grey); font-size: 14px; max-width: 900px; }
+  .state-grid { display: grid; grid-template-columns: 1fr; gap: 14px; max-width: 900px; }
+  .state { background: var(--white); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+  .state h3 { margin: 0 0 2px; font-size: 15px; }
+  .state > p { margin: 0 0 10px; color: var(--grey); font-size: 13px; }
+  .state .item { margin: 0 -16px; padding: 12px 16px; }
+  .state .agent { margin-bottom: 8px; }
+  .state .tabs { margin: 0 -16px 0; padding: 0 16px; border-top: 0; }
+  .dialog { border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 30px rgba(11,32,38,.12); padding: 18px 20px; max-width: 640px; }
+  .dialog h4 { margin: 0 0 2px; font-size: 17px; }
+  .dialog > p { margin: 0 0 12px; color: var(--grey); font-size: 14px; }
+  .pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+  .pick label { font-size: 12px; font-weight: 700; color: var(--grey); }
+  .pick span { display: block; margin-top: 3px; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 14px; background: var(--white); }
+  .pick span::after { content: ' ▾'; float: right; color: var(--grey-light); }
+  .next-box { background: var(--oat-light); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: var(--grey); margin-bottom: 14px; }
+  .next-box b { color: var(--navy); }
+  .dialog .acts { display: flex; gap: 8px; justify-content: flex-end; }
 </style>
 </head>
 <body>
 <div class="page">
   <div class="eyebrow">STEP 3 OF 3</div>
   <h1>Check results and sign off</h1>
-  <p style="margin:0 0 8px;font-size:12px;color:#a0aec0">Mockup with the volume of the Superstore group of the Nov 30 run; field names from that report, reasons shortened.</p>
-  <p class="lead">We built 5 Metric Views, ran each through the release gate, and compared its numbers with Tableau. 3 need your answers; open one to see only what needs you.</p>
+  <p class="mocknote">Mockup drawn from the Superstore Table List Test report built on Dec 7: counts, field names, questions, and tables from that report; reasons shortened. Open in a browser and click the tabs.</p>
+  <p class="lead">We built 4 Metric Views, ran each through the release gate, compared its numbers with Tableau, and ran your reports' business questions on it. 2 are blocked; open one to see only what needs you.</p>
 
   <div class="layout">
     <nav class="rail">
-      <h3>METRIC VIEWS · 5</h3>
-      <div class="mv on"><strong>Superstore Retail Sales</strong><span class="pill fix">✕ Blocked at Design</span><small>19 to decide</small></div>
-      <div class="mv"><strong>Card Payment Transactions</strong><span class="pill todo">! Needs review at Parity</span><small>4 to decide</small></div>
-      <div class="mv"><strong>Hospital ER Operations</strong><span class="pill todo">! Needs review at Contract</span><small>2 to decide</small></div>
-      <div class="mv"><strong>Financial Performance</strong><span class="pill ok">✓ Ready for sign-off</span><small>Nothing to decide</small></div>
-      <div class="mv"><strong>Workforce Performance</strong><span class="pill done">✓ Signed off</span><small>Certify passed</small></div>
+      <h3>METRIC VIEWS · 4</h3>
+      <div class="mv on"><strong>Superstore Table List Test</strong><span class="pill fix">✕ Blocked at Design</span><small>16 to decide · 14 of 14 questions</small></div>
+      <div class="mv"><strong>Workforce Performance</strong><span class="pill fix">✕ Blocked at Design</span><small>34 to decide · 12 of 15 questions</small></div>
+      <div class="mv"><strong>Card Payment Transactions</strong><span class="pill todo">! Needs review at Parity</span><small>1 to decide · 11 of 11 questions</small></div>
+      <div class="mv"><strong>Financial Performance</strong><span class="pill todo">! Needs review at Parity</span><small>1 to decide · 10 of 10 questions</small></div>
     </nav>
 
     <main>
       <section class="card">
         <div class="head">
-          <h2>Superstore Retail Sales</h2>
+          <h2>Superstore Table List Test</h2>
           <span class="links"><a href="#">Open in Catalog Explorer</a><a href="#">Full report</a></span>
         </div>
 
         <div class="gate">
-          <div class="gate-head"><h3>Release gate</h3><span class="pill fix">✕ Blocked at Design</span><span class="next">Next: answer the items below, then Repair and recheck.</span></div>
+          <div class="gate-head"><h3>Release gate</h3><span class="pill fix">✕ Blocked at Design</span><span class="next">Next: answer the items in Needs you, then Repair and recheck.</span></div>
           <ol class="stages">
-            <li class="stage review"><b>Translation</b><span class="st">! Review</span><small>165 of 207 Tableau measures built; 16 left out need a decision</small></li>
-            <li class="stage pass"><b>Contract</b><span class="st">✓ Pass</span><small>Grain known for 5 of 5 tables, worked out from the data</small></li>
-            <li class="stage fix"><b>Design</b><span class="st">✕ Fix</span><small>Blocked: Page − works differently from Tableau</small></li>
-            <li class="stage review"><b>Parity</b><span class="st">! Review</span><small>156 match Tableau; 2 could not be compared</small></li>
+            <li class="stage review"><b>Translation</b><span class="st">! Review</span><small>158 of 207 Tableau measures built; 12 not built need a decision</small><a class="more" data-tab="measures" href="#">Show measures</a></li>
+            <li class="stage pass"><b>Contract</b><span class="st">✓ Pass</span><small>Grain known for 4 of 5 tables, worked out from the data</small><a class="more" data-tab="tables" href="#">Show tables</a></li>
+            <li class="stage fix"><b>Design</b><span class="st">✕ Fix</span><small>Blocked: Page − works differently from Tableau</small><a class="more" data-tab="measures" href="#">Show measures</a></li>
+            <li class="stage review"><b>Parity</b><span class="st">! Review</span><small>156 of 158 match Tableau; 2 could not be compared</small><a class="more" data-tab="measures" href="#">Show measures</a></li>
             <li class="stage notrun"><b>Performance</b><span class="st">– Not run</span><small>Not measured yet</small></li>
             <li class="stage notrun"><b>Certify</b><span class="st">– Not run</span><small>Sign off once no stage says Fix</small></li>
           </ol>
         </div>
 
         <div class="result">
-          <strong>Parity: 156 of 158 compared measures match Tableau</strong>
+          <strong>156 of 158 measures match Tableau</strong>
           <div class="stack">
             <i style="width: 75.4%; background: var(--green)"></i>
             <i style="width: 1%; background: var(--amber-line)"></i>
-            <i style="width: 3.4%; background: #b9c4d0"></i>
-            <i style="width: 20.2%; background: #e3d9c6"></i>
+            <i style="width: 5.8%; background: #d9b77c"></i>
+            <i style="width: 17.9%; background: #d7dde4"></i>
           </div>
           <div class="legend">
-            <span style="--c: var(--green)">156 match Tableau</span>
+            <span style="--c: var(--green)">156 match</span>
             <span style="--c: var(--amber-line)">2 couldn't be compared</span>
-            <span style="--c: #b9c4d0">7 not checked yet</span>
-            <span style="--c: #e3d9c6">42 left out of the Metric View</span>
+            <span style="--c: #d9b77c">12 not built: need your answer</span>
+            <span style="--c: #d7dde4">37 left out on purpose</span>
           </div>
         </div>
 
-        <div class="needs">
-          <h3>Needs you · 19</h3><span class="prog">6 of 19 answered: the suggested answers are preselected; check them</span>
-          <div class="filters"><span class="filter on">All 19</span><span class="filter">Formula differs 1</span><span class="filter">Left out 15</span><span class="filter">Close, not exact 3</span></div>
-        </div>
+        <nav class="tabs">
+          <a class="tab" data-tab="needs">Needs you <span class="count">16</span></a>
+          <a class="tab" data-tab="questions">Business questions <span class="count ok">✓ 14 of 14</span></a>
+          <a class="tab" data-tab="measures">Measures <span class="count n">207</span></a>
+          <a class="tab" data-tab="tables">Tables <span class="count n">5</span></a>
+        </nav>
 
-        <!-- Highest impact first: numbers that differ -->
-        <div class="item">
-          <h4>Page − works differently from Tableau's formula. Fix it or keep it?</h4>
-          <p>The Metric View's version is not the same calculation as Tableau's.</p>
-          <div><span class="seg"><span class="on">Fix it: tell Genie Code how</span><span>Keep it as it is</span></span> <span class="tag">Suggested</span></div>
-        </div>
-
-        <!-- Same question, many fields: one batch -->
-        <div class="item">
-          <div class="batch-head">
-            <h4>15 Tableau fields were left out. Do your reports need them?</h4>
-            <div class="all"><button class="btn">Leave all out</button><button class="btn">Build all with Genie Code</button></div>
+        <!-- Tab 1, open by default while anything needs the person -->
+        <div class="panel" id="needs">
+          <div class="panel-intro">
+            <p>0 of 16 answered. Suggested answers are preselected; check them.</p>
+            <div class="filters"><span class="filter on">All 16</span><span class="filter">Formula differs 1</span><span class="filter">Rows 1</span><span class="filter">Left out 10</span><span class="filter">Shown differently 2</span><span class="filter">Not compared 2</span></div>
           </div>
-          <p>Genie Code could not translate these. If a report needs one, choose Build it and add a short note if you can.</p>
-          <table>
-            <tr><th>Field</th><th>Why it was left out</th><th>Your answer</th></tr>
-            <tr><td><strong>Orders up/down arrows</strong></td><td><small>Display only: shows an arrow symbol</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
-            <tr><td><strong>Order Date (shifted +1460 days)</strong></td><td><small>Shifts dates to make old sample data look current</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
-            <tr><td><strong>Date Equalizer</strong></td><td><small>Tableau-only date filter helper</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
-            <tr><td><strong>Profit (bin)</strong></td><td><small>Bins are not supported in Metric Views</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
-            <tr><td><strong>Order Cy Fixed</strong></td><td><small>Current-year total by a fixed date</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
-            <tr><td><strong>Max Revenue Month PY</strong></td><td><small>Best month of the previous year</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
-          </table>
-          <a class="showmore" href="#">Show 9 more fields</a>
-        </div>
 
-        <!-- Another batch -->
-        <div class="item">
-          <div class="batch-head">
-            <h4>3 fields are close to Tableau, but not exact</h4>
-            <div class="all"><button class="btn">Keep all as they are</button></div>
+          <div class="item block">
+            <div class="kicker">BLOCKS THE RELEASE GATE</div>
+            <h4>Page − works differently from Tableau's formula. Fix it or keep it?</h4>
+            <p>Tableau: <code>IF [Parameter 3] = 1 THEN 1 ELSE [Parameter 3] − 1 END</code>. Genie Code built it as a row-level dimension and found nothing to change.</p>
+            <div><span class="seg"><span>Fix it: tell Genie Code how</span><span class="on">Keep it as it is</span></span> <span class="tag">Suggested</span></div>
           </div>
-          <table>
-            <tr><th>Field</th><th>What differs</th><th>Your answer</th></tr>
-            <tr><td><strong>FIXED REVENUE</strong> <small>and 6 more</small></td><td><small>Rounded differently in a few rows</small></td><td><span class="seg"><span>Fix it</span><span class="on">Keep</span></span> <span class="tag">Suggested</span></td></tr>
-            <tr><td><strong>Returned</strong></td><td><small>Shows Yes/No instead of a check mark</small></td><td><span class="seg"><span>Fix it</span><span class="on">Keep</span><span>Remove</span></span> <span class="tag">Suggested</span></td></tr>
-            <tr><td><strong>State Alias</strong></td><td><small>Reads state_code; Tableau used a hand-made list</small></td><td><span class="seg"><span>Fix it</span><span>Keep</span><span>Remove</span></span></td></tr>
-          </table>
+
+          <div class="item">
+            <h4>Tableau keeps only some rows of the Financial Insights datasource. Should the Metric View too?</h4>
+            <p>A datasource filter on Country/Region; the workflow couldn't read which values it keeps. The tables hold United States only.</p>
+            <div><span class="seg"><span>Yes: write the filter</span><span>No: the tables hold only those rows</span></span></div>
+            <span class="then">Yes opens a box for the filter; Repair and recheck adds it and checks the numbers again.</span>
+          </div>
+
+          <div class="item">
+            <div class="batch-head">
+              <h4>20 Tableau fields were left out. Do your reports need them?</h4>
+              <div class="all"><button class="btn">Leave all out</button><button class="btn">Build all with Genie Code</button></div>
+            </div>
+            <p>Genie Code could not build these. None of the <a data-tab="questions" href="#">14 business questions</a> needs one. If a report does, choose Build it and add a short note if you can.</p>
+            <table>
+              <tr><th>Field</th><th>Why it was left out</th><th>Your answer</th></tr>
+              <tr><td><strong>Date Equalizer</strong> <small>and 4 more</small></td><td><small>Shifted-date helpers; the real Order Date is kept</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
+              <tr><td><strong>Orders ↑</strong> <small>and Orders ↓</small></td><td><small>Arrows drawn from Order Diff</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
+              <tr><td><strong>Date Granularity</strong></td><td><small>Parameter used only by a left-out date helper</small></td><td><span class="seg"><span>Build it</span><span class="on">Leave out</span></span> <span class="tag">Suggested</span></td></tr>
+              <tr><td><strong>Max</strong> <small>and 4 more</small></td><td><small>Best month of a measure picked by a parameter</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
+              <tr><td><strong>Order Cy Fixed</strong></td><td><small>Table-wide fixed total; how it totals is unclear</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
+              <tr><td><strong>Manufacturer</strong></td><td><small>A Tableau group; its members aren't in the file</small></td><td><span class="seg"><span>Build it</span><span>Leave out</span></span></td></tr>
+            </table>
+            <a class="showmore" href="#">Show 4 more: Order Diff, Percent of total, Percent of total main, Profit (bin)</a>
+          </div>
+
+          <div class="item">
+            <div class="batch-head">
+              <h4>2 fields are shown differently from Tableau</h4>
+              <div class="all"><button class="btn">Keep both as they are</button></div>
+            </div>
+            <table>
+              <tr><th>Field</th><th>What differs</th><th>Your answer</th></tr>
+              <tr><td><strong>Returned</strong></td><td><small>Shows Yes for returned orders and is blank otherwise</small></td><td><span class="seg"><span>Fix it</span><span class="on">Keep</span><span>Remove</span></span> <span class="tag">Suggested</span></td></tr>
+              <tr><td><strong>State Alias</strong></td><td><small>Reads the stored state code; Tableau converted the full state name</small></td><td><span class="seg"><span>Fix it</span><span>Keep</span><span>Remove</span></span></td></tr>
+            </table>
+          </div>
+
+          <div class="item">
+            <div class="batch-head">
+              <h4>2 measures couldn't be compared with Tableau</h4>
+              <div class="all"><button class="btn">Accept both unchecked</button></div>
+            </div>
+            <p style="margin:0"><strong style="color:var(--navy)">Metric Select Order</strong>, <strong style="color:var(--navy)">Metric Select Profit Margin</strong>: empty in both Tableau and the Metric View; they have a value only when the Metric Select parameter picks them.</p>
+          </div>
+
+          <div class="fold"><b>46 chart-only fields</b> · table calculations, page labels, map points, and axis labels; not needed in a Metric View</div>
         </div>
 
-        <div class="fold"><b>6 already decided</b> · change an answer until you sign off</div>
-        <div class="fold"><b>9 chart-only fields</b> · labels and page numbers used only to draw charts; not needed in a Metric View</div>
-        <div class="fold"><b>Tables this Metric View reads · 5</b> · grain, key, and the columns it reads</div>
+        <!-- Tab 2 -->
+        <div class="panel" id="questions">
+          <div class="panel-intro"><p>What people read these reports to answer, run as SQL on this Metric View. A question is answerable when its SQL runs and returns rows; they run again after every Repair and recheck. Drop a question nobody asks.</p></div>
+          <div class="pad">
+            <div class="agent">
+              <span class="ico" aria-hidden="true">✦</span>
+              <div>
+                <strong>Try it in Genie</strong>
+                <small>Create Genie Agent makes a development Genie Agent, "[dev] Superstore Table List Test", on this Metric View, with 42 benchmark questions: each of the 14 questions in its 3 wordings. You can do it now; it doesn't wait for sign-off. It takes a few minutes (a Job run).</small>
+              </div>
+              <span class="acts"><button class="btn primary">Create Genie Agent</button></span>
+            </div>
+
+            <div class="wb open">
+              <div class="wb-head"><b>Super Sample Superstore</b><small>Super: Descriptive, Super: Prescriptive · 4 questions</small><span class="pill ok">✓ 4 answerable</span></div>
+              <div class="q"><span class="text">How do sales, profit ratio and days to ship in the East region for October to December 2021 compare with the prior period?</span><span class="pill ok">✓ Answerable</span><button class="btn sm">Drop</button><span class="meta">On Super: Descriptive · <a href="#">SQL and 2 other wordings</a></span></div>
+              <div class="q"><span class="text">How do sales, profit ratio and days to ship compare across regions for October to December 2021?</span><span class="pill ok">✓ Answerable</span><button class="btn sm">Drop</button><span class="meta">On Super: Descriptive · <a href="#">SQL and 2 other wordings</a></span></div>
+              <div class="q"><span class="text">Which states in the East region grew or declined in sales from the prior period to October to December 2021?</span><span class="pill ok">✓ Answerable</span><button class="btn sm">Drop</button><span class="meta">On Super: Prescriptive · <a href="#">SQL and 2 other wordings</a></span></div>
+              <div class="q"><span class="text">In the East region for October to December 2021, how do discount and profit ratio relate across product sub-categories?</span><span class="pill ok">✓ Answerable</span><button class="btn sm">Drop</button><span class="meta">On Super: Prescriptive · <a href="#">SQL and 2 other wordings</a></span></div>
+            </div>
+            <div class="wb"><div class="wb-head"><b>SuperStore Financial Insights</b><small>Exec Overview, products · 4 questions</small><span class="pill ok">✓ 4 answerable</span></div></div>
+            <div class="wb"><div class="wb-head"><b>Super Stores Regional Dashboard</b><small>Super Store Regional Dashboard · 3 questions</small><span class="pill ok">✓ 3 answerable</span></div></div>
+            <div class="wb"><div class="wb-head"><b>SuperStore SuperInteractivity</b><small>Summary, Products · 3 questions</small><span class="pill ok">✓ 3 answerable</span></div></div>
+          </div>
+        </div>
+
+        <!-- Tab 3: every Tableau measure, its Tableau formula and Metric View SQL, and what the number check found. -->
+        <div class="panel" id="measures">
+          <div class="panel-intro"><p>Every Tableau measure in this group: its Tableau formula, its SQL in the Metric View, and what the number check found. The check runs both on the Tableau extract's data, in total and by two dimensions, so the numbers should be the same. "Recomputed" means the Metric View works it out again for each breakdown, so its subtotals don't add up to the total.</p></div>
+          <div class="pad">
+            <div class="tools">
+              <span class="search">Find a measure</span>
+              <div class="filters"><span class="filter on">All 207</span><span class="filter">Missing 1</span><span class="filter">Couldn't be compared 2</span><span class="filter">Match 156</span><span class="filter">Left out 48</span></div>
+            </div>
+            <table class="msr">
+              <thead><tr><th>Measure</th><th>Tableau formula</th><th>Metric View SQL</th><th>Number check</th></tr></thead>
+
+              <tbody class="grp" data-grp="missing"><tr class="sec"><td colspan="4">Missing from the Metric View · 1 <small>needs your answer</small></td></tr>
+              <tr><td><strong>Page −</strong></td><td><code>if [Page number] = 1  THEN 1 ELSE [Page number] - 1  END</code><span class="from">Orders (Sample - Superstore)</span></td><td><span class="none">Built as a dimension, not a measure</span></td><td><span class="pill fix">✕ Missing</span><small><br><a data-tab="needs" href="#">Needs your answer</a></small></td></tr>
+</tbody>
+              <tbody class="grp" data-grp="notcompared"><tr class="sec"><td colspan="4">Couldn't be compared · 2 <small>empty in both Tableau and the Metric View</small></td></tr>
+              <tr><td><strong>Metric Select Order</strong><span class="tot">Distinct count: recomputed</span></td><td><code class="clamp">IF [Measure Select] = "Orders" THEN [Order Cy ] ELSE null END</code><a class="all" href="#">Show all</a><span class="from">Orders (Sample - Superstore)</span></td><td><code class="clamp">CASE WHEN measure_select = 'Orders' THEN COUNT(DISTINCT order_id) FILTER (WHERE YEAR(order_date) = year_parameter) END</code><a class="all" href="#">Show all</a></td><td><span class="pill todo">! Empty in both</span><small><br>Has a value only when Measure Select is "Orders"</small></td></tr>
+              <tr><td><strong>Metric Select Profit Margin</strong><span class="tot">Ratio: recomputed</span></td><td><code class="clamp">IF [Measure Select] = "Profit Margin" THEN [Profit Margin Cy] ELSE null END</code><a class="all" href="#">Show all</a><span class="from">Orders (Sample - Superstore)</span></td><td><code class="clamp">CASE WHEN measure_select = 'Profit Margin' THEN try_divide(SUM(profit) FILTER (…), SUM(sales) FILTER (…)) END</code><a class="all" href="#">Show all</a></td><td><span class="pill todo">! Empty in both</span></td></tr>
+</tbody>
+              <tbody class="grp folded" data-grp="match"><tr class="sec"><td colspan="4">Numbers match Tableau · 156 <small>nothing to do; open to see each</small></td></tr>
+              <tr><td><strong>Sales</strong><span class="tot">Adds up</span></td><td><code>SUM([Sales])</code><span class="from">A field, summed</span></td><td><code>SUM(sales)</code></td><td><span class="pill ok">✓ Match</span></td></tr>
+              <tr class="open"><td><strong>Profit Ratio</strong> <a href="#" style="font-size:12px">▾</a><span class="tot">Ratio: recomputed</span></td><td><code>SUM([Profit])/SUM([Sales])</code><span class="from">Orders (Sample - Superstore)</span></td><td><code>try_divide(SUM(profit), SUM(sales))</code></td><td><span class="pill ok">✓ Match</span></td></tr>
+              <tr class="detail"><td colspan="4">
+                <div class="detail-grid">
+                  <div>
+                    <h5>NUMBERS ON THE TABLEAU EXTRACT</h5>
+                    <table class="vals">
+                      <tr><th></th><th>Tableau</th><th>Metric View</th></tr>
+                      <tr><td>Total</td><td>0.1247</td><td>0.1247</td></tr>
+                      <tr><td>Furniture</td><td>0.0249</td><td>0.0249</td></tr>
+                      <tr><td>Office Supplies</td><td>0.1704</td><td>0.1704</td></tr>
+                      <tr><td>Technology</td><td>0.1740</td><td>0.1740</td></tr>
+                    </table>
+                    <p class="note">By Category above; <a href="#">by Segment</a> also matches (3 values). The check ran Tableau's formula as <code>SUM(`profit`) / NULLIF(SUM(`sales`), 0)</code>.</p>
+                  </div>
+                  <div class="ex">
+                    <h5>EXAMPLE QUERY</h5>
+                    <div class="code"><pre>SELECT
+  `Category`,
+  MEASURE(`Profit Ratio`) AS profit_ratio
+FROM &lt;catalog&gt;.bi_migration.superstore_table_list_test_candidate
+GROUP BY ALL
+ORDER BY 1</pre><button class="copy">Copy</button></div>
+                  </div>
+                </div>
+              </td></tr>
+              <tr><td><strong># Orders</strong><span class="tot">Distinct count: recomputed</span></td><td><code>COUNTD([Order ID])</code><span class="from">DATA</span></td><td><code>COUNT(DISTINCT order_id)</code></td><td><span class="pill ok">✓ Match</span></td></tr>
+              <tr><td><strong>Sales CY</strong><span class="tot">Adds up</span></td><td><code>IF [CY] THEN [Sales] END</code><span class="from">DATA</span></td><td><code>SUM(sales) FILTER (WHERE YEAR(order_date) = year_p)</code></td><td><span class="pill ok">✓ Match</span></td></tr>
+              <tr><td><strong>Discount %</strong><span class="tot">Average: recomputed</span></td><td><code>AVG([Discount])</code><span class="from">DATA</span></td><td><code>AVG(discount)</code></td><td><span class="pill ok">✓ Match</span></td></tr>
+              <tr><td colspan="4"><a class="showmore" href="#" style="padding:2px 0">Show 151 more that match</a></td></tr>
+</tbody>
+              <tbody class="grp folded" data-grp="leftout"><tr class="sec"><td colspan="4">Left out of the Metric View · 48 <small>11 need your answer, 37 on purpose</small></td></tr>
+              <tr><td><strong>Max Revenue Month PY</strong></td><td><code class="clamp">{ FIXED DATEPART('month', [Order Date]): SUM([Revenue Py ])}</code><a class="all" href="#">Show all</a><span class="from">Orders (Sample - Superstore)</span></td><td><span class="none">—</span></td><td><span class="pill done">– Left out</span><small><br><a data-tab="needs" href="#">Needs your answer</a></small></td></tr>
+              <tr><td><strong>Above Target</strong></td><td><code>WINDOW_MAX(SUM([Revenue Py ])) &gt; (SUM([Revenue Cy]))</code><span class="from">Orders (Sample - Superstore)</span></td><td><span class="none">—</span></td><td><span class="pill done">– On purpose</span><small><br>Table calculation: drawn by the chart</small></td></tr>
+              <tr><td colspan="4"><a class="showmore" href="#" style="padding:2px 0">Show 46 more left out</a></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 4. Read-only: nothing here is a question. -->
+        <div class="panel" id="tables">
+          <div class="panel-intro"><p>All 5 are in the <code>superstore</code> schema and keep versions of each row; the Metric View reads only current rows (<span style="white-space:nowrap">valid to 9999-12-31</span>). For information; nothing here is a question.</p></div>
+          <div class="pad">
+            <table class="tbls">
+              <tr><th>Table</th><th>Rows</th><th>One row is</th><th>Joined on</th><th>Fields</th></tr>
+              <tr><td><strong>sales_order_line_bitemporal</strong><br><span class="tag grey">Main table</span></td><td>100,000</td><td>one sales line<br><small>key: sales_line_id</small></td><td><small>—</small></td><td><a href="#">12 ▸</a></td></tr>
+              <tr class="open"><td><strong>customer_bitemporal</strong></td><td>5,200</td><td>one customer, per version<br><small>key: customer_id</small></td><td><small>customer_id</small></td><td><a href="#">7 ▾</a></td></tr>
+              <tr class="reads"><td colspan="5"><span class="read"><code>display_name</code> → Customer Name</span><span class="read"><code>customer_tier</code> → Segment</span><span class="read"><code>country_name</code> → Country/Region</span><span class="read"><code>sales_region</code> → Region</span><span class="read"><code>state_code</code> → State/Province</span><span class="read"><code>city_name</code> → City</span><span class="read"><code>postal_code</code> → Postal Code</span></td></tr>
+              <tr><td><strong>product_bitemporal</strong></td><td>513</td><td>one product, per version<br><small>key: product_id</small></td><td><small>product_id</small></td><td><a href="#">3 ▸</a></td></tr>
+              <tr><td><strong>return_event_bitemporal</strong></td><td>2,899</td><td>one order<br><small>key: sales_order_id</small></td><td><small>sales_order_id</small></td><td><a href="#">1 ▸</a></td></tr>
+              <tr><td><strong>regional_manager_<wbr>assignment_bitemporal</strong></td><td>5</td><td><small>Not worked out: no column is unique in its 5 rows</small></td><td><small>sales_region,<br>through customer</small></td><td><a href="#">1 ▸</a></td></tr>
+            </table>
+          </div>
+        </div>
 
         <div class="bar">
-          <p><strong>6 of 19 answered</strong><small>Repair and recheck applies your answers, runs the gate, and compares with Tableau again; it takes several minutes. Sign off completes Certify once no stage says Fix.</small></p>
+          <p><strong>0 of 16 answered</strong><small>Repair and recheck applies your answers, runs the gate, compares with Tableau, and runs the business questions again; it takes several minutes. Sign off completes Certify once no stage says Fix.</small></p>
           <button class="btn primary">Repair and recheck</button>
           <button class="btn" disabled>Sign off</button>
         </div>
       </section>
     </main>
   </div>
+
+  <section class="states">
+    <h2>Other situations (not part of the page)</h2>
+    <p>The open Metric View doesn't show these, so they are drawn here for review. In the App each appears in place: A in the Needs you and Business questions tabs, B at the top of the Business questions tab.</p>
+    <div class="state-grid">
+      <div class="state">
+        <h3>A · A question waits on a left-out field</h3>
+        <p>Real items from Workforce Performance (12 of 15 answerable). The tab label shows the waiting questions, and the left-out field says a question needs it, with Build it suggested.</p>
+        <nav class="tabs">
+          <a class="tab on">Needs you <span class="count">34</span></a>
+          <a class="tab">Business questions <span class="count">! 3 waiting</span></a>
+          <a class="tab">Measures <span class="count n">48</span></a>
+          <a class="tab">Tables <span class="count n">5</span></a>
+        </nav>
+        <div class="item">
+          <table>
+            <tr><th>Field</th><th>Why it was left out</th><th>Your answer</th></tr>
+            <tr><td><strong>Metrics_Employee</strong><br><a href="#" class="tag need" style="text-decoration:none">1 business question needs it</a></td><td><small>A parameter picks among employee, monthly, and role fields</small></td><td><span class="seg"><span class="on">Build it</span><span>Leave out</span></span> <span class="tag">Suggested</span></td></tr>
+          </table>
+        </div>
+        <p style="margin:12px 0 6px;font-size:13px;color:var(--grey)">In the Business questions tab, waiting questions come first:</p>
+        <div class="wb open">
+          <div class="wb-head"><b>HR Analytics Dashboard</b><small>15 questions</small><span class="pill todo">! 3 waiting</span></div>
+          <div class="q"><span class="text">Which 10 current employees have the highest average employee satisfaction between January 2022 and December 2024?</span><span class="pill todo">! Waiting</span><button class="btn sm">Drop</button><span class="meta">Needs Metrics_Employee, left out (<a href="#">see Needs you</a>). Build it, and Repair and recheck writes this question's SQL.</span></div>
+        </div>
+      </div>
+
+      <div class="state">
+        <h3>B · The Genie Agent box after Create Genie Agent</h3>
+        <p>While its Job runs; once it exists (the card head also gets an "Open Genie Agent" link); and when the questions changed since.</p>
+        <div class="agent">
+          <span class="ico" aria-hidden="true">✦</span>
+          <div><strong>Creating the Genie Agent</strong><small>A Job run of a few minutes. The link appears here when it finishes.</small></div>
+          <span class="acts"><a href="#">View Job run ↗</a><button class="btn" disabled>Creating…</button></span>
+        </div>
+        <div class="agent">
+          <span class="ico" aria-hidden="true">✦</span>
+          <div><strong>[dev] Superstore Table List Test</strong><small>42 benchmark questions · updated Dec 8 by you</small></div>
+          <span class="acts"><a href="#">Open Genie Agent ↗</a></span>
+        </div>
+        <div class="agent">
+          <span class="ico" aria-hidden="true">✦</span>
+          <div><strong>[dev] Superstore Table List Test</strong><small>42 benchmark questions · updated Dec 8 by you. The questions changed since: updating gives 39.</small></div>
+          <span class="acts"><a href="#">Open ↗</a><button class="btn">Update Genie Agent</button></span>
+        </div>
+      </div>
+
+    </div>
+  </section>
 </div>
+<script>
+  // Tabs: click a tab (or a link with data-tab), or open the file with ?tab=questions or ?tab=tables.
+  const show = (tab) => { document.body.dataset.tab = tab; };
+  if (new URLSearchParams(location.search).has('shot')) document.querySelector('.states').style.display = 'none';
+  const start = new URLSearchParams(location.search).get('tab');
+  if (start) show(start);
+  document.querySelectorAll('main [data-tab]').forEach((el) => el.addEventListener('click', (event) => { event.preventDefault(); show(el.dataset.tab); }));
+  // Measures: fold a result group from its header; Show all opens a long formula. ?open=match opens a group.
+  document.querySelectorAll('.msr .sec').forEach((row) => row.addEventListener('click', () => row.parentElement.classList.toggle('folded')));
+  document.querySelectorAll('.msr a.all').forEach((link) => link.addEventListener('click', (event) => {
+    event.preventDefault();
+    const code = link.previousElementSibling;
+    code.classList.toggle('full');
+    link.textContent = code.classList.contains('full') ? 'Show less' : 'Show all';
+  }));
+  (new URLSearchParams(location.search).get('open') || '').split(',').filter(Boolean).forEach((key) => {
+    const group = document.querySelector(`.msr .grp[data-grp="${key}"]`);
+    if (group) group.classList.remove('folded');
+  });
+</script>
 </body>
 </html>
