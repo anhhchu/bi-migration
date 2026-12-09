@@ -39,6 +39,36 @@ Use four-space indentation and snake_case for Python functions, modules, and var
 
 Name Python tests `test_<behavior>.py` and test functions `test_<expected_result>`. Add focused tests beside the affected pipeline module. For UI changes, run `npm run typecheck`, `npm test`, and `npm run build`. Do not repair unrelated failures.
 
+## Keep the App's Explanations in Sync
+
+The App explains how the workflow works, in plain words for data engineers, analytics engineers, and analysts. When a change alters a behavior described there, update that text in the same commit. Describe what the code does, not what a plan intends.
+
+- Home page (`app/bi-migration-review/client/src/HomePage.tsx`):
+  - **How it works:** the Propose, Approve, and Review steps, including how tables are found.
+  - **How datasources are grouped:** the evidence, Genie Code's part, the proposal checks, and step 2 edits (`semantic_groups.py`, `group_decisions.py`, `prompts/tableau/group_semantic_datasources.md`).
+  - **How Metric Views are evaluated:** release gate stages, statuses, and what needs a person (`gate.py`, `action_items.py`).
+  - **How the number check works** (`number_check.py`, `parity.py`, `sources/tableau/formula_sql.py`).
+- Mapping guide (`app/bi-migration-review/docs/MAPPING_GUIDE.md`): the table list and table mapping (`table_list.py`, `table_mapping.py`, `table_matching.py`).
+- Release notes (`app/bi-migration-review/docs/RELEASE_NOTES.md`): add each change users will notice under `## Unreleased` at the top until the next release.
+
+## Releases
+
+One version number covers the App and the semantic-migration workflow: `major.minor.patch`. The paused dashboard workflow keeps its own version.
+
+- **Patch:** fixes only.
+- **Minor:** new features or changed behavior; existing inputs and runs still work.
+- **Major:** a change that breaks existing inputs or runs, such as the table list or mapping format, the Volume layout, or reports an older App cannot read.
+
+The report version (`report_version`, read by `client/src/lib/report-version.ts`) is separate: it counts report shapes, not releases.
+
+To release from `main`:
+
+1. Set the version in `app/bi-migration-review/` with `npm version X.Y.Z --no-git-tag-version`. Also set `version` in `workflows/semantic-migration/pyproject.toml` and `__version__` in `src/datasource_semantic_migration/__init__.py`, then run `uv lock` in that folder.
+2. Rename `## Unreleased` in `app/bi-migration-review/docs/RELEASE_NOTES.md` to `## X.Y.Z (YYYY-MM-DD)`, or add that heading at the top. Write what users can now do or will see differently, in plain words and without internal names. The App opens this file from the header.
+3. Run both test suites and `npm run build`. The tests check that the three versions agree and that the release notes start with this version.
+4. Commit `Release vX.Y.Z` and tag that commit: `git tag -a vX.Y.Z -m "Release vX.Y.Z"`. Push the commit and the tag only when the user asks: `git push origin main vX.Y.Z`.
+5. Deploy that commit (`scripts/install.py`, or the workflow `deploy.py` and then `scripts/deploy.py --component app`). Tag only commits that were tested and deployed.
+
 ## Commit & Pull Request Guidelines
 
 History is minimal, so use short imperative commit subjects such as `Fix approved mapping path`. Keep commits scoped. Pull requests should explain the user journey affected, list validation commands, reference relevant issues, and include screenshots for UI changes. Never commit credentials, local `.env` files, downloaded Tableau workbooks, or generated Volume artifacts.

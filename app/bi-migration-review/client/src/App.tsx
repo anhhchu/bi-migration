@@ -52,6 +52,7 @@ import {
   type DecisionsDocument,
 } from '@/lib/decisions';
 import { HomePage } from './HomePage';
+import { APP_VERSION } from './lib/release';
 import { ThemeToggle } from './ThemeToggle';
 import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 import { statusLabel, statusTone } from '@/lib/status';
@@ -1200,6 +1201,9 @@ export default function App() {
               </button>
               <button type="button" className="header-doc-link" onClick={() => setOpenDocument('mapping-guide')}>
                 Mapping guide
+              </button>
+              <button type="button" className="header-doc-link" onClick={() => setOpenDocument('release-notes')}>
+                Release notes · v{APP_VERSION}
               </button>
               <div className="header-user" title={sessionUser?.userName || sessionUser?.displayName}>
                 <UserRound className="size-4" aria-hidden="true" />

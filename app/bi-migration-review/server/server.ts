@@ -845,6 +845,10 @@ await createApp({
         await sendAppDocument(response, 'MAPPING_GUIDE.md');
       });
 
+      app.get('/api/docs/release-notes', async (_request, response) => {
+        await sendAppDocument(response, 'RELEASE_NOTES.md');
+      });
+
       app.get('/api/session', async (request, response) => {
         // The Apps proxy sets these headers for every signed-in user, with or without user authorization.
         const headerUserName =

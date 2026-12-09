@@ -39,7 +39,7 @@ const OPTIONS: Array<{
 const STEPS = [
   [
     'Propose',
-    'Point to your Tableau files and a list of the Databricks schemas or tables to use. The workflow groups the datasources into semantic domains and finds their tables.',
+    'Point to your Tableau files and a list of the Databricks schemas or tables to use. The workflow groups the datasources into semantic domains and finds their tables. See How datasources are grouped below.',
   ],
   [
     'Approve',
@@ -50,6 +50,53 @@ const STEPS = [
     'Answer the few questions left for people. Repair and recheck applies your answers and compares the numbers again; then an owner signs off.',
   ],
 ];
+
+// How Propose groups datasources: semantic_groups.py (semantic_features, semantic_similarity,
+// check_grouping_proposal) and prompts/tableau/group_semantic_datasources.md. Keep the weights and limits in sync.
+const GROUPING = {
+  why: 'Each group becomes one Metric View, so a group holds the datasources that describe the same business subject, such as sales orders or employee headcount. Datasources that only draw a dashboard (menus, clipboards, annotations) are attached to a group as helpers and are not migrated.',
+  steps: [
+    [
+      'Score every pair',
+      'The workflow reads each Tableau datasource and gives every pair a similarity score from 0 to 1, worked out the same way every time (see The similarity score).',
+    ],
+    [
+      'Propose groups',
+      'Genie Code reads each datasource’s definition (its name, tables, fields, and formulas) and the scores, and groups the datasources by business subject. It writes a reason and a confidence for each group. The scores are evidence, not the decision: datasources on different tables can still belong together, such as in-store and online sales.',
+    ],
+    [
+      'Check the proposal',
+      'Code checks Genie Code’s proposal against fixed rules. A group is not kept when its name is unclear or used twice, it has no main datasource, it mixes BI tools, or Genie Code is less than 65% sure of it. Each datasource must be in exactly one place. Datasources from groups that are not kept, and any Genie Code could not place, wait for you in step 2.',
+    ],
+    [
+      'You decide',
+      'Nothing is built until you approve in step 2. There you can move a datasource to another group, start a new group, or rename one, until the group is built.',
+    ],
+  ],
+  score:
+    'For every pair of datasources, five lists are compared with the Jaccard index: the number of items both datasources have, divided by the number of different items either has. 0 means nothing in common and 1 means the same list; a list empty in both counts as 1. The score adds the five values with these weights:',
+  weights: [
+    ['Tables read', 'Each table’s name, ignoring brackets, schema prefixes, an Excel sheet’s $, and case', '35%'],
+    ['Calculations', 'Each formula’s text, ignoring case and spacing', '30%'],
+    ['Fields', 'Each field’s name and data type', '20%'],
+    ['Connection types', 'For example Excel, text file, Snowflake, or an extract', '10%'],
+    ['Groups and measures', 'Names of Tableau groups, hierarchies, and measures', '5%'],
+  ],
+  example:
+    'An in-store and an online sales datasource read tables with different names (0), but share every calculation (1), 92% of their fields, every connection type (1), and 94% of their group and measure names: 0.35 × 0 + 0.30 × 1 + 0.20 × 0.92 + 0.10 × 1 + 0.05 × 0.94 = 0.63. Pairs scoring 0.10 or more go to Genie Code with all five values.',
+  confidence: [
+    'The score is plain arithmetic on the Tableau definitions: the same files always give the same scores.',
+    'On the 16 datasources of 11 public Tableau sample workbooks, pairs of business datasources about the same subject scored 0.34 to 0.64, and pairs about different subjects at most 0.11. Most of that 0.11 comes from connection types that most files share.',
+    'Genie Code’s proposal is checked by code before anyone sees it, and the scores, each group’s reason, and its confidence are saved with the run. Step 3 shows each group’s reason.',
+    'A person approves every group before it is built, and places any datasource Genie Code was unsure of.',
+  ],
+  limits: [
+    'The score compares names and formulas, not data. Tables named alike in different systems look alike, and a renamed copy looks different. Genie Code’s reading of the subject and your review cover this.',
+    'Genie Code is an AI model, so two runs on the same files can propose different groups. The checks and step 2 are there for that.',
+  ],
+  tables:
+    'Which Databricks tables were found does not change the groups: a datasource whose tables were not found is still grouped, and step 2 asks for its tables. Business domains and display names in a detailed mapping, when you give them, are followed.',
+};
 
 const STAGES = [
   ['Translation', 'Every Tableau measure is in the Metric View, or left out with a reason.'],
@@ -153,6 +200,62 @@ export function HomePage({ onStart }: { onStart: (option: StartOption) => void }
         </ol>
       </section>
 
+      <section aria-labelledby="home-grouping" className="home-grouping">
+        <h3 id="home-grouping">How datasources are grouped</h3>
+        <div className="home-explainer">
+          <p>{GROUPING.why}</p>
+          <ol>
+            {GROUPING.steps.map(([title, body]) => (
+              <li key={title}>
+                <strong>{title}.</strong> {body}
+              </li>
+            ))}
+          </ol>
+          <p>{GROUPING.tables}</p>
+        </div>
+        <h4 id="home-grouping-score">The similarity score</h4>
+        <div className="home-explainer" aria-labelledby="home-grouping-score">
+          <p>{GROUPING.score}</p>
+          <table className="home-weights">
+            <thead>
+              <tr>
+                <th scope="col">List</th>
+                <th scope="col">What is compared</th>
+                <th scope="col">Weight</th>
+              </tr>
+            </thead>
+            <tbody>
+              {GROUPING.weights.map(([list, compared, weight]) => (
+                <tr key={list}>
+                  <th scope="row">{list}</th>
+                  <td>{compared}</td>
+                  <td>{weight}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            <strong>Example:</strong> {GROUPING.example}
+          </p>
+        </div>
+        <h4 id="home-grouping-confidence">Why you can rely on it</h4>
+        <div className="home-explainer" aria-labelledby="home-grouping-confidence">
+          <ul>
+            {GROUPING.confidence.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p>
+            <strong>Limits:</strong>
+          </p>
+          <ul>
+            {GROUPING.limits.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
       <section aria-labelledby="home-eval" className="home-eval">
         <div>
           <h3 id="home-eval">How Metric Views are evaluated</h3>
@@ -180,7 +283,7 @@ export function HomePage({ onStart }: { onStart: (option: StartOption) => void }
             ))}
           </ul>
           <h4 id="home-number-check">How the number check works</h4>
-          <div className="home-number-check" aria-labelledby="home-number-check">
+          <div className="home-explainer" aria-labelledby="home-number-check">
             <p>{NUMBER_CHECK.why}</p>
             <ol>
               {NUMBER_CHECK.steps.map(([title, body]) => (

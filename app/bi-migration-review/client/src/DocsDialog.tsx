@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from '@databricks/appkit-ui/react';
 
-export type AppDocument = 'installation-guide' | 'mapping-guide';
+export type AppDocument = 'installation-guide' | 'mapping-guide' | 'release-notes';
 
 const DOCUMENTS: Record<AppDocument, { title: string; description: string; endpoint: string }> = {
   'installation-guide': {
@@ -23,6 +23,11 @@ const DOCUMENTS: Record<AppDocument, { title: string; description: string; endpo
     title: 'Mapping guide',
     description: 'How to describe Tableau-to-Databricks table and field mappings',
     endpoint: '/api/docs/mapping-guide',
+  },
+  'release-notes': {
+    title: 'Release notes',
+    description: 'What changed in each release of BI Migration Workbench',
+    endpoint: '/api/docs/release-notes',
   },
 };
 

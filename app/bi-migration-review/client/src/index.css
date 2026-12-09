@@ -3281,29 +3281,57 @@ button,
   font-size: 0.875rem;
   list-style: disc;
 }
-.home-number-check {
+.home-grouping {
+  max-inline-size: 60rem;
+}
+.home-weights {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+.home-weights th,
+.home-weights td {
+  padding: var(--db-space-xs) var(--db-space-sm) var(--db-space-xs) 0;
+  border-block-end: 0.0625rem solid var(--border);
+  text-align: start;
+  vertical-align: top;
+}
+.home-weights thead th {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.home-weights tbody th {
+  color: var(--foreground);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.home-weights td:last-child,
+.home-weights thead th:last-child {
+  text-align: end;
+  white-space: nowrap;
+}
+.home-explainer {
   display: grid;
   gap: var(--db-space-xs);
   color: var(--muted-foreground);
   font-size: 0.875rem;
 }
-.home-number-check strong {
+.home-explainer strong {
   color: var(--foreground);
 }
-.home-number-check p {
+.home-explainer p {
   line-height: 1.5;
 }
-.home-number-check ol,
-.home-number-check ul {
+.home-explainer ol,
+.home-explainer ul {
   display: grid;
   gap: 0.25rem;
   margin: 0;
   padding-inline-start: 1.25rem;
 }
-.home-number-check ol {
+.home-explainer ol {
   list-style: decimal;
 }
-.home-number-check ul {
+.home-explainer ul {
   list-style: disc;
 }
 .home-figure {
