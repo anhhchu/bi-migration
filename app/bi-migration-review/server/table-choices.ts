@@ -60,7 +60,12 @@ export type ProposedGroup = {
   displayName: string;
   datasources: GroupMember[];
   supporting: GroupMember[];
+  // How sure Genie Code was of the group (0 to 1) and why it put the datasources together; none for older runs.
+  confidence?: number | null;
+  rationale?: string | null;
 };
+/** Step 2 marks a group to check when Genie Code was less sure of it than this. */
+export const CHECK_BELOW_CONFIDENCE = 0.65;
 /** A datasource the proposal could not place: step 2 asks which group it belongs to. */
 export type UnplacedMember = GroupMember & { reason?: string; suggested_group?: string };
 
@@ -108,13 +113,18 @@ export type GroupChoices = {
   leftOut: number;
   // Approved and built already: its answers cannot change (step 3 changes a built group).
   built: boolean;
+  // How sure Genie Code was of the group (0 to 1) and its reason; none for a group made in step 2.
+  confidence: number | null;
+  rationale: string | null;
+  // Genie Code was less sure of it than CHECK_BELOW_CONFIDENCE: a person checks its datasources.
+  toCheck: boolean;
 };
 export type TableChoicesView = {
   groups: GroupChoices[];
   // Datasources the proposal could not place, until placed (left out ones stay, with Undo).
   unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
-  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number };
+  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number; toCheck: number };
   open: number;
   settled: boolean;
   // Groups the next approval builds: not built yet, with a datasource that has tables.
@@ -312,6 +322,8 @@ export function effectiveGroups(
       isNew: false,
       datasources: [],
       supporting: [],
+      confidence: group.confidence ?? null,
+      rationale: group.rationale ?? null,
     });
   for (const [key, answer] of Object.entries(answers))
     if (answer.new && !byKey.has(key) && answer.display_name)
@@ -447,6 +459,9 @@ export function buildTableChoices({
       tableCount: new Set(datasources.flatMap((item) => item.tables)).size,
       leftOut: datasources.filter((item) => item.state === 'left_out').length,
       built: builtGroupIds.has(group.groupId),
+      confidence: typeof group.confidence === 'number' ? group.confidence : null,
+      rationale: group.rationale?.trim() || null,
+      toCheck: typeof group.confidence === 'number' && group.confidence < CHECK_BELOW_CONFIDENCE,
     };
   });
   const waiting = effective.unplaced.flatMap((member): DatasourceChoice[] => {
@@ -487,6 +502,8 @@ export function buildTableChoices({
       missing: count('missing'),
       leftOut: count('left_out'),
       unplaced: toPlace,
+      // Groups not built yet that Genie Code was less sure of; they do not stop approval.
+      toCheck: openGroups.filter((group) => group.toCheck && group.leftOut < group.datasources.length).length,
     },
     open,
     settled: open === 0 && all.some((item) => item.state === 'ready'),
@@ -497,7 +514,14 @@ export function buildTableChoices({
 
 /** Propose's grouping as it saved it (`_internal/semantic-groups-proposed.json`, never changed). */
 export type ProposedGrouping = {
-  groups?: Array<{ key: string; display_name: string; members?: string[]; helpers?: string[] }>;
+  groups?: Array<{
+    key: string;
+    display_name: string;
+    members?: string[];
+    helpers?: string[];
+    confidence?: number | null;
+    rationale?: string | null;
+  }>;
   unplaced?: Array<{ datasource_id: string; reason?: string; suggested_group?: string }>;
   datasources?: Record<string, { datasource_name?: string; source_path?: string }>;
 };
@@ -518,6 +542,8 @@ export function proposedGroups(
       displayName: group.display_name,
       datasources: (group.members ?? []).map(member),
       supporting: (group.helpers ?? []).map(member),
+      confidence: group.confidence ?? null,
+      rationale: group.rationale ?? null,
     })),
     unplaced: (grouping.unplaced ?? []).map((item) => ({
       ...member(item.datasource_id),

@@ -3724,6 +3724,26 @@ button,
   color: color-mix(in srgb, var(--db-warning) 73%, var(--shade-base));
 }
 
+/* Orange, apart from the amber of "to answer": Genie Code was less sure of the group. */
+.choice-pill--check {
+  background: color-mix(in srgb, color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600)) 13%, var(--card));
+  color: color-mix(in srgb, color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600)) 80%, var(--shade-base));
+}
+
+.choice-group--check {
+  border-left: 3px solid color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600));
+}
+
+.choice-tile__check {
+  color: color-mix(in srgb, color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600)) 80%, var(--shade-base));
+}
+
+.choice-group__reason {
+  margin: 0 0 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
 .choice-pill--no {
   background: color-mix(in srgb, var(--db-lava-600) 11%, var(--card));
   color: color-mix(in srgb, var(--db-lava-600) 82%, var(--shade-base));

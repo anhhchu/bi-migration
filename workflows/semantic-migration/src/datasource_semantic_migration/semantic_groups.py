@@ -469,7 +469,6 @@ def _load_grouping_proposal(path: str | Path) -> dict[str, Any]:
     return proposal
 
 
-MINIMUM_CONFIDENCE = 0.65
 PROPOSED_GROUPING_FILE = Path("_internal") / "semantic-groups-proposed.json"
 # What the group files keep of each datasource.
 DATASOURCE_KEYS = ("datasource_id", "datasource_name", "source_path", "document_path", "datasource_ir_path", "metric_ir_path")
@@ -478,10 +477,11 @@ DATASOURCE_KEYS = ("datasource_id", "datasource_name", "source_path", "document_
 def check_grouping_proposal(proposal: dict[str, Any], semantic_assets: list[dict[str, Any]]) -> dict[str, Any]:
     """Keep the proposed groups that follow the rules; datasources the proposal did not place well wait for a person.
 
-    Grouping reads the Tableau definitions only: a datasource whose Databricks tables were not found can be a main
-    member, and step 2 asks for its tables. A group that breaks a rule (no readable name, a name used twice, low
-    confidence, BI tools mixed, no main member) is not kept: its datasources are listed for step 2, where a person
-    places them, as are datasources placed twice or not at all. Raises only when no group is left.
+    A datasource whose Databricks tables were not found can be a main member, and step 2 asks for its tables. Every
+    group keeps Genie Code's confidence (0 to 1); step 2 marks the groups it was less sure of for a person to check,
+    so a low confidence does not stop a group. A group that breaks a rule (no readable name, a name used twice, BI
+    tools mixed, no main member) is not kept: its datasources are listed for step 2, where a person places them, as
+    are datasources placed twice or not at all. Raises only when no group is left.
 
     Returns ``groups``, ``unplaced`` (each with a plain ``reason`` and, when there is one, the ``suggested_group``),
     ``ungrouped`` (display helpers that are not migrated), and ``problems`` (one line each, for the review).
@@ -528,7 +528,7 @@ def check_grouping_proposal(proposal: dict[str, Any], semantic_assets: list[dict
         member_ids = usable("member_datasource_ids")
         helper_ids = [datasource_id for datasource_id in usable("helper_datasource_ids") if datasource_id not in member_ids]
         try:
-            confidence = float(group.get("confidence", 0))
+            confidence = min(1.0, max(0.0, float(group.get("confidence", 0))))
         except (TypeError, ValueError):
             confidence = 0.0
         problem = None
@@ -536,8 +536,6 @@ def check_grouping_proposal(proposal: dict[str, Any], semantic_assets: list[dict
             problem = "Genie Code gave its group no readable name."
         elif display_name.casefold() in names:
             problem = f"Genie Code proposed two groups named {display_name}."
-        elif not MINIMUM_CONFIDENCE <= confidence <= 1:
-            problem = f"Genie Code was not sure it belongs in {display_name}."
         elif not member_ids:
             problem = f"Genie Code's group {display_name} has no main datasource."
         elif len({assets[datasource_id]["source_system"] for datasource_id in [*member_ids, *helper_ids]}) > 1:

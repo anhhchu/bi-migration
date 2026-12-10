@@ -222,6 +222,7 @@ def test_the_grouping_prompt_explains_the_request_fields_it_relies_on():
     for field in ("tables_read", "custom_sql", "query_id", "needs_choice", "temp_table", "readable"):
         assert f"`{field}`" in prompt
     assert "not grouping evidence" not in prompt
+    assert "Begin the `rationale` with one plain sentence" in prompt
 
 
 def asset(datasource_id, *, tables=("main.sales.orders",), source_system="tableau", name=None):
@@ -282,13 +283,15 @@ def test_a_broken_group_waits_for_a_person_and_the_valid_groups_are_kept():
 
     checked = check_grouping_proposal(proposal, assets)
 
-    assert [item["display_name"] for item in checked["groups"]] == ["Sales"]
+    # A low confidence keeps the group (step 2 marks it to check); a name used twice does not.
+    assert [(item["display_name"], item["confidence"]) for item in checked["groups"]] == [
+        ("Sales", 0.9),
+        ("Store visits", 0.4),
+    ]
     assert {item["datasource_id"]: (item["reason"], item.get("suggested_group")) for item in checked["unplaced"]} == {
-        "visits": ("Genie Code was not sure it belongs in Store visits.", "Store visits"),
-        "menu": ("Genie Code was not sure it belongs in Store visits.", "Store visits"),
         "hr": ("Genie Code proposed two groups named Sales.", "Sales"),
     }
-    assert len(checked["problems"]) == 2
+    assert len(checked["problems"]) == 1
 
 
 def test_a_datasource_placed_twice_or_not_at_all_waits_for_a_person():

@@ -1739,6 +1739,8 @@ await createApp({
                         datasources?: GroupMember[];
                         supporting_datasources?: GroupMember[];
                         left_out_datasources?: Array<GroupMember & { role?: string }>;
+                        grouping_confidence?: number;
+                        grouping_rationale?: string;
                       }>(group.group_manifest_path)
                     : null;
                   // Datasources the migration set aside (left out in step 2) still belong to their group.
@@ -1754,6 +1756,8 @@ await createApp({
                       ...(groupManifest?.supporting_datasources ?? []),
                       ...setAside.filter((member) => member.role === 'supporting_datasources'),
                     ],
+                    confidence: groupManifest?.grouping_confidence ?? null,
+                    rationale: groupManifest?.grouping_rationale ?? null,
                   };
                 })
               ),

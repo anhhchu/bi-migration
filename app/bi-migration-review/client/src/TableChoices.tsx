@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
 import { AlertCircle, CheckCircle2, CircleX, ExternalLink, Play } from 'lucide-react';
 import { usePersistentState } from './lib/persistent-state';
+import { shortReason } from './lib/short-reason';
 import { useJson } from './lib/use-json';
 
 export type TableEvidence = {
@@ -52,6 +53,9 @@ export type GroupChoices = {
   tableCount: number;
   leftOut: number;
   built: boolean;
+  confidence: number | null;
+  rationale: string | null;
+  toCheck: boolean;
 };
 export type TableChoicesView = {
   available: boolean;
@@ -61,7 +65,7 @@ export type TableChoicesView = {
   groups: GroupChoices[];
   unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
-  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number };
+  summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number; toCheck: number };
   open: number;
   settled: boolean;
   buildable: number;
@@ -786,6 +790,47 @@ function RenameGroup({
   );
 }
 
+/** How sure Genie Code was that the datasources belong together; orange when a person should check the group. */
+function SurePill({ group }: { group: GroupChoices }) {
+  if (group.confidence === null) return null;
+  const percent = Math.round(group.confidence * 100);
+  return group.toCheck ? (
+    <span
+      className="choice-pill choice-pill--check"
+      title="Genie Code was less sure of this group: check its datasources"
+    >
+      <AlertCircle aria-hidden="true" /> {percent}% sure · check
+    </span>
+  ) : (
+    <span className="choice-pill" title="How sure Genie Code was that these datasources belong together">
+      {percent}% sure
+    </span>
+  );
+}
+
+/** Genie Code's reason for the group: one short sentence, the whole of it on request. */
+function GroupReason({ group }: { group: GroupChoices }) {
+  const [open, setOpen] = useState(false);
+  const reason = group.rationale ?? '';
+  const { short, cut } = shortReason(reason);
+  return (
+    <p className="choice-group__reason">
+      {group.toCheck
+        ? 'Genie Code was less sure of this group: move any datasource that belongs elsewhere (Move to another group). '
+        : ''}
+      Why together: {open ? reason.trim() : short}
+      {cut ? (
+        <>
+          {' '}
+          <button type="button" className="table-question__link" onClick={() => setOpen(!open)}>
+            {open ? 'Less' : 'More'}
+          </button>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 function GroupCard({
   group,
   editable,
@@ -801,7 +846,7 @@ function GroupCard({
   onChoose: (input: TableChoiceInput) => Promise<boolean>;
   groupOptions: GroupOption[];
 }) {
-  const [expanded, setExpanded] = useState(group.open > 0);
+  const [expanded, setExpanded] = useState(group.open > 0 || (group.toCheck && !group.built));
   const [showAll, setShowAll] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const renamed = group.proposedName !== null && group.proposedName !== group.displayName;
@@ -811,7 +856,11 @@ function GroupCard({
   const otherRows = group.datasources.filter((item) => item.state !== 'confirm' && item.state !== 'missing');
   const shownOther = showAll ? otherRows : otherRows.slice(0, Math.max(0, SHOWN_ROWS - openRows.length));
   return (
-    <section className={group.open ? 'choice-group choice-group--open' : 'choice-group'}>
+    <section
+      className={['choice-group', group.open ? 'choice-group--open' : '', group.toCheck ? 'choice-group--check' : '']
+        .filter(Boolean)
+        .join(' ')}
+    >
       <div className="choice-group__bar">
         <button
           type="button"
@@ -839,6 +888,7 @@ function GroupCard({
               <CheckCircle2 aria-hidden="true" /> Ready
             </span>
           )}
+          <SurePill group={group} />
           <small>
             {plural(group.datasources.length, 'datasource')} · {plural(group.tableCount, 'table')}
             {group.helperCount ? ` · ${plural(group.helperCount, 'display helper')}` : ''}
@@ -891,6 +941,7 @@ function GroupCard({
       ) : null}
       {expanded ? (
         <div className="choice-group__rows">
+          {group.rationale ? <GroupReason group={group} /> : null}
           {[...openRows, ...shownOther].map((item) => (
             <DatasourceRow
               key={item.datasourceId}
@@ -1007,6 +1058,12 @@ export function TableChoicesPanel({
           <CircleX className="choice-tile__no" aria-hidden="true" />
           <b>{view.summary.missing}</b> without a table
         </div>
+        {view.summary.toCheck ? (
+          <div className="choice-tile">
+            <AlertCircle className="choice-tile__check" aria-hidden="true" />
+            <b>{view.summary.toCheck}</b> {view.summary.toCheck === 1 ? 'group' : 'groups'} to check
+          </div>
+        ) : null}
         {view.summary.unplaced ? (
           <div className="choice-tile">
             <AlertCircle className="choice-tile__todo" aria-hidden="true" />

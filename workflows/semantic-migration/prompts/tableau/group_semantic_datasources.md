@@ -36,7 +36,9 @@ matching, but do not infer a business domain from the caption when approved cont
 
 For each business group provide a concise `display_name`, `domain`, primary
 `member_datasource_ids`, optional `helper_datasource_ids`, a specific `rationale`, and confidence
-from 0 to 1. Navigation, annotation, clipboard, menu, scaffold, and display-only datasources must
+from 0 to 1. Begin the `rationale` with one plain sentence a business reader understands, without
+table or column names, because step 2 shows it to the person who places the datasource; then give
+the evidence. Navigation, annotation, clipboard, menu, scaffold, and display-only datasources must
 be attached as helpers when clearly associated with a business group or listed under
 `ungrouped_datasources` with classification `UI_HELPER`. Never make a helper a primary member.
 

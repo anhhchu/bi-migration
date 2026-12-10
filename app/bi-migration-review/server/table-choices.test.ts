@@ -70,7 +70,7 @@ describe('table choices', () => {
       file: 'Ops.twbx',
       tables: ['main.logistics.shipments'],
     });
-    expect(view.summary).toEqual({ ready: 1, confirm: 1, missing: 0, leftOut: 0, unplaced: 0 });
+    expect(view.summary).toEqual({ ready: 1, confirm: 1, missing: 0, leftOut: 0, unplaced: 0, toCheck: 0 });
     expect(view.notMigrated.map((item) => item.name)).toEqual(['Menu']);
     expect(view.settled).toBe(false);
   });
@@ -117,6 +117,7 @@ describe('table choices', () => {
       missing: 0,
       leftOut: 1,
       unplaced: 0,
+      toCheck: 0,
     });
     expect(choiceState({ outcome: 'given', tables: [], detailed_mapping_tables: ['orders'] }, null)).toBe('ready');
     expect(choiceState({ outcome: 'found', tables: [] }, null)).toBe('missing');
@@ -128,6 +129,46 @@ describe('table choices', () => {
     ).toBe(false);
     expect(tableChoiceSchema.safeParse({ datasourceId: 'x', tables: ['sales.orders'] }).success).toBe(false);
     expect(tableChoiceSchema.safeParse({ datasourceId: 'x' }).success).toBe(false);
+  });
+});
+
+describe('how sure Genie Code was', () => {
+  const sure = [
+    { ...groups[0], confidence: 0.95, rationale: 'Both read the orders tables.' },
+    { ...groups[1], confidence: 0.6, rationale: 'Shipments: tracked by depot.' },
+  ];
+
+  it('shows every group with its confidence and reason, and marks the less sure ones to check', () => {
+    const view = buildTableChoices({ groups: sure, matches, decisions: parseTableDecisions(null) });
+    const byId = new Map(view.groups.map((group) => [group.groupId, group]));
+    expect(byId.get('sales')).toMatchObject({
+      confidence: 0.95,
+      rationale: 'Both read the orders tables.',
+      toCheck: false,
+    });
+    expect(byId.get('logistics')).toMatchObject({ confidence: 0.6, toCheck: true });
+    expect(view.summary.toCheck).toBe(1);
+    expect(view.unplaced).toEqual([]);
+  });
+
+  it('does not count a group to check once it is left out, and a group made in step 2 has no confidence', () => {
+    const leftOut = buildTableChoices({
+      groups: sure,
+      matches,
+      decisions: withGroupChoice(parseTableDecisions(null), ['ds-shipments'], { leftOut: true }, 'a', 'b'),
+    });
+    expect(leftOut.summary.toCheck).toBe(0);
+    const made = withNewGroup(parseTableDecisions(null), 'ds-orders', 'Orders only', 'new-1', 'a', 'b');
+    const view = buildTableChoices({ groups: sure, matches, decisions: made });
+    expect(view.groups.find((group) => group.isNew)).toMatchObject({ confidence: null, toCheck: false });
+  });
+
+  it('reads the confidence and reason Propose saved', () => {
+    const read = proposedGroups(
+      { groups: [{ key: 'sales', display_name: 'Sales', members: ['ds-orders'], confidence: 0.6, rationale: 'R' }] },
+      new Map()
+    );
+    expect(read.groups[0]).toMatchObject({ confidence: 0.6, rationale: 'R' });
   });
 });
 
@@ -195,7 +236,7 @@ describe('after a first approval', () => {
       decisions: withGroupChoice(decisions, ['ds-shipments'], { reset: true }, 'a', 'c'),
       builtGroupIds: new Set(['sales']),
     });
-    expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0, unplaced: 0 });
+    expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0, unplaced: 0, toCheck: 0 });
   });
 });
 

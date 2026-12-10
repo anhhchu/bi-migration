@@ -66,7 +66,7 @@ const GROUPING = {
     ],
     [
       'Check the proposal',
-      'Code checks Genie Code’s proposal against fixed rules. A group is not kept when its name is unclear or used twice, it has no main datasource, it mixes BI tools, or Genie Code is less than 65% sure of it. Each datasource must be in exactly one place. Datasources from groups that are not kept, and any Genie Code could not place, wait for you in step 2.',
+      'Code checks Genie Code’s proposal against fixed rules. A group is not kept when its name is unclear or used twice, it has no main datasource, or it mixes BI tools. Each datasource must be in exactly one place. Datasources from groups that are not kept, and any Genie Code could not place, wait for you in step 2. Every group shows how sure Genie Code was and why it put the datasources together; a group below 65% is orange, for you to check and move any datasource that belongs elsewhere.',
     ],
     [
       'You decide',
