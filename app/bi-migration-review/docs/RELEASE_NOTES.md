@@ -2,6 +2,10 @@
 
 The newest release comes first. Each release has a version number (`major.minor.patch`) and the date it was released.
 
+## Unreleased
+
+- The Home page shows the current Step 3 review: release gate, number check summary, and the Measures tab.
+
 ## 0.1.0 (2026-12-09)
 
 The first numbered release of BI Migration Workbench.
