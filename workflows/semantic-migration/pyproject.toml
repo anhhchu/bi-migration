@@ -3,7 +3,7 @@ name = "datasource-semantic-migration"
 version = "0.1.0"
 description = "Deterministic Tableau datasource to Databricks Metric View workflow"
 requires-python = ">=3.11"
-dependencies = ["lark==1.3.1", "PyYAML>=6.0"]
+dependencies = ["lark==1.3.1", "PyYAML>=6.0", "sqlglot==30.38.0"]
 
 [project.scripts]
 datasource-semantic-migrate = "datasource_semantic_migration.cli:main"

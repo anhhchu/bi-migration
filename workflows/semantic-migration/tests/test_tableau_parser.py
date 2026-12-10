@@ -135,3 +135,40 @@ def test_asset_parse_and_index_are_deterministic(tmp_path):
     assert json.loads(Path(index["datasources"][0]["output_path"]).read_text())["datasource_name"] == (
         "Sample - Superstore"
     )
+
+
+CUSTOM_SQL_TDS = """<?xml version="1.0" encoding="utf-8"?>
+<datasource caption="Store Sales">
+  <connection class="federated">
+    <named-connections>
+      <named-connection caption="warehouse" name="sqlserver.1">
+        <connection class="azure_sql_dw" dbname="SalesDW" server="dw.example.net"
+          one-time-sql="SELECT o.StoreID AS store_id, o.NetAmountUSD AS net INTO #orders FROM sales.OrderLine o" />
+      </named-connection>
+    </named-connections>
+    <relation type="join" join="inner">
+      <clause type="join"><expression op="="><expression op="[Net Orders].[store_id]"/><expression op="[Stores].[StoreID]"/></expression></clause>
+      <relation connection="sqlserver.1" name="Net Orders" type="text">SELECT * FROM #orders WHERE net &gt;&gt; 0 AND store_id &lt;&lt;&gt;&gt; &lt;[Parameters].[Store]&gt;</relation>
+      <relation connection="sqlserver.1" name="Stores" table="[ref].[Store]" type="table" />
+    </relation>
+  </connection>
+</datasource>
+"""
+
+
+def test_parser_reads_custom_sql_through_its_initial_sql(tmp_path):
+    source = tmp_path / "custom-sql.tds"
+    source.write_text(CUSTOM_SQL_TDS, encoding="utf-8")
+
+    ir = _parse(source)
+
+    custom = next(relation for relation in ir["relations"] if relation["relation_type"] == "text")
+    read = custom["custom_sql_read"]
+    assert read["dialect"] == "tsql" and read["case"] == "B"
+    assert read["sql"] == "SELECT * FROM #orders WHERE net > 0 AND store_id <> <[Parameters].[Store]>"
+    assert read["tables"] == ["SalesDW.sales.OrderLine"]
+    assert read["temp_tables"][0]["name"] == "#orders"
+    assert read["parameters"][0]["parameter"] == "Store"
+    assert {column["name"]: column["kind"] for column in read["columns"]} == {"store_id": "renamed", "net": "renamed"}
+    plain = next(relation for relation in ir["relations"] if relation["relation_type"] == "table")
+    assert "custom_sql_read" not in plain

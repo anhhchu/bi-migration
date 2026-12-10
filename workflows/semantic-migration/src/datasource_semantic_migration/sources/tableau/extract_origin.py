@@ -12,6 +12,8 @@ CONNECTION_LABELS = {
     "textscan": "text file",
     "excel-direct": "Excel file",
     "sqlserver": "SQL Server",
+    "azure_sqldb": "Azure SQL Database",
+    "azure_sql_dw": "Azure Synapse",
     "postgres": "PostgreSQL",
     "snowflake": "Snowflake",
     "databricks": "Databricks",

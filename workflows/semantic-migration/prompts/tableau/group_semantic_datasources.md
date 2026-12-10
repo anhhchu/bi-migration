@@ -11,12 +11,23 @@ Read the request, every referenced Datasource IR and Metric IR document, and the
 packages when the parsed evidence is ambiguous. Deterministic similarity scores are supporting
 evidence only; do not treat them as the grouping decision.
 
-Group from the Tableau definitions only: shared business subject, entities, measures,
-relationships, and source lineage. Which Databricks tables hold a datasource's data is decided
-later and is not grouping evidence: a datasource whose tables were not found is still a business
-datasource and a primary member. Datasources may belong together when they read different
-tables, such as POS and web transactions or several Superstore workbooks sharing the same
-business domain.
+Group by shared business subject, entities, measures, relationships, and source lineage. Each
+datasource's `tables_read` lists the tables it reads, each with the Databricks tables found for it
+and how they are known. Tables named in the user's mapping or table list (`mapping`, `given`) are
+strong evidence of shared data; tables found by matching (`found`) support it; tables still waiting
+for a choice (`needs_choice`) and tables that only add labels, such as dates or currencies, say
+little. A datasource without tables is still a business datasource and a primary member.
+Datasources may belong together when they read different tables, such as POS and web transactions
+or several Superstore workbooks sharing the same business domain.
+
+Some datasources are built on custom SQL. A custom SQL relation is named `Custom SQL Query` or with
+a label its author typed; the name says nothing about the data, and two datasources sharing it
+share nothing. `tables_read` includes the tables a custom SQL reads directly (`custom_sql`) or
+through temp tables that the connection's Initial SQL builds (`temp_table`), and `custom_sql` lists
+each query's tables, temp tables, and parameters. Datasources that read the same tables share data.
+Copies of one query, which share a `query_id`, are strong evidence. When a custom SQL could not be
+read (`readable` is false), judge from its fields and the SQL text in the Datasource IR.
+
 Never use internal Tableau identifiers such as `federated.*`, `Clipboard_*`, `DATA`, or `Menu`
 as group names.
 Treat approved `business_domains` and `mapping_display_names` as authoritative business context.

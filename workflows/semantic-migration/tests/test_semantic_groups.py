@@ -211,6 +211,17 @@ def test_grouping_request_preserves_approved_business_context(tmp_path):
 
     assert request["datasources"][0]["business_domains"] == ["Retail"]
     assert request["datasources"][0]["mapping_display_names"] == ["Orders"]
+    tables = {item["table"]: item for item in request["datasources"][0]["tables_read"]}
+    assert tables["Orders"]["databricks_tables"] and tables["Orders"]["how"] == "mapping"
+    assert request["datasources"][0]["custom_sql"] == []
+
+
+def test_the_grouping_prompt_explains_the_request_fields_it_relies_on():
+    prompt = (Path(__file__).resolve().parents[1] / "prompts/tableau/group_semantic_datasources.md").read_text()
+
+    for field in ("tables_read", "custom_sql", "query_id", "needs_choice", "temp_table", "readable"):
+        assert f"`{field}`" in prompt
+    assert "not grouping evidence" not in prompt
 
 
 def asset(datasource_id, *, tables=("main.sales.orders",), source_system="tableau", name=None):
@@ -296,3 +307,112 @@ def test_a_datasource_placed_twice_or_not_at_all_waits_for_a_person():
         "notes": "Genie Code did not place it in a group.",
     }
     assert any("not in this migration" in problem for problem in checked["problems"])
+
+
+def _ir_with(relations):
+    return {
+        "datasource_id": "d",
+        "datasource_name": "D",
+        "relations": relations,
+        "calculations": [],
+        "fields": [],
+        "connections": [],
+        "metadata": {},
+    }
+
+
+def _custom_sql(name, tables, temp_tables=(), sql="SELECT 1"):
+    from datasource_semantic_migration.custom_sql import normalized_sql_hash
+
+    return {
+        "relation_type": "text",
+        "name": name,
+        "custom_sql": sql,
+        "custom_sql_read": {
+            "dialect": "tsql",
+            "tables": list(tables),
+            "temp_tables": [{"name": "#t", "tables": list(temp_tables), "built": True}] if temp_tables else [],
+            "parameters": [],
+            "readable": True,
+            "error": None,
+            "sql_hash": normalized_sql_hash(sql),
+        },
+    }
+
+
+def test_custom_sql_with_the_default_name_counts_by_the_tables_it_reads():
+    sales = _ir_with([_custom_sql("Custom SQL Query", ["SalesDW.sales.OrderLine"], sql="SELECT a FROM sales.OrderLine")])
+    staff = _ir_with([_custom_sql("Custom SQL Query", ["HRDW.hr.Employee"], sql="SELECT b FROM hr.Employee")])
+
+    sales_relations = semantic_features(sales, {"measures": []})["relations"]
+    staff_relations = semantic_features(staff, {"measures": []})["relations"]
+
+    assert "custom sql query|text" not in sales_relations
+    assert "orderline|table" in sales_relations
+    assert not sales_relations & staff_relations
+
+
+def test_a_table_read_through_a_temp_table_meets_the_same_table_read_directly():
+    direct = _ir_with([{"relation_type": "table", "name": "OrderLine", "table": "[sales].[OrderLine]"}])
+    through_temp = _ir_with(
+        [_custom_sql("Net Orders", ["SalesDW.sales.OrderLine"], temp_tables=["SalesDW.sales.OrderLine"])]
+    )
+
+    shared = semantic_features(direct, {"measures": []})["relations"] & semantic_features(
+        through_temp, {"measures": []}
+    )["relations"]
+
+    assert shared == {"orderline|table"}
+
+
+def test_a_certain_databricks_table_stands_for_the_source_table_and_a_choice_does_not():
+    snowflake = _ir_with([_custom_sql("Custom SQL Query", ["ANALYTICS.PUBLIC.ORDERS"], sql="SELECT 1 FROM ORDERS")])
+    sql_server = _ir_with([{"relation_type": "table", "name": "Orders", "table": "[dbo].[Orders]"}])
+    certain = [{"source": {"table": "ANALYTICS.PUBLIC.ORDERS"}, "target": {"table": "main.sales.orders"},
+                "match": {"how": "given", "provisional": False}}]
+    mapped = [{"source": {"table": "Orders"}, "target": {"table": "main.sales.orders"}}]
+    choice = [{"source": {"table": "Orders"}, "target": {"table": "main.sales.orders"},
+               "match": {"how": "found", "provisional": True}}]
+
+    left = semantic_features(snowflake, {"measures": []}, certain)["relations"]
+    right = semantic_features(sql_server, {"measures": []}, mapped)["relations"]
+    undecided = semantic_features(sql_server, {"measures": []}, choice)["relations"]
+
+    assert left & right == {"databricks:main.sales.orders"}
+    assert undecided == {"orders|table"}
+
+
+def test_the_grouping_request_names_custom_sql_and_its_tables():
+    from datasource_semantic_migration.semantic_groups import (
+        _custom_sql_evidence,
+        _relation_labels,
+        _tables_read_evidence,
+    )
+
+    ir = _ir_with(
+        [
+            _custom_sql("Net Orders", ["SalesDW.sales.OrderLine"], temp_tables=["SalesDW.sales.OrderLine"]),
+            {"relation_type": "table", "name": "Stores", "table": "[ref].[Store]"},
+        ]
+    )
+    rows = [{"source": {"table": "Stores"}, "target": {"table": "main.sales.stores"},
+             "match": {"how": "found", "provisional": False}}]
+
+    assert _relation_labels(ir) == ['custom SQL "Net Orders"', "stores"]
+    assert _tables_read_evidence(ir, rows) == [
+        {"table": "SalesDW.sales.OrderLine", "through": "temp_table", "databricks_tables": [], "how": None},
+        {"table": "ref.Store", "through": "table", "databricks_tables": ["main.sales.stores"], "how": "found"},
+    ]
+    assert _custom_sql_evidence(ir) == [
+        {"relation": "Net Orders", "dialect": "tsql", "query_id": ir["relations"][0]["custom_sql_read"]["sql_hash"][:12],
+         "tables": ["SalesDW.sales.OrderLine"], "temp_tables": ["#t"], "parameters": [], "readable": True}
+    ]
+
+
+def test_mapping_rows_also_match_the_tables_named_in_custom_sql():
+    ir = _ir_with([_custom_sql("Custom SQL Query", ["SalesDW.sales.OrderLine"])])
+    mapping = {"table_mappings": [{"source": {"table": "OrderLine"}, "target": {"table": "main.sales.order_lines"}}]}
+
+    selected, targets = _mapping_targets(mapping, ir)
+
+    assert targets == ["main.sales.order_lines"]

@@ -50,12 +50,90 @@ def _slug(value: str, maximum_length: int = 36) -> str:
     return slug[:maximum_length].rstrip("-") or "semantic-group"
 
 
-def semantic_features(datasource_ir: dict[str, Any], metric_ir: dict[str, Any]) -> dict[str, set[str]]:
+def is_custom_sql(relation: dict[str, Any]) -> bool:
+    return relation.get("relation_type") == "text" and bool(relation.get("custom_sql"))
+
+
+def tables_read(datasource_ir: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each table a datasource reads: its Tableau tables, and the tables its custom SQL reads, also through the
+    temp tables its connection's Initial SQL builds. ``through`` is ``table``, ``custom_sql``, or ``temp_table``."""
+    rows: list[dict[str, Any]] = []
+    for relation in datasource_ir["relations"]:
+        if is_custom_sql(relation):
+            read = relation.get("custom_sql_read") or {}
+            via_temp = {table for temp in read.get("temp_tables") or [] for table in temp.get("tables") or []}
+            for table in read.get("tables") or []:
+                rows.append(
+                    {
+                        "table": table,
+                        "through": "temp_table" if table in via_temp else "custom_sql",
+                        "relation": relation.get("name"),
+                    }
+                )
+        elif relation.get("relation_type") == "table" and (relation.get("table") or relation.get("name")):
+            # Brackets and an Excel sheet's trailing $ are not part of the name.
+            table = re.sub(r"\$$", "", re.sub(r"[\[\]]", "", str(relation.get("table") or relation.get("name"))))
+            rows.append({"table": table, "through": "table", "relation": relation.get("name")})
+    return rows
+
+
+def _certain_targets(mapping_entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Databricks tables per Tableau table name, where they are certain: from the user's mapping or table list, or
+    found with no question. A table that still needs a choice in step 2 is left out, because step 2 may change it."""
+    targets: dict[str, list[str]] = {}
+    for entry in mapping_entries:
+        if (entry.get("match") or {}).get("provisional"):
+            continue
+        key = _relation_name((entry.get("source") or {}).get("table"))
+        target = (entry.get("target") or {}).get("table")
+        if key and target and target not in targets.setdefault(key, []):
+            targets[key].append(target)
+    return targets
+
+
+def _custom_sql_values(relation: dict[str, Any], certain: dict[str, list[str]]) -> set[str]:
+    """A custom SQL relation counts as the tables its SQL reads and a hash of the SQL, never as its name."""
+    read = relation.get("custom_sql_read")
+    sql_hash = (read or {}).get("sql_hash") or hashlib.sha256(
+        _normalized(relation.get("custom_sql")).encode("utf-8")
+    ).hexdigest()
+    values = {f"sql:{sql_hash}"}
+    for table in (read or {}).get("tables") or []:
+        values.update(_table_values([table], "table", certain))
+    return values
+
+
+def _table_values(names: list[str | None], relation_type: str, certain: dict[str, list[str]]) -> set[str]:
+    """A table counts as its certain Databricks tables, otherwise under its first name (as before custom SQL)."""
+    keys = [_relation_name(name) for name in names if name]
+    for key in keys:
+        if key in certain:
+            return {f"databricks:{target.casefold()}" for target in certain[key]}
+    return {f"{keys[0] if keys else ''}|{_normalized(relation_type)}"}
+
+
+def _relation_values(datasource_ir: dict[str, Any], certain: dict[str, list[str]] | None = None) -> set[str]:
+    certain = certain or {}
+    values: set[str] = set()
+    for item in datasource_ir["relations"]:
+        if is_custom_sql(item):
+            values.update(_custom_sql_values(item, certain))
+        elif item.get("relation_type") == "table":
+            values.update(_table_values([item.get("name"), item.get("table")], "table", certain))
+        else:
+            values.add(f"{_relation_name(item.get('name'))}|{_normalized(item.get('relation_type'))}")
+    return values
+
+
+def semantic_features(
+    datasource_ir: dict[str, Any],
+    metric_ir: dict[str, Any],
+    mapping_entries: list[dict[str, Any]] | None = None,
+) -> dict[str, set[str]]:
+    """The five lists grouping compares. ``mapping_entries`` are the datasource's rows of the normalized mapping:
+    a Databricks table that is certain stands for the Tableau or custom SQL table it holds."""
     return {
-        "relations": {
-            f"{_relation_name(item.get('name'))}|{_normalized(item.get('relation_type'))}"
-            for item in datasource_ir["relations"]
-        },
+        "relations": _relation_values(datasource_ir, _certain_targets(mapping_entries or [])),
         "calculations": {
             hashlib.sha256(_normalized(item.get("formula")).encode("utf-8")).hexdigest()
             for item in datasource_ir["calculations"]
@@ -93,6 +171,7 @@ def _mapping_targets(mapping: dict[str, Any], datasource_ir: dict[str, Any]) -> 
     relation_names.update(
         _relation_name(relation.get("table")) for relation in datasource_ir["relations"] if relation.get("table")
     )
+    relation_names.update(_relation_name(item["table"]) for item in tables_read(datasource_ir))
     datasource_name = _normalized(datasource_ir.get("datasource_name"))
     selected = []
     for entry in mapping["table_mappings"]:
@@ -196,7 +275,7 @@ def _semantic_assets(
                 "document_path": datasource_ir["document_path"],
                 "datasource_ir_path": datasource_entry["output_path"],
                 "metric_ir_path": metric_entry["output_path"],
-                "features": semantic_features(datasource_ir, metric_ir),
+                "features": semantic_features(datasource_ir, metric_ir, selected_mapping),
                 "mapping_entries": selected_mapping,
                 "target_tables": targets,
                 "target_schemas": sorted({table.split(".")[1] for table in targets}),
@@ -217,13 +296,9 @@ def _semantic_assets(
                         if entry["source"].get("display_name")
                     }
                 ),
-                "relations": sorted(
-                    {
-                        relation_name
-                        for relation in datasource_ir["relations"]
-                        if (relation_name := _relation_name(relation.get("name") or relation.get("table")))
-                    }
-                ),
+                "relations": _relation_labels(datasource_ir),
+                "tables_read": _tables_read_evidence(datasource_ir, selected_mapping),
+                "custom_sql": _custom_sql_evidence(datasource_ir),
                 "fields": sorted(
                     {field.get("name") for field in datasource_ir["fields"] if field.get("name")},
                     key=str.casefold,
@@ -236,6 +311,71 @@ def _semantic_assets(
         )
     _check_unambiguous_mapping(mapping, row_matches)
     return semantic_assets
+
+
+def _tables_read_evidence(datasource_ir: dict[str, Any], mapping_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tables read, each with its Databricks table and how that table is known (for the grouping request)."""
+    rows_by_table: dict[str, list[dict[str, Any]]] = {}
+    for entry in mapping_entries:
+        rows_by_table.setdefault(_relation_name((entry.get("source") or {}).get("table")), []).append(entry)
+    evidence = []
+    seen: set[tuple[str, str]] = set()
+    for item in tables_read(datasource_ir):
+        if (item["table"], item["through"]) in seen:
+            continue
+        seen.add((item["table"], item["through"]))
+        rows = next((rows_by_table[key] for key in _table_keys(item) if key in rows_by_table), [])
+        match = (rows[0].get("match") or {}) if rows else {}
+        how = None
+        if rows:
+            how = "needs_choice" if match.get("provisional") else (match.get("how") or "mapping")
+        evidence.append(
+            {
+                "table": item["table"],
+                "through": item["through"],
+                "databricks_tables": sorted({row["target"]["table"] for row in rows if row.get("target")}),
+                "how": how,
+            }
+        )
+    return evidence
+
+
+def _table_keys(item: dict[str, Any]) -> list[str]:
+    """Names a mapping row may use for a table read: a Tableau table by its relation name or its table, a custom
+    SQL table by its name in the SQL."""
+    keys = [_relation_name(item["relation"])] if item["through"] == "table" and item.get("relation") else []
+    return [*keys, _relation_name(item["table"])]
+
+
+def _relation_labels(datasource_ir: dict[str, Any]) -> list[str]:
+    labels = set()
+    for relation in datasource_ir["relations"]:
+        if is_custom_sql(relation):
+            labels.add(f'custom SQL "{relation.get("name") or "Custom SQL Query"}"')
+        elif name := _relation_name(relation.get("name") or relation.get("table")):
+            labels.add(name)
+    return sorted(labels)
+
+
+def _custom_sql_evidence(datasource_ir: dict[str, Any]) -> list[dict[str, Any]]:
+    evidence = []
+    for relation in datasource_ir["relations"]:
+        if not is_custom_sql(relation):
+            continue
+        read = relation.get("custom_sql_read") or {}
+        evidence.append(
+            {
+                "relation": relation.get("name") or "Custom SQL Query",
+                "dialect": read.get("dialect"),
+                "query_id": str(read.get("sql_hash") or "")[:12] or None,
+                "tables": read.get("tables") or [],
+                "temp_tables": [item.get("name") for item in read.get("temp_tables") or []],
+                "parameters": [item.get("parameter") for item in read.get("parameters") or []],
+                "readable": bool(read.get("readable")),
+                **({"reason": read["error"]} if read.get("error") else {}),
+            }
+        )
+    return evidence
 
 
 def _similarity_edges(semantic_assets: list[dict[str, Any]], minimum_score: float = 0.10) -> list[dict[str, Any]]:
@@ -292,6 +432,8 @@ def build_grouping_request(
                     "business_domains",
                     "mapping_display_names",
                     "relations",
+                    "tables_read",
+                    "custom_sql",
                     "fields",
                     "calculations",
                 )
@@ -301,8 +443,8 @@ def build_grouping_request(
         "deterministic_similarity_evidence": _similarity_edges(semantic_assets),
         "rules": {
             "business_datasource_definition": (
-                "A datasource that holds business data: tables, fields, and measures. Grouping reads the Tableau "
-                "definitions only; whether its Databricks tables were found does not matter (step 2 asks for them)"
+                "A datasource that holds business data: tables, fields, and measures. Whether its Databricks tables "
+                "were found does not decide whether it is a business datasource (step 2 asks for them)"
             ),
             "helper_datasource_definition": "A navigation, annotation, clipboard, scaffold, or display-only datasource",
             "required_business_membership": "Every business datasource must be a primary member of exactly one group",

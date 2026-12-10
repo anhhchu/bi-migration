@@ -76,7 +76,11 @@ const GROUPING = {
   score:
     'For every pair of datasources, five lists are compared with the Jaccard index: the number of items both datasources have, divided by the number of different items either has. 0 means nothing in common and 1 means the same list; a list empty in both counts as 1. The score adds the five values with these weights:',
   weights: [
-    ['Tables read', 'Each table’s name, ignoring brackets, schema prefixes, an Excel sheet’s $, and case', '35%'],
+    [
+      'Tables read',
+      'Each table’s name, ignoring brackets, schema prefixes, an Excel sheet’s $, and case; for custom SQL, the tables the SQL reads',
+      '35%',
+    ],
     ['Calculations', 'Each formula’s text, ignoring case and spacing', '30%'],
     ['Fields', 'Each field’s name and data type', '20%'],
     ['Connection types', 'For example Excel, text file, Snowflake, or an extract', '10%'],
@@ -95,7 +99,7 @@ const GROUPING = {
     'Genie Code is an AI model, so two runs on the same files can propose different groups. The checks and step 2 are there for that.',
   ],
   tables:
-    'Which Databricks tables were found does not change the groups: a datasource whose tables were not found is still grouped, and step 2 asks for its tables. Business domains and display names in a detailed mapping, when you give them, are followed.',
+    'A Databricks table named in your mapping or table list, or found with no question, counts in place of the source table’s name, so datasources on different source systems that read one Databricks table look alike. Custom SQL counts as the tables its SQL reads, also through temp tables its Initial SQL builds, and as a fingerprint of the query, so copies of one query look alike; never as its name, which is “Custom SQL Query” or a label its author typed. A datasource whose tables were not found is still grouped, step 2 asks for its tables, and a table chosen in step 2 does not regroup. Business domains and display names in a detailed mapping, when you give them, are followed.',
 };
 
 const STAGES = [

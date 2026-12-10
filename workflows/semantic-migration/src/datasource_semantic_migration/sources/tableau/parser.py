@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 
 from ... import __version__
 from ...artifacts import sha256_file, write_json_artifact
+from .custom_sql import read_relation_sql
 from .discovery import DiscoveryLimits
 
 
@@ -266,6 +267,30 @@ def _parse_relations(root: ElementTree.Element) -> tuple[list[dict[str, Any]], l
     return relations, relationships
 
 
+def _read_custom_sql(
+    relations: list[dict[str, Any]], connections: list[dict[str, Any]], parameters: list[dict[str, Any]]
+) -> None:
+    """Add ``custom_sql_read`` to each custom SQL relation: its tables, temp tables, and column trace."""
+    by_name = {item["name"]: item for item in connections if item.get("name")}
+    setup_cache: dict[str, Any] = {}
+    for relation in relations:
+        if relation.get("relation_type") != "text" or not relation.get("custom_sql"):
+            continue
+        try:
+            relation["custom_sql_read"] = read_relation_sql(
+                relation, by_name.get(relation.get("connection")), parameters, setup_cache
+            )
+        except Exception as error:  # noqa: BLE001 - unreadable SQL falls back to today's evidence, never fails parsing
+            relation["custom_sql_read"] = {
+                "relation": relation.get("name"),
+                "readable": False,
+                "tables": [],
+                "temp_tables": [],
+                "columns": [],
+                "error": f"the SQL could not be read ({type(error).__name__})",
+            }
+
+
 def _element_values(element: ElementTree.Element) -> dict[str, str]:
     values: dict[str, str] = {}
     for child in element:
@@ -514,6 +539,7 @@ def parse_tableau_datasource(
     connections = _parse_connections(root)
     relations, relationships = _parse_relations(root)
     fields, calculations, parameters = _parse_fields_and_calculations(root)
+    _read_custom_sql(relations, connections, parameters)
     filters = _parse_filters(root)
     metadata = _parse_semantic_metadata(root)
     warnings = []
