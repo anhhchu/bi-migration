@@ -24,3 +24,6 @@ workflows/semantic-migration/datasource-samples/
 
 # Local notes (demo talk tracks); never committed
 docs/local/
+
+# Mockup screenshots: kept locally, not published (the HTML mockups are in the repo)
+workflows/semantic-migration/*mockup*.png

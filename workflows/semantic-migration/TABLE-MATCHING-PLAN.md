@@ -203,9 +203,7 @@ Changes:
 
 The Approve step is redesigned for someone with no migration background: they should see at a glance what is ready, what needs them, and what approving will do. It asks only what the Job could not settle; each item asks one question and each answer says what it changes.
 
-Mockup: `table-matching-step-2-mockup.html` (open in a browser), screenshot `table-matching-step-2-mockup.png`.
-
-![Step 2 mockup](table-matching-step-2-mockup.png)
+Mockup: `table-matching-step-2-mockup.html` (open in a browser).
 
 ### 7.0 Look and feel
 
@@ -278,17 +276,7 @@ The migration Job builds the groups and tables in the saved decisions: it writes
 
 Step 3 stays, smaller. Some things are only known after the build: whether the Metric View passes the release gate, whether the numbers match Tableau, which differences automation could not settle, and who vouches for the result. Step 3 keeps those and stops asking about inputs, which step 2 now settles.
 
-Mockup: `table-matching-step-3-mockup.html` (open in a browser and click the tabs, or add `?tab=questions`, `?tab=measures`, or `?tab=tables`). Screenshots: the Needs you tab with the other situations below it, `table-matching-step-3-mockup.png`; the Business questions tab, `table-matching-step-3-mockup-questions.png`; the Measures tab as it opens, `table-matching-step-3-mockup-measures.png`, and with Match opened, `table-matching-step-3-mockup-measures-open.png`; the Tables tab, `table-matching-step-3-mockup-tables.png`.
-
-![Step 3 mockup: Needs you tab](table-matching-step-3-mockup.png)
-
-![Step 3 mockup: Business questions tab](table-matching-step-3-mockup-questions.png)
-
-![Step 3 mockup: Measures tab](table-matching-step-3-mockup-measures.png)
-
-![Step 3 mockup: Measures tab, Match opened](table-matching-step-3-mockup-measures-open.png)
-
-![Step 3 mockup: Tables tab](table-matching-step-3-mockup-tables.png)
+Mockup: `table-matching-step-3-mockup.html` (open in a browser and click the tabs, or add `?tab=questions`, `?tab=measures`, or `?tab=tables`).
 
 **Layout** (same look and feel and the same rules for busy reports as step 2, section 7.0):
 
