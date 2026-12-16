@@ -5,6 +5,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 ## Unreleased
 
 - The Home page shows the current Step 3 review: release gate, number check summary, and the Measures tab.
+- The App installs every package from the public npm registry. Before, two came from a Databricks-internal mirror, which can refuse them, and the App then failed to start.
 
 ## 0.1.0 (2026-12-09)
 
