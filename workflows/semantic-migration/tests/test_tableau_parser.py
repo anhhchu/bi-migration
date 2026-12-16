@@ -172,3 +172,42 @@ def test_parser_reads_custom_sql_through_its_initial_sql(tmp_path):
     assert {column["name"]: column["kind"] for column in read["columns"]} == {"store_id": "renamed", "net": "renamed"}
     plain = next(relation for relation in ir["relations"] if relation["relation_type"] == "table")
     assert "custom_sql_read" not in plain
+
+
+def test_a_datasource_without_a_caption_is_named_after_its_file_not_its_database_server(tmp_path):
+    source = tmp_path / "Portfolio Holdings.tds"
+    source.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<datasource formatted-name="federated.0abc" inline="true" version="18.1">
+  <connection class="federated">
+    <named-connections>
+      <named-connection caption="dw-prod.database.windows.net" name="sqlserver.1">
+        <connection class="sqlserver" dbname="SalesDW" server="dw-prod.database.windows.net" />
+      </named-connection>
+    </named-connections>
+    <relation connection="sqlserver.1" name="Orders" table="[dbo].[Orders]" type="table" />
+  </connection>
+</datasource>
+""",
+        encoding="utf-8",
+    )
+    packaged = parse_tableau_datasource(
+        tds_path=source, source_path="/Volumes/main/bi/uploads/demo/datasources/Holdings Extract.tdsx",
+        document_path="Portfolio Holdings.tds", workflow_run_id="run-1", package_hash="h", datasource_id="ds-1",
+        created_at="2026-12-16T00:00:00Z", inventory_hash="0" * 64,
+    )
+
+    assert _parse(source)["datasource_name"] == "Portfolio Holdings"
+    assert packaged["datasource_name"] == "Holdings Extract"
+
+
+def test_a_server_alias_or_host_and_port_is_not_a_name_but_a_chosen_connection_name_is():
+    from datasource_semantic_migration.sources.tableau.parser import _is_server_caption
+
+    server = "dw-eastus2-prd.database.windows.net"
+    assert _is_server_caption(server, server)
+    assert _is_server_caption("dw-prd", server)
+    assert _is_server_caption("sqldb-prd-im,17001", server)
+    assert not _is_server_caption("Sales DW", server)
+    assert not _is_server_caption("SalesDW", server)
+    assert not _is_server_caption("Sample - Superstore", "")

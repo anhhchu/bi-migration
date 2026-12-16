@@ -13,10 +13,10 @@ evidence only; do not treat them as the grouping decision.
 
 Group by shared business subject, entities, measures, relationships, and source lineage. Each
 datasource's `tables_read` lists the tables it reads, each with the Databricks tables found for it
-and how they are known. Tables named in the user's mapping or table list (`mapping`, `given`) are
-strong evidence of shared data; tables found by matching (`found`) support it; tables still waiting
-for a choice (`needs_choice`) and tables that only add labels, such as dates or currencies, say
-little. A datasource without tables is still a business datasource and a primary member.
+and how they are known. Tables named in the user's mapping or table list (`mapping`, `given`), or in
+the datasource's own Databricks custom SQL (`named_in_sql`), are strong evidence of shared data;
+tables found by matching (`found`) support it; tables still waiting for a choice (`needs_choice`)
+and tables that only add labels, such as dates or currencies, say little. A datasource without tables is still a business datasource and a primary member.
 Datasources may belong together when they read different tables, such as POS and web transactions
 or several Superstore workbooks sharing the same business domain.
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -487,21 +488,39 @@ def _parse_semantic_metadata(root: ElementTree.Element) -> dict[str, Any]:
     }
 
 
-def _datasource_display_name(root: ElementTree.Element, path: Path) -> str:
+_HOST_LIKE = re.compile(r"[\w-]+(?:\.[\w-]+)*(?:[,:]\d+)?")
+
+
+def _is_server_caption(caption: str, server: str) -> bool:
+    """Whether a database connection's caption is a server name Tableau gave it (its server, an alias, or host,port)
+    rather than a name a person chose. A file connection (no server) keeps its caption, the file's name."""
+    text = caption.strip()
+    if not server.strip():
+        return False
+    if text.casefold() == server.strip().casefold():
+        return True
+    return bool(_HOST_LIKE.fullmatch(text)) and any(mark in text for mark in ".,:-")
+
+
+def _datasource_display_name(root: ElementTree.Element, path: Path, source_path: str = "") -> str:
+    """The datasource's caption or name in Tableau; otherwise its connection's caption (for a file connection, the
+    file's name), unless Tableau set that caption to a database server; then the name of the file the user
+    uploaded (a .tds or .tdsx), and last the definition's own file name."""
     for attribute in ("caption", "name"):
         value = root.attrib.get(attribute)
         if value and not value.casefold().startswith("federated."):
             return value
-    named_connection = next(
-        (
-            element
-            for element in root.iter()
-            if _local_name(element.tag) == "named-connection" and element.attrib.get("caption")
-        ),
-        None,
-    )
-    if named_connection is not None:
-        return named_connection.attrib["caption"]
+    for element in root.iter():
+        if _local_name(element.tag) != "named-connection" or not element.attrib.get("caption"):
+            continue
+        caption = element.attrib["caption"]
+        connection = next((child for child in element if _local_name(child.tag) == "connection"), None)
+        server = (connection.attrib.get("server") if connection is not None else None) or ""
+        if not _is_server_caption(caption, server):
+            return caption
+    uploaded = Path(str(source_path or ""))
+    if uploaded.suffix.casefold() in {".tds", ".tdsx"} and uploaded.stem:
+        return uploaded.stem
     return path.stem
 
 
@@ -559,7 +578,7 @@ def parse_tableau_datasource(
         "schema_version": "1.0",
         "workflow_run_id": workflow_run_id,
         "datasource_id": datasource_id,
-        "datasource_name": _datasource_display_name(root, path),
+        "datasource_name": _datasource_display_name(root, path, source_path),
         "source_system": "tableau",
         "source_version": root.attrib.get("version"),
         "source_path": source_path,

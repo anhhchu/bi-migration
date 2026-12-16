@@ -13,6 +13,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 - Datasources built on custom SQL find their Databricks tables by the tables and columns their SQL reads, not the SQL's output names. Tables named in Databricks SQL are used as named; tables named in SQL for another database can be paired on a table list line by their full name, `schema.table`, or bare name.
 - A detailed mapping row that names a schema or database (`SALES.PUBLIC.ORDERS`) pairs only with a table of that schema and database.
 - The App installs every package from the public npm registry. Before, two came from a Databricks-internal mirror, which can refuse them, and the App then failed to start.
+- A datasource file with no name of its own in Tableau is named after the file you uploaded, not after its database server.
 - In step 2, every group shows how sure Genie Code was of it and why it put the datasources together. A group Genie Code was less than 65% sure of is marked orange to check, instead of being split into datasources waiting for a group; move any datasource that belongs elsewhere.
 
 ## 0.1.0 (2026-12-09)

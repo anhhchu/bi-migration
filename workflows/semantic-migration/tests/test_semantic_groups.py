@@ -219,7 +219,7 @@ def test_grouping_request_preserves_approved_business_context(tmp_path):
 def test_the_grouping_prompt_explains_the_request_fields_it_relies_on():
     prompt = (Path(__file__).resolve().parents[1] / "prompts/tableau/group_semantic_datasources.md").read_text()
 
-    for field in ("tables_read", "custom_sql", "query_id", "needs_choice", "temp_table", "readable"):
+    for field in ("tables_read", "custom_sql", "query_id", "needs_choice", "named_in_sql", "temp_table", "readable"):
         assert f"`{field}`" in prompt
     assert "not grouping evidence" not in prompt
     assert "Begin the `rationale` with one plain sentence" in prompt
