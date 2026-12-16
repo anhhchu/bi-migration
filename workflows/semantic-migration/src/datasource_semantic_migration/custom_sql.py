@@ -301,6 +301,40 @@ def _inferred_schema(expression: exp.Expression) -> dict[str, Any]:
     return nested
 
 
+def _resolve_struct_paths(expression: exp.Expression) -> exp.Expression:
+    """Read a struct field as its top-level column: in ``p.pricing.default``, ``p`` is the table's alias, ``pricing``
+    the column, and ``default`` a field inside it. Without a schema, sqlglot reads it as column ``default`` of a table
+    ``pricing`` in a database ``p``, so the column and the table are lost. A path whose first part names no table of
+    its query keeps that reading, unless the query reads one table: then the first part is that table's column."""
+    try:
+        scopes = list(traverse_scope(expression))
+    except (SqlglotError, RecursionError):
+        return expression
+    replacements = []
+    for scope in scopes:
+        sources = {name.casefold() for name in scope.sources}
+        for column in scope.columns:
+            parts = [part for part in (column.args.get(key) for key in ("catalog", "db", "table", "this")) if part is not None]
+            if len(parts) < 2 or not all(isinstance(part, exp.Identifier) for part in parts):
+                continue
+            if column.table and column.table.casefold() in sources:
+                continue  # alias.column, as usual
+            start = next((index for index, part in enumerate(parts[:-1]) if part.name.casefold() in sources), None)
+            if start is not None and start + 1 < len(parts):
+                alias, name, path = parts[start], parts[start + 1], parts[start + 2 :]
+            elif start is None and len(scope.sources) == 1:
+                alias, name, path = None, parts[0], parts[1:]
+            else:
+                continue
+            if not path:
+                continue
+            base = exp.Column(this=name.copy(), table=alias.copy() if alias is not None else None)
+            replacements.append((column, exp.Dot.build([base, *(part.copy() for part in path)])))
+    for column, replacement in replacements:
+        column.replace(replacement)
+    return expression
+
+
 def _columns_by_table(
     expression: exp.Expression, defaults: dict[str, str | None], spellings: dict[str, str]
 ) -> dict[str, list[str]]:
@@ -452,6 +486,7 @@ def read_query(
         expanded = working
         result["notes"].append(f"temp tables not followed: {_first_line(error)}")
 
+    expanded = _resolve_struct_paths(expanded)
     tables = []
     for table in _physical_tables(expanded):
         name = _full_name(table, defaults, spellings)

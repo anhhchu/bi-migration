@@ -169,3 +169,19 @@ def test_the_same_query_on_another_initial_sql_has_another_hash():
 
     assert one["sql_hash"] != other["sql_hash"]
     assert plain["sql_hash"] == read_query("select a\nfrom T", "tsql")["sql_hash"]
+
+
+def test_a_struct_field_counts_as_its_top_level_column():
+    read = read_query(
+        "SELECT u.usage_date AS day, ROUND(u.usage_quantity * p.pricing.default, 2) AS usage_usd, "
+        "u.usage_metadata.job_id AS job FROM system.billing.usage u JOIN system.billing.list_prices p "
+        "ON p.sku_name = u.sku_name WHERE p.pricing.effective_list.default > 0",
+        "databricks",
+    )
+
+    assert read["error"] is None
+    assert read["tables"] == ["system.billing.usage", "system.billing.list_prices"]
+    columns = {column["name"]: column for column in read["columns"]}
+    assert {item["column"] for item in columns["usage_usd"]["reads"]} == {"usage_quantity", "pricing"}
+    assert columns["job"]["reads"] == [{"table": "system.billing.usage", "column": "usage_metadata"}]
+    assert set(read["table_columns"]["system.billing.list_prices"]) == {"pricing", "sku_name"}
