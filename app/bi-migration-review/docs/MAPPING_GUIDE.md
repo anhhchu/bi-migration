@@ -28,9 +28,27 @@ Superstore:
   - main.sales.customers
 ```
 
+## Renamed columns (optional)
+
+When a Databricks column has a name that does not say which Tableau column it holds, put the pair on a line: the Tableau column, then the Databricks column's full name (`catalog.schema.table.column`). Any separator works, and the line can sit in the same file as the schemas and tables:
+
+```text
+main.sales
+Sales: main.sales.orders.net_amount_usd
+Profit -> main.sales.orders.margin_usd
+Orders.Order Date: main.sales.orders.order_dt
+Superstore / Ship Mode: main.sales.orders.delivery_class
+```
+
+A pair holds for every datasource with that Tableau column; name the datasource or the Tableau table on the line (`Orders.Order Date`, `Superstore / Ship Mode`) when the column name is common. A CSV row (`Sales,main.sales.orders.net_amount_usd`) or a YAML item (`Sales: main.sales.orders.net_amount_usd`) works the same way. The column must exist in that table; a pair that does not is left out and listed, like any other name.
+
+A pair does three things: its table is searched like a listed table, table matching counts the Tableau column as found in it, and when that table is used, the pair goes on the datasource's mapping row. Genie Code then reads that Tableau column from exactly that Databricks column, and the number check pairs the extract's column with it. Step 2 shows the pair next to the table, as `Sales (as net_amount_usd, from your list)`.
+
 ## How tables are found
 
-For each datasource, the tables a line pairs with it come first. Otherwise the workflow compares the datasource's columns with the columns of the listed tables, by name: case, spaces, `_`, and camelCase do not matter, and renamed columns are often still found (`Order ID` and `sales_order_id`, `City` and `city_name`, `Sub-Category` and `product_subcategory`). It picks the smallest set of tables that holds the columns, so a Tableau table split over several Databricks tables (order lines, customers, products) is found as a set. Column names are only evidence for finding tables; they are never written as a column mapping.
+For each datasource, the tables a line pairs with it come first. Otherwise the workflow compares the datasource's columns with the columns of the listed tables, by name: case, spaces, `_`, and camelCase do not matter, and renamed columns are often still found (`Order ID` and `sales_order_id`, `City` and `city_name`, `Sub-Category` and `product_subcategory`). A renamed column your table list pairs counts as found in its table. It picks the smallest set of tables that holds the columns, so a Tableau table split over several Databricks tables (order lines, customers, products) is found as a set. Column names found this way are only evidence for finding tables; only the pairs your table list gives are written as a column mapping.
+
+**Custom SQL:** a datasource built on custom SQL is matched by the tables its SQL reads, with the columns it reads from each (also in joins and filters, and through temp tables its Initial SQL builds), under their names in those tables, not the SQL's output names. When the SQL is Databricks SQL, the tables it names are used as named, with no question in step 2, also when the Tableau connection pointed at another Databricks workspace (the match records that workspace). SQL for another database (SQL Server, Synapse, Snowflake, Postgres) names its own tables: pair them on a line by their full name, `schema.table`, or bare name (`sales.OrderLine: main.gold.fact_sales`), or list the schemas to search. A renamed-column line may use the field's name in Tableau (the SQL's output name).
 
 Each datasource gets one of these outcomes, shown in the grouping review:
 
@@ -61,7 +79,7 @@ table_mappings:
     target: { table: main.sales.orders, grain: one row per order line, business_keys: [order_id] }
 ```
 
-Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Rows can sit under any list name (`table_mappings`, `mappings`, `dataset_mappings`, …); other top-level keys such as `domain` or `owner` are ignored. A row's columns can be a map (`{Order ID: order_id}`) or a list (`[{source_column: Order ID, target_column: order_id}]`), and a CSV can have one row per column; a column given as an expression (`net_amount_cents / 100.0`) is read as a conversion. Optional details such as `datasource`, `grain`, `business_keys` (or `keys`), and relationships improve the result. A Tableau table a detailed mapping maps is not searched again.
+Column and key names are flexible (`source_table`, `tableau_table`, `from`; `target_table`, `databricks_table`, `to`), and extra columns are ignored. Rows can sit under any list name (`table_mappings`, `mappings`, `dataset_mappings`, …); other top-level keys such as `domain` or `owner` are ignored. A row's columns can be a map (`{Order ID: order_id}`) or a list (`[{source_column: Order ID, target_column: order_id}]`), and a CSV can have one row per column; a column given as an expression (`net_amount_cents / 100.0`) is read as a conversion. Optional details such as `datasource`, `grain`, `business_keys` (or `keys`), and relationships improve the result. A Tableau table a detailed mapping maps is not searched again. A row whose source gives a schema or database, in the name (`SALES.PUBLIC.ORDERS`) or as `schema` and `database`, pairs only with a table of that schema and database; a row with only a table name pairs with every table of that name, as before.
 
 The table list and any mapping are read in the first step of **Propose semantic groups**. A row or name that cannot be used (a missing table, a name that is not `catalog.schema.table`, or a table the Job cannot find or read) or a file that cannot be read is left out and listed, with its file and line, in step 2 and in the grouping review; the rest is used. The run stops only when nothing names a usable Databricks schema or table.
 

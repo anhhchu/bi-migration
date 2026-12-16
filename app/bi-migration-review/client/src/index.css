@@ -3958,10 +3958,6 @@ button,
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.columns-detail__note {
-  color: var(--muted-foreground);
-}
-
 .table-choice {
   flex-wrap: wrap;
 }

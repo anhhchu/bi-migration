@@ -66,6 +66,7 @@ class UnityCatalog:
 
     def __init__(self, client: Any) -> None:
         self.client = client
+        self._columns: dict[str, set[str] | None] = {}
 
     def _get(self, path: str, query: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.client.api_client.do("GET", path, query=query) or {}
@@ -80,6 +81,16 @@ class UnityCatalog:
 
     def table_exists(self, name: str) -> bool:
         return self.get_table(name) is not None
+
+    def column_exists(self, table: str, column: str) -> bool:
+        """Whether ``table`` holds ``column`` (case does not matter), for the table list's renamed columns."""
+        if table not in self._columns:  # One lookup per table, however many of its columns the list names.
+            record = self.get_table(table)
+            self._columns[table] = (
+                {str(item["name"]).casefold() for item in record.get("columns") or []} if record is not None else None
+            )
+        held = self._columns[table]
+        return held is not None and column.casefold() in held
 
     def schema_exists(self, name: str) -> bool:
         try:

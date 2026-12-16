@@ -491,6 +491,7 @@ def check_table_mappings(
     table_exists: Callable[[str], bool] | None = None,
     schema_exists: Callable[[str], bool] | None = None,
     excluded_schemas: Iterable[str] = (),
+    column_exists: Callable[[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     """Read the table list and any detailed mappings once, when a run starts: save what is usable and what was left out.
 
@@ -521,6 +522,7 @@ def check_table_mappings(
         table_exists=cached_exists,
         schema_exists=schema_exists or (lambda name: True),
         excluded_schemas=excluded_schemas,
+        column_exists=column_exists,
     )
     rows_by_file = {
         Path(path).name: len(read_table_mappings([path], table_exists=cached_exists)[0]["table_mappings"])

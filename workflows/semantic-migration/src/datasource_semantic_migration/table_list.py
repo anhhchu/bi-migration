@@ -12,6 +12,13 @@ Genie Code, because only two kinds of names matter and both can be checked:
     main.sales                                            -> search main.sales
     Superstore: main.sales.orders, main.sales.customers
     Returns: main.sales.order_returns
+    Sales: main.sales.orders.net_amount_usd                -> the Tableau column Sales is net_amount_usd
+    Orders.Order Date: main.sales.orders.order_dt         -> the same, for the Orders table only
+
+A four-part name is a Databricks column. A line pairing a Tableau column with one (a renamed column) is checked like
+the other names: the table must exist and hold the column. Its table is searched, table matching counts the Tableau
+column as found there, and the pair goes on the mapping row, so Genie Code and the number check read exactly that
+column. A datasource or Tableau table named on the line narrows the pair to it.
 
 YAML and JSON are read item by item (each list item, or each key with its values, is one line), so a one-line JSON
 file does not pair everything with everything. The files' text is also passed to Genie Code as the user's notes.
@@ -36,7 +43,10 @@ NOTES_LIMIT = 20_000
 
 # A name part: backticked, or a word of at least two characters with a letter (so `e.g` and `1.0.0` are not names).
 _PART = r"(?:`[^`]+`|(?=[\w-]*[A-Za-z_])[\w-]{2,})"
-_DATABRICKS_NAME = re.compile(rf"(?<![\w.`/@-])({_PART})\.({_PART})(?:\.({_PART}|\*))?(?![\w`]|\.[\w`*])")
+# catalog.schema, catalog.schema.*, catalog.schema.table, or catalog.schema.table.column (a column may be one letter).
+_DATABRICKS_NAME = re.compile(
+    rf"(?<![\w.`/@-])({_PART})\.({_PART})(?:\.({_PART}|\*)(?:\.(`[^`]+`|[A-Za-z_]\w*))?)?(?![\w`]|\.[\w`*])"
+)
 
 
 def _bare(part: str) -> str:
@@ -45,14 +55,26 @@ def _bare(part: str) -> str:
 
 
 def databricks_names(text: str) -> list[tuple[str, str]]:
-    """The Databricks names in ``text``, each as ``(kind, name)``: ``("table", "main.sales.orders")`` or
-    ``("schema", "main.sales")`` for ``main.sales`` and ``main.sales.*``."""
+    """The Databricks names in ``text``, each as ``(kind, name)``: ``("table", "main.sales.orders")``,
+    ``("schema", "main.sales")`` for ``main.sales`` and ``main.sales.*``, or ``("column", "main.sales.orders.amount")``.
+    """
     names = []
     for found in _DATABRICKS_NAME.finditer(text):
-        catalog, schema, table = found.groups()
+        catalog, schema, table, column = found.groups()
         prefix = f"{_bare(catalog)}.{_bare(schema)}"
-        names.append(("table", f"{prefix}.{_bare(table)}") if table and table != "*" else ("schema", prefix))
+        if column and table and table != "*":
+            names.append(("column", f"{prefix}.{_bare(table)}.{_bare(column)}"))
+        elif table and table != "*":
+            names.append(("table", f"{prefix}.{_bare(table)}"))
+        elif not column:
+            names.append(("schema", prefix))
     return names
+
+
+def split_column(name: str) -> tuple[str, str]:
+    """``main.sales.orders.amount`` as its table and column: ``("main.sales.orders", "amount")``."""
+    table, column = name.rsplit(".", 1)
+    return table, column.strip("`")
 
 
 def _without_names(text: str) -> str:
@@ -125,7 +147,13 @@ def read_table_list(paths: Iterable[str | Path]) -> dict[str, Any]:
             names = databricks_names(line)
             if names:
                 document["lines"].append(
-                    {"file": path.name, "where": where, "names": [list(name) for name in names], "rest": _without_names(line)}
+                    {
+                        "file": path.name,
+                        "where": where,
+                        "names": [list(name) for name in names],
+                        "rest": _without_names(line),
+                        "text": line,
+                    }
                 )
     return document
 
@@ -136,11 +164,13 @@ def check_table_list(
     table_exists: Callable[[str], bool],
     schema_exists: Callable[[str], bool],
     excluded_schemas: Iterable[str] = (),
+    column_exists: Callable[[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     """Keep the Databricks names that exist and the Job may read; list the others as ignored.
 
     ``excluded_schemas`` are the workflow's own schemas (candidate Metric Views, staging copies of Tableau extracts),
-    which are never searched: the extract copies would match every column and be wrong.
+    which are never searched: the extract copies would match every column and be wrong. A column's table must exist
+    and, when ``column_exists`` can check, hold the column; its table is then searched like a listed table.
     """
     excluded = {name.casefold() for name in excluded_schemas}
     found: dict[tuple[str, str], bool] = {}
@@ -150,21 +180,46 @@ def check_table_list(
     lines = []
     for line in document["lines"]:
         kept = []
-        for kind, name in line["names"]:
-            schema = name if kind == "schema" else name.rsplit(".", 1)[0]
+        # A two-part name that is not a schema, before a name the line keeps, is the line's Tableau side
+        # ("sales.OrderLine: main.gold.fact_sales", "Orders.Order Date: main.sales.orders.order_dt").
+        missing_schemas: list[tuple[int, dict[str, Any]]] = []
+        first_kept: int | None = None
+        for position, (kind, name) in enumerate(line["names"]):
+            table = split_column(name)[0] if kind == "column" else name
+            schema = name if kind == "schema" else table.rsplit(".", 1)[0]
             if schema.casefold() in excluded:
                 ignored.append({**_place(line), "name": name, "reason": "is the workflow's own schema, never searched."})
                 continue
-            if (kind, name) not in found:
-                found[(kind, name)] = bool(table_exists(name) if kind == "table" else schema_exists(name))
-            if not found[(kind, name)]:
-                what = "table" if kind == "table" else "schema"
-                ignored.append(
-                    {**_place(line), "name": name, "reason": f"is not a {what} in Unity Catalog, or the Job cannot read it."}
+            lookup = ("table", table) if kind == "column" else (kind, name)
+            if lookup not in found:
+                found[lookup] = bool(table_exists(lookup[1]) if lookup[0] == "table" else schema_exists(lookup[1]))
+            if not found[lookup]:
+                reason = (
+                    f"is a column of {table}, which is not a table in Unity Catalog, or the Job cannot read it."
+                    if kind == "column"
+                    else f"is not a {kind} in Unity Catalog, or the Job cannot read it."
                 )
+                problem = {**_place(line), "name": name, "reason": reason}
+                if kind == "schema":
+                    missing_schemas.append((position, problem))
+                else:
+                    ignored.append(problem)
+                continue
+            if kind == "column" and column_exists is not None and not column_exists(*split_column(name)):
+                ignored.append({**_place(line), "name": name, "reason": f"is not a column of {table}."})
                 continue
             kept.append([kind, name])
-            (tables if kind == "table" else schemas).append(name)
+            first_kept = position if first_kept is None else first_kept
+            (schemas if kind == "schema" else tables).append(table)
+        tableau_side = [problem for position, problem in missing_schemas if first_kept is not None and position < first_kept]
+        ignored.extend(problem for position, problem in missing_schemas if first_kept is None or position > first_kept)
+        if tableau_side and line.get("text"):
+            kept_names = {name for _, name in kept}
+            rest = _DATABRICKS_NAME.sub(
+                lambda found: " " if any(name in kept_names for _, name in databricks_names(found.group(0))) else found.group(0),
+                line["text"],
+            )
+            line = {**line, "rest": rest}
         if kept:
             lines.append({**line, "names": kept})
     return {
@@ -216,6 +271,8 @@ def pair_table_list(checked: dict[str, Any], names: list[dict[str, Any]]) -> lis
             continue
         tables = [name for kind, name in line["names"] if kind == "table"]
         schemas = [name for kind, name in line["names"] if kind == "schema"]
+        if not tables and not schemas:
+            continue  # Only columns: pair_columns reads the line.
         datasource_ids = {name["datasource_id"] for name in matched if name["table"] is None}
         table_names = {(name["datasource_id"], name["table"]) for name in matched if name["table"] is not None}
         if datasource_ids:
@@ -228,6 +285,82 @@ def pair_table_list(checked: dict[str, Any], names: list[dict[str, Any]]) -> lis
                 {**_place(line), "datasource_id": datasource_id, "table": table, "tables": tables, "schemas": schemas}
             )
     return pairs
+
+
+def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The renamed columns the table list gives: each Databricks column a line names, with the Tableau column it names.
+
+    ``datasources`` are ``table_matching.datasource_columns`` results. The Tableau column is the longest column name on
+    the line that a datasource has; a datasource or Tableau table also named on the line narrows the pair to it, and
+    otherwise the pair holds for every datasource with that column. Returns ``[{file, where, datasource_id, table
+    (the Tableau table, or None for any), column, target_table, target_column}]``.
+    """
+    names = tableau_names(
+        [
+            {**item, "tables": [name for table in item["tables"].values() for name in table.get("names") or [table["name"]]]}
+            for item in datasources
+        ]
+    )
+    columns = [
+        {"words": _words(column), "datasource_id": item["datasource_id"], "table": table["name"], "column": column}
+        for item in datasources
+        for table in item["tables"].values()
+        for column in dict.fromkeys(table["columns"])
+        if _words(column).strip()
+    ]
+    # A custom SQL field is named by its output name in Tableau; the pair means the table column it reads.
+    columns.extend(
+        {"words": _words(alias), "datasource_id": item["datasource_id"], "table": item["tables"][key]["name"],
+         "column": column}
+        for item in datasources
+        for alias, (key, column) in (item.get("aliases") or {}).items()
+        if key in item["tables"] and _words(alias).strip() and _words(alias) != _words(column)
+    )
+    pairs = []
+    for line in checked["lines"]:
+        targets = [split_column(name) for kind, name in line["names"] if kind == "column"]
+        if len(targets) != 1:
+            continue  # One Databricks column per line: two on one line pair nothing.
+        target_table, target_column = targets[0]
+        named_columns = _longest(line["rest"], columns)
+        if not named_columns:
+            continue
+        scope = [name for name in _named(line["rest"], names) if name["words"] not in {item["words"] for item in named_columns}]
+        datasource_scope = {name["datasource_id"] for name in scope if name["table"] is None}
+        table_scope = {(name["datasource_id"], name["table"]) for name in scope if name["table"] is not None}
+        for item in named_columns:
+            if datasource_scope and item["datasource_id"] not in datasource_scope:
+                continue
+            if table_scope and (item["datasource_id"], item["table"]) not in table_scope:
+                continue
+            pairs.append(
+                {
+                    **_place(line),
+                    "datasource_id": item["datasource_id"],
+                    "table": item["table"] if table_scope else None,
+                    "column": item["column"],
+                    "target_table": target_table,
+                    "target_column": target_column,
+                }
+            )
+    unique = {(pair["datasource_id"], pair["table"], pair["column"].casefold()): pair for pair in pairs}
+    return list(unique.values())
+
+
+def _longest(text: str, columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The columns of the longest column name in ``text`` (``Order Date`` rather than ``Date``)."""
+    words = re.findall(r"[a-z0-9]+", text.casefold())
+    best = 0
+    found: list[dict[str, Any]] = []
+    for column in columns:
+        wanted = column["words"].split()
+        if len(wanted) < best:
+            continue
+        if any(words[start : start + len(wanted)] == wanted for start in range(len(words) - len(wanted) + 1)):
+            if len(wanted) > best:
+                best, found = len(wanted), []
+            found.append(column)
+    return found
 
 
 def _named(text: str, names: list[dict[str, Any]]) -> list[dict[str, Any]]:

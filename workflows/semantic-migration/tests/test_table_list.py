@@ -152,3 +152,107 @@ def test_a_line_pairing_a_datasource_with_a_schema_says_where_to_search(tmp_path
     assert [(pair["datasource_id"], pair["tables"], pair["schemas"]) for pair in pairs] == [
         ("ds-returns", [], ["main.finance"])
     ]
+
+
+COLUMNS = {"main.sales.orders": {"net_amount_usd", "order_dt", "order_id"}}
+COLUMN_DATASOURCES = [
+    {"datasource_id": "ds-superstore", "datasource_name": "Sample - Superstore", "file_name": "Superstore.tds",
+     "tables": {"orders": {"name": "Orders", "columns": ["Order ID", "Order Date", "Sales"], "schemas": []},
+                "returns": {"name": "Returns", "columns": ["Order ID", "Returned"], "schemas": []}}},
+    {"datasource_id": "ds-finance", "datasource_name": "Finance", "file_name": "Finance.tds",
+     "tables": {"ledger": {"name": "Ledger", "columns": ["Sales", "Date"], "schemas": []}}},
+]
+
+
+def checked_with_columns(tmp_path, text, name="tables.txt"):
+    return check_table_list(
+        read_table_list([write(tmp_path, name, text)]),
+        table_exists=lambda table: table in EXISTING_TABLES,
+        schema_exists=lambda schema: schema in EXISTING_SCHEMAS,
+        column_exists=lambda table, column: column.casefold() in COLUMNS.get(table, set()),
+    )
+
+
+def test_a_four_part_name_is_a_databricks_column_and_its_table_is_searched(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    assert databricks_names("Sales: main.sales.orders.net_amount_usd") == [("column", "main.sales.orders.net_amount_usd")]
+    assert databricks_names("Order Date -> `main`.`sales`.`orders`.`order dt`") == [
+        ("column", "main.sales.orders.`order dt`")
+    ]
+    result = checked_with_columns(
+        tmp_path,
+        "main.sales\nSales: main.sales.orders.net_amount_usd\nProfit: main.sales.orders.margin\n"
+        "Cost: main.sales.missing.cost\n",
+    )
+
+    assert result["tables"] == ["main.sales.orders"]
+    assert [(item["name"], item["reason"]) for item in result["ignored"]] == [
+        ("main.sales.orders.margin", "is not a column of main.sales.orders."),
+        ("main.sales.missing.cost", "is a column of main.sales.missing, which is not a table in Unity Catalog, "
+                                    "or the Job cannot read it."),
+    ]
+    # A line with only a column pairs no datasource with tables.
+    assert pair_table_list(result, tableau_names(DATASOURCES)) == []
+    assert pair_columns(result, COLUMN_DATASOURCES) == [
+        {"file": "tables.txt", "where": "line 2", "datasource_id": "ds-superstore", "table": None, "column": "Sales",
+         "target_table": "main.sales.orders", "target_column": "net_amount_usd"},
+        {"file": "tables.txt", "where": "line 2", "datasource_id": "ds-finance", "table": None, "column": "Sales",
+         "target_table": "main.sales.orders", "target_column": "net_amount_usd"},
+    ]
+
+
+def test_a_datasource_or_tableau_table_on_the_line_narrows_a_renamed_column(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    lines = "Sample - Superstore / Sales: main.sales.orders.net_amount_usd\nOrders.Order Date = main.sales.orders.order_dt\n"
+    pairs = pair_columns(checked_with_columns(tmp_path, lines), COLUMN_DATASOURCES)
+
+    assert [(pair["datasource_id"], pair["table"], pair["column"], pair["target_column"]) for pair in pairs] == [
+        ("ds-superstore", None, "Sales", "net_amount_usd"),
+        ("ds-superstore", "Orders", "Order Date", "order_dt"),
+    ]
+
+
+def test_renamed_columns_are_read_from_csv_and_yaml_too(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    csv_pairs = pair_columns(
+        checked_with_columns(tmp_path, "tableau_column,databricks_column\nOrder Date,main.sales.orders.order_dt\n",
+                             name="renames.csv"),
+        COLUMN_DATASOURCES,
+    )
+    yaml_pairs = pair_columns(
+        checked_with_columns(tmp_path, "renamed:\n  - Order Date: main.sales.orders.order_dt\n", name="renames.yaml"),
+        COLUMN_DATASOURCES,
+    )
+
+    assert [(pair["column"], pair["target_column"]) for pair in csv_pairs] == [("Order Date", "order_dt")]
+    assert [(pair["column"], pair["target_column"]) for pair in yaml_pairs] == [("Order Date", "order_dt")]
+
+
+def test_a_csv_of_renamed_columns_is_a_table_list_and_no_row_is_reported_broken(tmp_path):
+    import json as json_module
+
+    from datasource_semantic_migration.table_mapping import TABLE_LIST_FILE, check_table_mappings
+
+    for text in ("tableau_column,databricks_column\nSales,main.sales.orders.net_amount_usd\n",
+                 "Sales,main.sales.orders.net_amount_usd\nOrder Date,main.sales.orders.order_dt\n"):
+        path = write(tmp_path, "renames.csv", text)
+        check = check_table_mappings(
+            [str(path)], mappings_path=str(tmp_path), internal_root=tmp_path / "internal",
+            table_exists=lambda table: table in EXISTING_TABLES, schema_exists=lambda schema: False,
+            column_exists=lambda table, column: column.casefold() in COLUMNS.get(table, set()),
+        )
+        table_list = json_module.loads((tmp_path / "internal" / TABLE_LIST_FILE).read_text())
+
+        assert check["skipped"] == [], text
+        assert check["row_count"] == 0
+        assert table_list["tables"] == ["main.sales.orders"]
+
+
+def test_a_two_part_tableau_name_before_a_databricks_name_is_not_reported_but_a_mistyped_schema_is(tmp_path):
+    result = checked(tmp_path, write(tmp_path, "tables.txt", "sales.OrderLine: main.sales.orders\nmain.sales, main.salez\n"))
+
+    assert [item["name"] for item in result["ignored"]] == ["main.salez"]
+    assert "sales.OrderLine" in result["lines"][0]["rest"]

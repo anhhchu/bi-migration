@@ -225,8 +225,15 @@ def read_setup_sql(sql: str | None, dialect: str | None) -> SetupRead:
 
 
 def _spellings(expressions: list[exp.Expression]) -> dict[str, str]:
-    """The first spelling of every identifier, because qualify lowercases names in case-insensitive dialects."""
+    """The first spelling of every name, because qualify lowercases names in case-insensitive dialects. Tables and the
+    columns they are read from come first, so an output name (``s.Region AS region``) never respells its column."""
     spellings: dict[str, str] = {}
+    for expression in expressions:
+        for node in expression.find_all(exp.Table, exp.Column):
+            for part in ("this", "db", "catalog") if isinstance(node, exp.Table) else ("this",):
+                identifier = node.args.get(part)
+                if isinstance(identifier, exp.Identifier):
+                    spellings.setdefault(identifier.name.casefold(), identifier.name)
     for expression in expressions:
         for identifier in expression.find_all(exp.Identifier):
             spellings.setdefault(identifier.name.casefold(), identifier.name)
@@ -292,6 +299,30 @@ def _inferred_schema(expression: exp.Expression) -> dict[str, Any]:
             level = level.setdefault(part, {})
         level[padded[-1]] = columns
     return nested
+
+
+def _columns_by_table(
+    expression: exp.Expression, defaults: dict[str, str | None], spellings: dict[str, str]
+) -> dict[str, list[str]]:
+    """Every column the query reads from each table, also in joins, filters, and GROUP BY: ``alias.column``, and bare
+    columns of one-table queries. A bare column in a query over several tables is left out (its table is unknown)."""
+    found: dict[str, list[str]] = {}
+    try:
+        scopes = list(traverse_scope(expression))
+    except (SqlglotError, RecursionError):
+        return found
+    for scope in scopes:
+        tables = {name: source for name, source in scope.sources.items() if isinstance(source, exp.Table)}
+        only = next(iter(tables.values())) if len(tables) == 1 and len(scope.sources) == 1 else None
+        for column in scope.columns:
+            source = tables.get(column.table) if column.table else only
+            if source is None or source.name.startswith(TEMP_PREFIX):
+                continue
+            name = spellings.get(column.name.casefold(), column.name)
+            columns = found.setdefault(_full_name(source, defaults, spellings), [])
+            if name.casefold() not in {item.casefold() for item in columns}:
+                columns.append(name)
+    return found
 
 
 def _column_kind(node: Any, output: str, reads: list[dict[str, str]]) -> str:
@@ -375,14 +406,16 @@ def read_query(
 ) -> dict[str, Any]:
     """Tables a query reads, also through temp tables the setup SQL builds, and each output column's source.
 
-    Returns ``{tables, temp_tables, variable_tables, columns, sql_hash, readable, error, notes}``. ``tables`` are
-    full names completed with ``defaults`` (``catalog``, ``database``); ``readable`` is False when the tables
-    are not known; ``error`` alone (with ``readable`` True) means only the column trace is missing.
+    Returns ``{tables, table_columns, temp_tables, variable_tables, columns, sql_hash, readable, error, notes}``.
+    ``tables`` are full names completed with ``defaults`` (``catalog``, ``database``); ``table_columns`` holds every
+    column read from each of them; ``readable`` is False when the tables are not known; ``error`` alone (with
+    ``readable`` True) means only the column trace is missing.
     """
     defaults = defaults or {}
     setup = setup or SetupRead()
     result: dict[str, Any] = {
-        "tables": [], "temp_tables": [], "variable_tables": [], "columns": [], "readable": False, "error": None,
+        "tables": [], "table_columns": {}, "temp_tables": [], "variable_tables": [], "columns": [], "readable": False,
+        "error": None,
         "notes": list(setup.notes),
     }
     try:
@@ -427,6 +460,7 @@ def read_query(
     for key in missing:
         tables.append(key)
     result["tables"] = tables
+    result["table_columns"] = _columns_by_table(expanded, defaults, spellings)
 
     def temp_entry(key: str) -> dict[str, Any]:
         item = setup.temp_tables.get(key)

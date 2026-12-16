@@ -468,3 +468,199 @@ def test_step_2_gets_every_column_and_the_columns_each_table_has(superstore, tmp
     assert next(item for item in summary["tables"] if item["table"].endswith("return_event_bitemporal"))[
         "found_columns"
     ] == ["Order ID", "Returned"]
+
+
+def _ledger_columns():
+    return {
+        "datasource_id": "ds-ledger",
+        "datasource_name": "Ledger",
+        "file_name": "Ledger.tds",
+        "tables": {"ledger": {"name": "Ledger", "columns": ["Account", "Sales", "Profit", "Posted"], "schemas": []}},
+    }
+
+
+def test_renamed_columns_from_the_table_list_count_as_found_and_go_on_the_mapping_row():
+    gold = table("main.gold", "general_ledger", "account", "net_amount_usd", "margin_usd", "posting_date")
+    pairs = [
+        {"datasource_id": "ds-ledger", "table": None, "column": "Sales", "target_table": "main.gold.general_ledger",
+         "target_column": "net_amount_usd"},
+        {"datasource_id": "ds-ledger", "table": None, "column": "Profit", "target_table": "main.gold.general_ledger",
+         "target_column": "MARGIN_USD"},
+    ]
+
+    unpaired = match_datasource(_ledger_columns(), by_name(gold))
+    paired = match_datasource(_ledger_columns(), by_name(gold), column_pairs=pairs)
+
+    assert unpaired["outcome"] == "not_found"  # Only Account is found by name.
+    assert paired["outcome"] == "found"
+    assert paired["tables"][0]["columns"] == ["Account", "Profit", "Sales"]
+    assert paired["tables"][0]["paired_columns"] == {"Profit": "margin_usd", "Sales": "net_amount_usd"}
+    assert mapping_rows(paired)[0]["columns"] == {"Profit": "margin_usd", "Sales": "net_amount_usd"}
+
+
+def test_a_renamed_column_in_a_table_list_line_reaches_the_number_checks_column_pairs(tmp_path):
+    from datasource_semantic_migration.number_check import column_mappings
+    from datasource_semantic_migration.table_list import check_table_list, read_table_list
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    gold = table("main.gold", "general_ledger", "account", "net_amount_usd", "margin_usd", "posting_date")
+    catalog = FakeCatalog(gold)
+    path = tmp_path / "tables.txt"
+    path.write_text(
+        "Sales: main.gold.general_ledger.net_amount_usd\nProfit -> main.gold.general_ledger.margin_usd\n", encoding="utf-8"
+    )
+    table_list = check_table_list(
+        read_table_list([path]),
+        table_exists=lambda name: name in catalog.tables,
+        schema_exists=lambda name: False,
+        column_exists=lambda name, column: column in {item["name"] for item in catalog.tables[name]["columns"]},
+    )
+    ledger_ir = {
+        "datasource_id": "ds-ledger", "datasource_name": "Ledger", "source_path": "/x/Ledger.tds",
+        "relations": [{"relation_type": "table", "name": "Ledger", "table": "[dbo].[Ledger]", "columns": [
+            {"name": name} for name in ("Account", "Sales", "Profit", "Posted")]}],
+        "fields": [],
+    }
+
+    mapping, evidence = run_table_matching(
+        datasource_irs=[ledger_ir], table_list=table_list,
+        mapping={"version": "1.0", "table_mappings": [], "relationships": []}, catalog=catalog,
+    )
+
+    assert table_list["tables"] == ["main.gold.general_ledger"]
+    assert evidence["summary"] == {"found": 1}
+    assert column_mappings(mapping) == {"Profit": "margin_usd", "Sales": "net_amount_usd"}
+
+
+def custom_sql_ir(tmp_path, *, connection_class, sql, dbname="SalesDW", server="dw.example.net", initial_sql="",
+                  name="Store Sales", datasource_id="ds-sql"):
+    """A datasource built on one custom SQL relation, parsed by the workflow's parser (escaping as Tableau stores it)."""
+    from xml.sax.saxutils import quoteattr, escape
+
+    escaped = escape(sql.replace("<", "<<").replace(">", ">>"))
+    one_time = f" one-time-sql={quoteattr(initial_sql)}" if initial_sql else ""
+    path = tmp_path / f"{datasource_id}.tds"
+    path.write_text(
+        f"""<?xml version="1.0" encoding="utf-8"?>
+<datasource caption="{name}">
+  <connection class="federated">
+    <named-connections>
+      <named-connection caption="db" name="conn.1">
+        <connection class="{connection_class}" dbname="{dbname}" server="{server}"{one_time} />
+      </named-connection>
+    </named-connections>
+    <relation connection="conn.1" name="Custom SQL Query" type="text">{escaped}</relation>
+  </connection>
+</datasource>
+""",
+        encoding="utf-8",
+    )
+    return parse_tableau_datasource(
+        tds_path=path, source_path=f"/Volumes/a/b/c/{name}.tds", document_path=path.name, workflow_run_id="run-1",
+        package_hash="h", datasource_id=datasource_id, created_at="2026-12-15T00:00:00Z", inventory_hash="0" * 64,
+    )
+
+
+T_SQL = (
+    "SELECT o.StoreID AS store, o.NetAmountUSD AS net, s.Region AS region "
+    "FROM sales.OrderLine o JOIN ref.Store s ON o.StoreID = s.StoreID WHERE o.OrderStatus <> 'Void'"
+)
+
+
+def test_custom_sql_is_matched_by_the_columns_its_sql_reads_not_its_output_names(tmp_path):
+    ir = custom_sql_ir(tmp_path, connection_class="sqlserver", sql=T_SQL)
+
+    columns = datasource_columns(ir)
+
+    assert set(columns["tables"]) == {"orderline", "store"}
+    order_line = columns["tables"]["orderline"]
+    assert order_line["name"] == "SalesDW.sales.OrderLine"
+    assert order_line["names"] == ["SalesDW.sales.OrderLine", "sales.OrderLine", "OrderLine"]
+    assert set(order_line["columns"]) == {"StoreID", "NetAmountUSD", "OrderStatus"}
+    assert order_line["custom_sql"]["case"] == "B"
+    assert columns["aliases"]["net"] == ("orderline", "NetAmountUSD")
+
+    lines = by_name(
+        table("main.sales", "order_lines", "store_id", "net_amount_usd", "order_status", "order_date"),
+        table("main.sales", "stores", "store_id", "region", "store_name"),
+    )
+    match = match_datasource(columns, lines)
+    assert match["outcome"] == "found"
+    assert {item["table"]: sorted(item["columns"]) for item in match["tables"]} == {
+        "main.sales.order_lines": ["NetAmountUSD", "OrderStatus", "StoreID"],
+        "main.sales.stores": ["Region", "StoreID"],
+    }
+    rows = mapping_rows(match)
+    assert {row["source"]["table"] for row in rows} == {"SalesDW.sales.OrderLine", "SalesDW.ref.Store"}
+    assert all(row["match"]["custom_sql"] is True for row in rows)
+
+
+def test_a_table_list_line_pairs_a_custom_sql_table_by_schema_and_table(tmp_path):
+    from datasource_semantic_migration.table_list import check_table_list, read_table_list
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    ir = custom_sql_ir(tmp_path, connection_class="sqlserver", sql=T_SQL)
+    gold = table("main.gold", "fact_sales", "store_key", "amount", "status_code")
+    stores = table("main.gold", "dim_store", "store_key", "region_name")
+    catalog = FakeCatalog(gold, stores)
+    path = tmp_path / "tables.txt"
+    path.write_text(
+        "sales.OrderLine: main.gold.fact_sales\nref.Store: main.gold.dim_store\n"
+        "net: main.gold.fact_sales.amount\n", encoding="utf-8"
+    )
+    table_list = check_table_list(read_table_list([path]), table_exists=lambda name: name in catalog.tables,
+                                  schema_exists=lambda name: False)
+
+    mapping, evidence = run_table_matching(datasource_irs=[ir], table_list=table_list,
+                                           mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+                                           catalog=catalog)
+
+    match = evidence["datasources"][0]
+    assert match["outcome"] == "given"
+    rows = {row["target"]["table"]: row for row in mapping["table_mappings"]}
+    assert rows["main.gold.fact_sales"]["source"]["table"] == "SalesDW.sales.OrderLine"
+    # The pair names the Tableau field (the SQL's output name, net); it means the table column it reads.
+    assert rows["main.gold.fact_sales"]["columns"] == {"NetAmountUSD": "amount"}
+
+
+def test_databricks_sql_tables_are_used_without_a_question_and_another_workspace_is_flagged(tmp_path):
+    from datasource_semantic_migration.table_matching import run_table_matching
+
+    sql = "SELECT u.usage_date AS day, SUM(u.usage_quantity) AS qty FROM billing.usage u GROUP BY u.usage_date"
+    ir = custom_sql_ir(tmp_path, connection_class="databricks", sql=sql, dbname="system",
+                       server="other-workspace.cloud.databricks.com")
+    usage = table("system.billing", "usage", "usage_date", "usage_quantity", "sku_name")
+    catalog = FakeCatalog(usage)
+    empty_list = {"lines": [], "schemas": [], "tables": [], "ignored": [], "notes": []}
+
+    mapping, evidence = run_table_matching(
+        datasource_irs=[ir], table_list=empty_list, mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+        catalog=catalog, workspace_host="https://this-workspace.cloud.databricks.com/",
+    )
+
+    match = evidence["datasources"][0]
+    assert match["outcome"] == "given"
+    assert match["reason"] == "Its custom SQL names its tables."
+    assert match["tables"][0]["how"] == "named_in_sql"
+    assert match["other_workspace"] == ["other-workspace.cloud.databricks.com"]
+    assert match["table_list_lines"] == []
+    assert mapping["table_mappings"][0]["target"]["table"] == "system.billing.usage"
+
+
+def test_a_mapping_row_with_a_schema_pairs_only_with_that_schemas_table(tmp_path):
+    from datasource_semantic_migration.semantic_groups import _mapping_targets
+
+    sales = custom_sql_ir(tmp_path, connection_class="sqlserver", sql="SELECT o.Amount FROM sales.Orders o",
+                          datasource_id="ds-sales", name="Sales")
+    purchasing = custom_sql_ir(tmp_path, connection_class="sqlserver", sql="SELECT o.Cost FROM purchasing.Orders o",
+                               datasource_id="ds-purchasing", name="Purchasing")
+    full = {"table_mappings": [{"source": {"table": "SalesDW.sales.Orders"}, "target": {"table": "main.sales.orders"}}]}
+    by_schema = {"table_mappings": [{"source": {"table": "Orders", "schema": "purchasing"},
+                                     "target": {"table": "main.purchasing.orders"}}]}
+    bare = {"table_mappings": [{"source": {"table": "Orders"}, "target": {"table": "main.any.orders"}}]}
+
+    assert _mapping_targets(full, sales)[1] == ["main.sales.orders"]
+    assert _mapping_targets(full, purchasing)[1] == []
+    assert _mapping_targets(by_schema, sales)[1] == []
+    assert _mapping_targets(by_schema, purchasing)[1] == ["main.purchasing.orders"]
+    assert _mapping_targets(bare, sales)[1] == _mapping_targets(bare, purchasing)[1] == ["main.any.orders"]

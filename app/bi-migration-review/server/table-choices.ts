@@ -23,6 +23,8 @@ export type TableEvidence = {
   columns?: number;
   // The datasource's Tableau columns found by name in this table.
   found_columns?: string[];
+  // Of those, the renamed columns the table list pairs: Tableau column -> Databricks column.
+  paired_columns?: Record<string, string>;
   tableau_table?: string;
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;

@@ -16,6 +16,7 @@ export type TableEvidence = {
   how?: string;
   columns?: number;
   found_columns?: string[];
+  paired_columns?: Record<string, string>;
   tableau_table?: string;
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;
@@ -178,17 +179,23 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
     <div className="columns-detail">
       {item.tables.map((table) => {
         const columns = evidence.get(table)?.found_columns;
+        // Renamed columns your table list pairs are shown with the Databricks column they read.
+        const paired = evidence.get(table)?.paired_columns ?? {};
+        const shown = columns?.map((column) =>
+          paired[column] ? `${column} (as ${paired[column]}, from your list)` : column
+        );
         return (
           <p key={table}>
             <strong title={table}>{shortName(table)}</strong>{' '}
-            {columns
-              ? columns.length
-                ? `has ${columns.join(', ')}`
+            {shown
+              ? shown.length
+                ? `has ${shown.join(', ')}`
                 : 'has none of its columns by name'
               : 'was added by you: its columns are paired when the Metric View is built'}
           </p>
         );
       })}
+      {/* Runs proposed before step 2 listed every column have only the tables' columns above. */}
       {item.columnNames.length ? (
         missing.length ? (
           <p>
@@ -201,11 +208,7 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
             <strong>Every column was found by name.</strong>
           </p>
         )
-      ) : (
-        <p className="columns-detail__note">
-          The columns not found by name are listed for runs proposed after this view was added.
-        </p>
-      )}
+      ) : null}
     </div>
   );
 }

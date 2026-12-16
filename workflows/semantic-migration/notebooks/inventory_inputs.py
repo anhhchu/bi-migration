@@ -73,6 +73,7 @@ mapping_check = check_table_mappings(
     internal_root=manifest["runtime"]["internal_path"],
     table_exists=catalog.table_exists,
     schema_exists=catalog.schema_exists,
+    column_exists=catalog.column_exists,
     # The workflow's own schemas are never searched: the staging copies of Tableau extracts would match every column.
     excluded_schemas=[
         f"{config.candidate_catalog}.{config.candidate_schema}",

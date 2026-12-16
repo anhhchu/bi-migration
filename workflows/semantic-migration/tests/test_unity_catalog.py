@@ -64,3 +64,13 @@ def test_other_errors_are_not_taken_for_a_missing_table():
 
     with pytest.raises(RuntimeError, match="connection reset"):
         UnityCatalog(client).get_table("main.hr.employees")
+
+
+def test_a_column_check_reads_each_table_once():
+    client = FakeClient({("/api/2.1/unity-catalog/tables/main.gold.ledger", None): table("main.gold.ledger", columns=("Net_Amount", "id"))})
+    catalog = UnityCatalog(client)
+
+    assert catalog.column_exists("main.gold.ledger", "net_amount") is True
+    assert catalog.column_exists("main.gold.ledger", "margin") is False
+    assert catalog.column_exists("main.gold.missing", "x") is False
+    assert len([call for call in client.api_client.calls if call[1].endswith("main.gold.ledger")]) == 1

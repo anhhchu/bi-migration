@@ -341,8 +341,8 @@ Result, all 32 datasources "not found":
 
 1. Read the SQL, the Initial SQL, and temp tables; save it in the IR (`sqlglot` pin); `scripts/check_custom_sql.py`. Built.
 2. Grouping: tables read as evidence for every datasource (also through custom SQL and temp tables), certain Databricks tables in place of names, the request's `tables_read` and `custom_sql`, the prompt, the Home page. Built.
-3. Test phases 1 and 2 in Databricks (section 10).
-4. Matching and mapping rows: case A, then case B; full names in the user's mapping.
+3. Test phases 1 and 2 in Databricks (section 10). Done 2026-12-10 on a real set of files (section 10.1), with the test-only changes listed there; table matching was not tested, because the files' Databricks tables do not exist yet.
+4. Matching and mapping rows: case A, then case B; full names in the user's mapping. Built 2026-12-15 and tested on made-up custom SQL; a live test needs Databricks tables that hold the files' data (section 10). The step 2 note for another workspace comes with phase 5.
 5. Genie Code hand-off (target profile, build and repair prompts); then Step 2 evidence, the other-workspace warning, and the SQL toggle in an App release.
 6. Live check of the migration: a real Databricks-SQL workbook (not committed) and a synthetic case B workbook against copied tables.
 7. Grouping score changes, only after their test passes (section 14.4): fixes A to C, tables that feed measures counting more (section 4.2), and fields by their remote name (section 3.5).

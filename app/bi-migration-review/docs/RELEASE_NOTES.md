@@ -8,6 +8,10 @@ The newest release comes first. Each release has a version number (`major.minor.
 - Datasources built on custom SQL are grouped by the tables their SQL reads, also when the SQL reads temp tables that the connection's Initial SQL builds (common on SQL Server and Azure Synapse). Before, every custom SQL named "Custom SQL Query" looked alike to grouping.
 - Databricks tables named in your mapping or table list, or found with no question, now count as grouping evidence, so datasources on different source systems that read one Databricks table look alike.
 - Azure Synapse and Azure SQL Database connections are named as such in reports.
+- The table list can pair a renamed column with its Databricks column, on any line: `Sales: main.sales.orders.net_amount_usd`. The column's table is searched, the column counts as found there, and Genie Code and the number check read exactly that column. Step 2 shows each pair next to its table.
+- Step 2 no longer shows a note about runs proposed before it listed the columns not found by name.
+- Datasources built on custom SQL find their Databricks tables by the tables and columns their SQL reads, not the SQL's output names. Tables named in Databricks SQL are used as named; tables named in SQL for another database can be paired on a table list line by their full name, `schema.table`, or bare name.
+- A detailed mapping row that names a schema or database (`SALES.PUBLIC.ORDERS`) pairs only with a table of that schema and database.
 - In step 2, every group shows how sure Genie Code was of it and why it put the datasources together. A group Genie Code was less than 65% sure of is marked orange to check, instead of being split into datasources waiting for a group; move any datasource that belongs elsewhere.
 
 ## 0.1.0 (2026-12-09)

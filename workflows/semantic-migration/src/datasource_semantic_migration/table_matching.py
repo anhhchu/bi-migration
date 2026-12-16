@@ -163,10 +163,79 @@ def table_metadata(table: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
-def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
-    """The Tableau side of one datasource: its tables, their columns, and any schema or database they record."""
-    tables: dict[str, dict[str, Any]] = {}
+def _sql_tables(relation: dict[str, Any], server: str | None = None) -> list[dict[str, Any]]:
+    """The tables a readable custom SQL relation reads, each with the columns the SQL reads from it (CUSTOM-SQL-PLAN
+    section 5): under their names in that table, not under the SQL's output names, also through temp tables."""
+    read = relation.get("custom_sql_read") or {}
+    if relation.get("relation_type") != "text" or not read.get("readable"):
+        return []
+    via_temp = {table for temp in read.get("temp_tables") or [] for table in temp.get("tables") or []}
+    columns = read.get("table_columns") or {}
+    for column in read.get("columns") or []:
+        for item in column.get("reads") or []:
+            columns.setdefault(item["table"], [])
+            if item["column"].casefold() not in {name.casefold() for name in columns[item["table"]]}:
+                columns[item["table"]].append(item["column"])
+    entries = []
+    for table in read.get("tables") or []:
+        if table.startswith("#"):
+            continue  # A temp table the Initial SQL does not build: its columns are unknown.
+        parts = table.split(".")
+        entries.append(
+            {
+                "name": table,
+                # A table list line may name it fully, as schema.table, or by its bare name.
+                "names": list(dict.fromkeys([table, ".".join(parts[-2:]), parts[-1]])),
+                "columns": list(columns.get(table) or []),
+                "schemas": parts[:-1],
+                "custom_sql": {
+                    "relation": relation.get("name"),
+                    "dialect": read.get("dialect"),
+                    "case": read.get("case"),
+                    "through_temp_table": table in via_temp,
+                    "server": server,
+                },
+            }
+        )
+    return entries
+
+
+def custom_sql_aliases(datasource_ir: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Each custom SQL output column read from exactly one table column: ``{output: (table, column)}``. A table list
+    line pairing a Tableau field (the output name) with a Databricks column means that table column."""
+    aliases: dict[str, tuple[str, str]] = {}
     for relation in datasource_ir.get("relations") or []:
+        read = relation.get("custom_sql_read") or {}
+        if relation.get("relation_type") != "text" or not read.get("readable"):
+            continue
+        for column in read.get("columns") or []:
+            reads = column.get("reads") or []
+            if column.get("kind") in {"column", "renamed"} and len(reads) == 1:
+                aliases.setdefault(str(column["name"]), (reads[0]["table"], reads[0]["column"]))
+    return aliases
+
+
+def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
+    """The Tableau side of one datasource: its tables, their columns, and any schema or database they record.
+
+    A readable custom SQL relation stands for the tables its SQL reads (``_sql_tables``); its output names are aliases,
+    so its fields are not added. Unreadable custom SQL is kept as one table with its output columns, as before.
+    """
+    tables: dict[str, dict[str, Any]] = {}
+    read_through_sql: set[str] = set()
+    servers = {
+        item.get("name"): (item.get("attributes") or {}).get("server") for item in datasource_ir.get("connections") or []
+    }
+    for relation in datasource_ir.get("relations") or []:
+        sql_tables = _sql_tables(relation, servers.get(relation.get("connection")))
+        if sql_tables:
+            read_through_sql.add(_relation_name(relation.get("name")))
+            for item in sql_tables:
+                entry = tables.setdefault(
+                    _relation_name(item["name"]), {**item, "columns": [], "names": list(item["names"])}
+                )
+                entry["columns"].extend(item["columns"])
+            continue
         key = _relation_name(relation.get("name") or relation.get("table"))
         if not key:
             continue
@@ -180,6 +249,8 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         if field.get("kind") != "physical" or not field.get("remote_name"):
             continue
         key = _relation_name(field.get("relation_name"))
+        if key in read_through_sql:
+            continue  # An output name of custom SQL: its table columns are already listed.
         entry = tables.get(key) or (next(iter(tables.values())) if len(tables) == 1 else None)
         if entry is not None:
             entry["columns"].append(str(field["remote_name"]))
@@ -191,13 +262,17 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         "datasource_name": datasource_ir.get("datasource_name"),
         "file_name": Path(str(datasource_ir.get("source_path") or "")).name,
         "tables": tables,
+        "aliases": {
+            alias: (_relation_name(table), column) for alias, (table, column) in custom_sql_aliases(datasource_ir).items()
+        },
     }
 
 
 class _Datasource:
-    """One datasource's columns as words, and which Tableau tables have each."""
+    """One datasource's columns as words, and which Tableau tables have each; ``column_pairs`` are the renamed
+    columns the table list gives (``table_list.pair_columns``)."""
 
-    def __init__(self, columns: dict[str, Any]) -> None:
+    def __init__(self, columns: dict[str, Any], column_pairs: list[dict[str, Any]] | None = None) -> None:
         self.id = columns["datasource_id"]
         self.name = columns.get("datasource_name")
         self.tables = columns["tables"]
@@ -213,10 +288,22 @@ class _Datasource:
         self.schema_words = {
             words for table in self.tables.values() for schema in table["schemas"] if (words := column_words(schema))
         }
+        # Databricks table -> {Tableau column words: the Databricks column the table list pairs it with}.
+        self.paired: dict[str, dict[tuple[str, ...], str]] = {}
+        for pair in column_pairs or []:
+            if (words := column_words(pair["column"])) in self.words:
+                self.paired.setdefault(_plain_name(pair["target_table"]).casefold(), {})[words] = pair["target_column"]
+
+    def pairs_in(self, table: dict[str, Any]) -> dict[tuple[str, ...], str]:
+        """The table list's renamed columns that ``table`` holds."""
+        held = {str(column["name"]).casefold(): str(column["name"]) for column in table.get("columns") or []}
+        paired = self.paired.get(_plain_name(table.get("table") or "").casefold(), {})
+        return {words: held[column.casefold()] for words, column in paired.items() if column.casefold() in held}
 
     def coverage(self, table: dict[str, Any]) -> set[tuple[str, ...]]:
         databricks = [column_words(column["name"]) for column in table.get("columns") or []]
-        return {words for words in self.words if any(same_column(words, other) for other in databricks)}
+        by_name = {words for words in self.words if any(same_column(words, other) for other in databricks)}
+        return by_name | set(self.pairs_in(table))
 
 
 def _cover(
@@ -342,15 +429,18 @@ def match_datasource(
     given: list[dict[str, Any]] | None = None,
     mapped_tables: set[str] | None = None,
     search_schemas: list[str] | None = None,
+    column_pairs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Which Databricks tables hold one datasource's data.
 
     ``columns`` is ``datasource_columns(ir)``; ``candidates`` maps each listed table's full name to its Unity
     Catalog record. ``given`` are the table list's pairs for this datasource (``{table: Tableau table or None,
     tables: [...]}``); ``mapped_tables`` are the normalized Tableau table names a detailed mapping already maps.
-    ``search_schemas`` limits the search to schemas the table list pairs with this datasource.
+    ``search_schemas`` limits the search to schemas the table list pairs with this datasource. ``column_pairs`` are
+    the table list's renamed columns for this datasource: a paired column counts as found in its table, and each
+    table's ``paired_columns`` say which (Tableau column: Databricks column), for the mapping row.
     """
-    datasource = _Datasource(columns)
+    datasource = _Datasource(columns, column_pairs)
     mapped = set(mapped_tables or ())
     given = list(given or [])
     all_columns = set(datasource.words)
@@ -374,31 +464,36 @@ def match_datasource(
             "found_columns": sorted((datasource.labels[words] for words in coverages[name]), key=str.casefold),
             "tableau_table": _tableau_table_for(datasource, coverages[name]),
             "table_type": candidates[name].get("table_type"),
+            **_paired_columns(datasource, candidates[name]),
             **table_metadata(candidates[name]),
         }
         for name in ranked[:CANDIDATES_SHOWN]
     ]
 
-    given_tables: list[tuple[str, str | None]] = []
+    given_tables: list[tuple[str, str | None, str]] = []
     whole = False
     for pair in given:
         whole = whole or pair.get("table") is None
-        given_tables.extend((table, pair.get("table")) for table in pair.get("tables") or [] if table in candidates)
+        given_tables.extend(
+            (table, pair.get("table"), pair.get("how") or "given") for table in pair.get("tables") or [] if table in candidates
+        )
     given_tables = list(dict.fromkeys(given_tables))
-    paired = mapped | {_relation_name(table) for _, table in given_tables if table}
+    paired = mapped | {_relation_name(table) for _, table, _ in given_tables if table}
     covered: set[tuple[str, ...]] = set()
-    for table, tableau in given_tables:
+    for table, tableau, how in given_tables:
         covered |= coverages[table]
         result["tables"].append(
             {
                 "table": table,
-                "how": "given",
+                "how": how,
                 "tableau_table": (
                     datasource.tables[_relation_name(tableau)]["name"]
                     if tableau and _relation_name(tableau) in datasource.tables
                     else _tableau_table_for(datasource, coverages[table])
                 ),
                 "columns": sorted(datasource.labels[words] for words in coverages[table]),
+                **_paired_columns(datasource, candidates[table]),
+                **_sql_origin(datasource, tableau, coverages[table]),
                 **table_metadata(candidates[table]),
             }
         )
@@ -410,15 +505,16 @@ def match_datasource(
         return result
     if whole or (given_tables or mapped) and not open_tables:
         covered_all = covered or set()
+        from_sql = given_tables and all(how == "named_in_sql" for _, _, how in given_tables) and not mapped
         result.update(outcome="given", covered_count=len(covered_all), coverage=_share(covered_all, all_columns),
-                      reason="The table list names its tables.")
+                      reason="Its custom SQL names its tables." if from_sql else "The table list names its tables.")
         return result
 
     search_columns = {words for words in all_columns if datasource.words[words] & set(open_tables)} - covered
     pool = {
         name: table
         for name, table in candidates.items()
-        if name not in {table for table, _ in given_tables}
+        if name not in {table for table, _, _ in given_tables}
         and (not search_schemas or table.get("schema") in search_schemas or name in set().union(*(pair.get("tables") or [] for pair in given)))
     }
     started = bool(given_tables or mapped)
@@ -431,6 +527,8 @@ def match_datasource(
                 "how": "found",
                 "tableau_table": _tableau_table_for(datasource, coverages[table]),
                 "columns": sorted(datasource.labels[words] for words in coverages[table] & all_columns),
+                **_paired_columns(datasource, candidates[table]),
+                **_sql_origin(datasource, None, coverages[table]),
                 **table_metadata(candidates[table]),
             }
         )
@@ -476,6 +574,22 @@ def match_datasource(
     return result
 
 
+def _sql_origin(datasource: _Datasource, tableau: str | None, covered: set[tuple[str, ...]]) -> dict[str, Any]:
+    """``{"custom_sql": {...}}`` when the Tableau-side table is one a custom SQL reads (for the mapping row)."""
+    key = _relation_name(tableau) if tableau and _relation_name(tableau) in datasource.tables else None
+    if key is None:
+        name = _tableau_table_for(datasource, covered)
+        key = next((item for item, table in datasource.tables.items() if table["name"] == name), None)
+    origin = datasource.tables[key].get("custom_sql") if key else None
+    return {"custom_sql": dict(origin)} if origin else {}
+
+
+def _paired_columns(datasource: _Datasource, table: dict[str, Any]) -> dict[str, Any]:
+    """``{"paired_columns": {Tableau column: Databricks column}}`` for the table list's renamed columns in ``table``."""
+    pairs = datasource.pairs_in(table)
+    return {"paired_columns": {datasource.labels[words]: column for words, column in sorted(pairs.items())}} if pairs else {}
+
+
 def _share(covered: set[Any], columns: set[Any]) -> float:
     return round(len(covered & columns) / len(columns), 3) if columns else 0.0
 
@@ -483,7 +597,8 @@ def _share(covered: set[Any], columns: set[Any]) -> float:
 def mapping_rows(match: dict[str, Any]) -> list[dict[str, Any]]:
     """Table mapping rows for a datasource's matched tables, one per (Tableau table, Databricks table).
 
-    No columns are written: Genie Code decides them. ``match`` records how the table was found.
+    Only the renamed columns the table list gives are written (``columns``); Genie Code decides the others. ``match``
+    records how the table was found.
     """
     rows = []
     for table in match["tables"]:
@@ -491,11 +606,18 @@ def mapping_rows(match: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "source": {"table": table["tableau_table"], "datasource": match["datasource_name"]},
                 "target": {"table": table["table"]},
+                # Renamed columns the table list gives: Genie Code and the number check read exactly these.
+                **({"columns": dict(table["paired_columns"])} if table.get("paired_columns") else {}),
                 "match": {
                     "outcome": match["outcome"],
                     "how": table["how"],
                     "coverage": match.get("coverage"),
                     "provisional": match["outcome"] == "needs_choice",
+                    **(
+                        {"custom_sql": True, "through_temp_table": bool(table["custom_sql"].get("through_temp_table"))}
+                        if table.get("custom_sql")
+                        else {}
+                    ),
                 },
             }
         )
@@ -526,24 +648,31 @@ def run_table_matching(
     table_list: dict[str, Any],
     mapping: dict[str, Any],
     catalog: Any,
+    workspace_host: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Find every datasource's tables and add them to the normalized mapping.
 
     ``table_list`` is the checked table list (``table_list.check_table_list``); ``mapping`` holds the detailed rows,
     which stay as they are; ``catalog`` is a ``unity_catalog.UnityCatalog``. Returns the mapping with a row per
     matched (Tableau table, Databricks table) pair, and the evidence for ``matches.json``.
+
+    A table that Databricks SQL in a custom SQL names (case A) is looked up in Unity Catalog directly and used without
+    a question (``how: named_in_sql``); when the Tableau connection points at another workspace than
+    ``workspace_host``, the match says so (``other_workspace``). Tables named in SQL for another database (case B) are
+    paired through the table list, by their full name, ``schema.table``, or bare name.
     """
     from .semantic_groups import _mapping_targets
-    from .table_list import pair_table_list, table_list_notes, tableau_names
+    from .table_list import pair_columns, pair_table_list, table_list_notes, tableau_names
 
     columns = [datasource_columns(ir) for ir in datasource_irs]
     names = tableau_names(
         [
-            {**item, "tables": [table["name"] for table in item["tables"].values()]}
+            {**item, "tables": [name for table in item["tables"].values() for name in table.get("names") or [table["name"]]]}
             for item in columns
         ]
     )
     pairs = pair_table_list(table_list, names)
+    column_pairs = pair_columns(table_list, columns)
     candidates: dict[str, dict[str, Any]] = {}
     for schema in table_list.get("schemas") or []:
         for record in catalog.list_tables(schema):
@@ -556,21 +685,41 @@ def run_table_matching(
         if record is not None and str(record.get("table_type") or "").upper() != "METRIC_VIEW":
             candidates[_plain_name(name)] = record
 
+    # Case A first, for every datasource, so a table a custom SQL names is a candidate for all of them alike.
+    looked_up: dict[str, dict[str, Any] | None] = {}
+    named_in_sql = {item["datasource_id"]: _named_in_sql(item, catalog, looked_up, workspace_host) for item in columns}
+    for name, record in looked_up.items():
+        if record is not None:
+            candidates.setdefault(name, record)
+
     rows: list[dict[str, Any]] = []
     matches = []
     for ir, item in zip(datasource_irs, columns, strict=True):
         selected, _ = _mapping_targets(mapping, ir)
         mapped = {_relation_name(entry["source"]["table"]) for entry in selected}
+        named, other_workspaces = named_in_sql[item["datasource_id"]]
         mine = [
-            {**pair, "tables": [_plain_name(table) for table in pair["tables"]]}
-            for pair in pairs
-            if pair["datasource_id"] == item["datasource_id"]
+            *named,
+            *(
+                {**pair, "tables": [_plain_name(table) for table in pair["tables"]]}
+                for pair in pairs
+                if pair["datasource_id"] == item["datasource_id"]
+            ),
         ]
         search_schemas = sorted({schema for pair in mine for schema in pair["schemas"]})
         match = match_datasource(
-            item, candidates, given=mine, mapped_tables=mapped, search_schemas=search_schemas or None
+            item,
+            candidates,
+            given=mine,
+            mapped_tables=mapped,
+            search_schemas=search_schemas or None,
+            column_pairs=[pair for pair in column_pairs if pair["datasource_id"] == item["datasource_id"]],
         )
-        match["table_list_lines"] = [{"file": pair["file"], "where": pair["where"]} for pair in mine]
+        match["table_list_lines"] = [
+            {"file": pair["file"], "where": pair["where"]} for pair in mine if pair.get("how") != "named_in_sql"
+        ]
+        if other_workspaces:
+            match["other_workspace"] = sorted(other_workspaces)
         match["detailed_mapping_tables"] = sorted(mapped)
         rows.extend(row for row in mapping_rows(match) if _relation_name(row["source"]["table"]) not in mapped)
         matches.append(match)
@@ -588,6 +737,38 @@ def run_table_matching(
         "user_notes": table_list_notes(table_list),
     }
     return {**mapping, "table_mappings": [*mapping.get("table_mappings", []), *rows]}, evidence
+
+
+def _host(value: str | None) -> str:
+    """A server or workspace URL as its host, lower case: ``https://Abc.cloud.databricks.com/`` is ``abc.cloud...``."""
+    text = re.sub(r"^[a-z]+://", "", str(value or "").strip().casefold())
+    return text.split("/")[0].split(":")[0]
+
+
+def _named_in_sql(
+    columns: dict[str, Any], catalog: Any, looked_up: dict[str, dict[str, Any] | None], workspace_host: str | None
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Case A: the tables a datasource's Databricks custom SQL names, found in Unity Catalog under that name, as given
+    pairs; and the other workspaces the SQL read them in. A name that is not found is matched like case B."""
+    pairs, other = [], set()
+    for table in columns["tables"].values():
+        origin = table.get("custom_sql") or {}
+        name = _plain_name(table["name"])
+        if origin.get("case") != "A" or len(name.split(".")) != 3:
+            continue
+        if name not in looked_up:
+            record = catalog.get_table(name)
+            looked_up[name] = record if record and str(record.get("table_type") or "").upper() != "METRIC_VIEW" else None
+        if looked_up[name] is None:
+            continue
+        pairs.append(
+            {"file": "custom SQL", "where": str(origin.get("relation") or ""), "datasource_id": columns["datasource_id"],
+             "table": table["name"], "tables": [name], "schemas": [], "how": "named_in_sql"}
+        )
+        server = _host(origin.get("server"))
+        if server and workspace_host and server != _host(workspace_host):
+            other.add(server)
+    return pairs, other
 
 
 def match_summary_text(evidence: dict[str, Any]) -> str:
@@ -631,7 +812,7 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
                     "how": table["how"],
                     "columns": len(table.get("columns") or []),
                     "found_columns": list(table.get("columns") or []),
-                    **{key: table[key] for key in ("versioned", "key") if table.get(key)},
+                    **{key: table[key] for key in ("versioned", "key", "paired_columns") if table.get(key)},
                 }
                 for table in match["tables"]
             ],

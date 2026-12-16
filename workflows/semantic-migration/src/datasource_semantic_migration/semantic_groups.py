@@ -164,19 +164,63 @@ def semantic_similarity(left: dict[str, set[str]], right: dict[str, set[str]]) -
     return score, components
 
 
+def _name_parts(value: str | None) -> list[str]:
+    """A table name's parts without brackets, quotes, or backticks: ``[dbo].[Orders]`` is ``["dbo", "Orders"]``."""
+    text = str(value or "").strip()
+    parts = re.findall(r"\[([^\]]+)\]|`([^`]+)`|\"([^\"]+)\"|([^.\[\]`\"]+)", text)
+    return [next(part for part in found if part).strip() for found in parts if any(part.strip() for part in found)]
+
+
+def _table_identities(datasource_ir: dict[str, Any]) -> dict[str, list[tuple[str | None, str | None]]]:
+    """Each table name a mapping row may use for the datasource, with the schema and database it lives in when the
+    Tableau file says (``None`` when it does not): its relations' names and tables, and the tables its custom SQL
+    reads (whose short names the connection completed)."""
+    identities: dict[str, list[tuple[str | None, str | None]]] = {}
+
+    def add(name: str | None, schema: str | None, database: str | None) -> None:
+        if key := _relation_name(name):
+            identities.setdefault(key, []).append((schema, database))
+
+    for relation, connection in relation_connections(datasource_ir):
+        attributes = (connection or {}).get("attributes") or {}
+        parts = _name_parts(relation.get("table"))
+        schema = (parts[-2] if len(parts) > 1 else attributes.get("schema")) if parts else None
+        database = (parts[-3] if len(parts) > 2 else attributes.get("dbname")) if schema else None
+        # The relation's display name lives where its table does.
+        add(relation.get("name"), schema, database)
+        if parts:
+            add(relation.get("table"), schema, database)
+    for item in tables_read(datasource_ir):
+        if item["through"] != "table":
+            parts = _name_parts(item["table"])
+            add(item["table"], parts[-2] if len(parts) > 1 else None, parts[-3] if len(parts) > 2 else None)
+    return identities
+
+
+def _source_matches(source: dict[str, Any], identities: dict[str, list[tuple[str | None, str | None]]]) -> bool:
+    """Whether a mapping row's source names one of the datasource's tables. A row that gives a schema or database (in
+    the name, ``SALES.PUBLIC.ORDERS``, or as ``schema``/``database``) pairs only with a table of that schema and
+    database; where the Tableau file does not say a table's schema, the bare name pairs, as before."""
+    places = identities.get(_relation_name(source.get("table")))
+    if not places:
+        return False
+    parts = _name_parts(source.get("table"))
+    schema = source.get("schema") or (parts[-2] if len(parts) > 1 else None)
+    database = source.get("database") or (parts[-3] if len(parts) > 2 else None)
+
+    def same(wanted: str | None, known: str | None) -> bool:
+        return not wanted or not known or str(wanted).casefold() == str(known).casefold()
+
+    return any(same(schema, known_schema) and same(database, known_database) for known_schema, known_database in places)
+
+
 def _mapping_targets(mapping: dict[str, Any], datasource_ir: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    relation_names = {
-        _relation_name(relation.get("name")) for relation in datasource_ir["relations"] if relation.get("name")
-    }
-    relation_names.update(
-        _relation_name(relation.get("table")) for relation in datasource_ir["relations"] if relation.get("table")
-    )
-    relation_names.update(_relation_name(item["table"]) for item in tables_read(datasource_ir))
+    identities = _table_identities(datasource_ir)
     datasource_name = _normalized(datasource_ir.get("datasource_name"))
     selected = []
     for entry in mapping["table_mappings"]:
         source = entry.get("source", {})
-        if _relation_name(source.get("table")) not in relation_names:
+        if not _source_matches(source, identities):
             continue
         datasource_hint = source.get("datasource")
         if datasource_hint and _normalized(datasource_hint) != datasource_name:

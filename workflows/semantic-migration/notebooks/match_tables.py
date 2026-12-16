@@ -43,7 +43,9 @@ mapping, evidence = run_table_matching(
     datasource_irs=datasource_irs,
     table_list=table_list,
     mapping=mapping,
-    catalog=UnityCatalog(WorkspaceClient()),
+    catalog=UnityCatalog(client := WorkspaceClient()),
+    # Custom SQL that read Databricks tables in another workspace is flagged: the same name here may hold other data.
+    workspace_host=client.config.host,
 )
 matches_path = write_json_artifact(evidence, internal_root / "table-matching" / "matches.json")
 if not mapping["table_mappings"]:
