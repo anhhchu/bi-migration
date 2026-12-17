@@ -407,3 +407,18 @@ The samples already separate well, and the first version of the fixes changes al
 3. **Scoring check** (`scripts/check_grouping_scores.py`, committed with the fixes): it scores every pair with the current and the proposed score, reading the labels from a file, and reports the range within subjects, the highest score across subjects, the gap, and the pairs at or above the cutoff. It runs locally, without Databricks.
 4. **Genie Code check, only with the user's approval**, because it costs Job runs: Propose a few times on each set with each score, and compare the groups with the labels: datasource pairs put together that should be, and pairs put together that should not be.
 5. **Ship when** the gap shrinks on no set, widens on a set with the targeted cases, and Genie Code's groups are no worse. The same commit updates the Home page ("How datasources are grouped") and the release notes.
+
+### 14.5 First measurement (2026-12-16)
+
+`scripts/check_grouping_scores.py` on the 11 public sample files (17 datasources, 5 of them helpers, which are left out; 66 pairs), with the labels of section 14.2 and today's score, which already counts custom SQL by its tables. Fix A here only drops the connection-types list; the source system is not yet part of each table's identity. "Smaller share" compares tables read by the share of the smaller datasource's tables the other reads (the candidate from section 10.1).
+
+| Score | Same subject, lowest | Different subjects, highest | Gap | Pairs at 0.10 (different subjects) |
+|---|---|---|---|---|
+| Current | 0.335 | 0.112 | 0.224 | 27 (19) |
+| A | 0.261 | 0.016 | 0.246 | 8 (0) |
+| B | 0.335 | 0.112 | 0.224 | 27 (19) |
+| A and B | 0.261 | 0.016 | 0.246 | 8 (0) |
+| A, B, smaller share | 0.493 | 0.016 | 0.477 | 8 (0) |
+| A and B, fields by remote name | 0.262 | 0.016 | 0.246 | 8 (0) |
+
+On these files A removes every different-subject pair from the cutoff; B and fields by remote name change nothing, because no pair has a list empty in both and no field carries Tableau's duplicate suffix. Nothing ships until the real files of section 2 are labelled and scored, and Genie Code's groups are compared (section 14.4, steps 2 and 4). Tables that feed measures (section 4.2) are not in the check yet.
