@@ -533,12 +533,26 @@ def test_a_renamed_column_in_a_table_list_line_reaches_the_number_checks_column_
 
 
 def custom_sql_ir(tmp_path, *, connection_class, sql, dbname="SalesDW", server="dw.example.net", initial_sql="",
-                  name="Store Sales", datasource_id="ds-sql"):
-    """A datasource built on one custom SQL relation, parsed by the workflow's parser (escaping as Tableau stores it)."""
+                  name="Store Sales", datasource_id="ds-sql", extract_fields=()):
+    """A datasource built on one custom SQL relation, parsed by the workflow's parser (escaping as Tableau stores it).
+    ``extract_fields`` adds Tableau's extract, whose metadata records name the fields as real files do."""
     from xml.sax.saxutils import quoteattr, escape
 
     escaped = escape(sql.replace("<", "<<").replace(">", ">>"))
     one_time = f" one-time-sql={quoteattr(initial_sql)}" if initial_sql else ""
+    records = "".join(
+        f"<metadata-record class='column'><remote-name>{field}</remote-name><local-name>[{field}]</local-name>"
+        f"<parent-name>[Extract]</parent-name><family>Custom SQL Query</family><local-type>string</local-type>"
+        "</metadata-record>"
+        for field in extract_fields
+    )
+    extract = (
+        "<extract enabled='true'><connection class='hyper' dbname='Data/Extracts/x.hyper' schema='Extract' "
+        f"tablename='Extract'><relation name='Extract' table='[Extract].[Extract]' type='table' />"
+        f"<metadata-records>{records}</metadata-records></connection></extract>"
+        if extract_fields
+        else ""
+    )
     path = tmp_path / f"{datasource_id}.tds"
     path.write_text(
         f"""<?xml version="1.0" encoding="utf-8"?>
@@ -551,6 +565,7 @@ def custom_sql_ir(tmp_path, *, connection_class, sql, dbname="SalesDW", server="
     </named-connections>
     <relation connection="conn.1" name="Custom SQL Query" type="text">{escaped}</relation>
   </connection>
+  {extract}
 </datasource>
 """,
         encoding="utf-8",
@@ -593,6 +608,16 @@ def test_custom_sql_is_matched_by_the_columns_its_sql_reads_not_its_output_names
     rows = mapping_rows(match)
     assert {row["source"]["table"] for row in rows} == {"SalesDW.sales.OrderLine", "SalesDW.ref.Store"}
     assert all(row["match"]["custom_sql"] is True for row in rows)
+
+
+def test_the_extracts_copy_of_custom_sql_output_names_is_not_matched(tmp_path):
+    ir = custom_sql_ir(tmp_path, connection_class="sqlserver", sql=T_SQL, extract_fields=("store", "net", "region"))
+
+    columns = datasource_columns(ir)
+
+    assert any(field["relation_name"] == "Extract" for field in ir["fields"])
+    assert set(columns["tables"]) == {"orderline", "store"}
+    assert set(columns["tables"]["store"]["columns"]) == {"StoreID", "Region"}
 
 
 def test_a_table_list_line_pairs_a_custom_sql_table_by_schema_and_table(tmp_path):

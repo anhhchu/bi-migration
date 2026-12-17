@@ -386,6 +386,17 @@ def _trace_columns(
         return [], "the query is too deeply nested to trace its columns"
     except (SqlglotError, KeyError, ValueError) as error:
         return [], f"columns not traced: {_first_line(error)}"
+    # Output names as the SQL writes them (qualify lowercases them in case-insensitive dialects): "AS store" stays
+    # store, never respelled after a table or column of that name (ref.Store).
+    own = {
+        projection.alias_or_name.casefold(): projection.alias_or_name
+        for projection in getattr(query, "selects", [])
+        if projection.alias_or_name
+    }
+
+    def output_name(output: str) -> str:
+        return own.get(output.casefold()) or spellings.get(output.casefold(), output)
+
     columns = []
     for projection in getattr(qualified, "selects", []):
         output = projection.alias_or_name
@@ -397,7 +408,7 @@ def _trace_columns(
         except RecursionError:
             return columns, "the query is too deeply nested to trace its columns"
         except (SqlglotError, KeyError, ValueError):
-            columns.append({"name": spellings.get(output.casefold(), output), "kind": "unknown", "reads": []})
+            columns.append({"name": output_name(output), "kind": "unknown", "reads": []})
             continue
         reads, seen = [], set()
         for step in node.walk():
@@ -409,7 +420,7 @@ def _trace_columns(
             if (table, column) not in seen and not table.split(".")[-1].startswith(TEMP_PREFIX):
                 seen.add((table, column))
                 reads.append({"table": table, "column": column})
-        name = spellings.get(output.casefold(), output)
+        name = output_name(output)
         expression = projection.unalias() if isinstance(projection, exp.Alias) else projection
         columns.append(
             {

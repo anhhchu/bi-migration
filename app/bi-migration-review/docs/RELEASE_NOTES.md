@@ -15,6 +15,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 - The App installs every package from the public npm registry. Before, two came from a Databricks-internal mirror, which can refuse them, and the App then failed to start.
 - A datasource file with no name of its own in Tableau is named after the file you uploaded, not after its database server.
 - For a datasource built on custom SQL, step 2 shows which table of the SQL each Databricks table stands for, and a Show the custom SQL toggle shows the SQL as it reads in Tableau, with the Initial SQL when the SQL reads temp tables it builds. When Databricks SQL read its tables in another workspace, step 2 says so.
+- A datasource built on custom SQL with an extract is no longer matched on the SQL's output names, which Tableau's extract repeats; only the columns the SQL reads from its tables count.
 - Genie Code builds a Metric View from custom SQL: it gets the SQL, the Initial SQL and its temp tables, and the Databricks tables chosen for each table the SQL reads, and writes the Metric View's source to return the SQL's columns under the SQL's names, translated to Databricks SQL when the SQL was written for another database.
 - In step 2, every group shows how sure Genie Code was of it and why it put the datasources together. A group Genie Code was less than 65% sure of is marked orange to check, instead of being split into datasources waiting for a group; move any datasource that belongs elsewhere.
 

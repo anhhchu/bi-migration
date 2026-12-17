@@ -223,10 +223,14 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
     """
     tables: dict[str, dict[str, Any]] = {}
     read_through_sql: set[str] = set()
-    servers = {
-        item.get("name"): (item.get("attributes") or {}).get("server") for item in datasource_ir.get("connections") or []
-    }
-    for relation in datasource_ir.get("relations") or []:
+    connections = {item.get("name"): item for item in datasource_ir.get("connections") or [] if item.get("name")}
+    servers = {name: (item.get("attributes") or {}).get("server") for name, item in connections.items()}
+    relations = datasource_ir.get("relations") or []
+    # Tableau's extract keeps a copy of the datasource's columns under their field names (relation Extract, read
+    # from no connection or the extract's). For custom SQL those are the SQL's output names, so they are left out.
+    reads_sql = any(_sql_tables(relation) for relation in relations)
+    extract_copies: set[str] = set()
+    for relation in relations:
         sql_tables = _sql_tables(relation, servers.get(relation.get("connection")))
         if sql_tables:
             read_through_sql.add(_relation_name(relation.get("name")))
@@ -239,6 +243,12 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         key = _relation_name(relation.get("name") or relation.get("table"))
         if not key:
             continue
+        connection_class = str((connections.get(relation.get("connection")) or {}).get("class") or "").casefold()
+        if reads_sql and relation.get("relation_type") == "table" and (
+            not relation.get("connection") or connection_class in {"hyper", "dataengine"}
+        ):
+            extract_copies.add(key)
+            continue
         entry = tables.setdefault(
             key, {"name": str(relation.get("name") or relation.get("table")), "columns": [], "schemas": []}
         )
@@ -249,7 +259,7 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         if field.get("kind") != "physical" or not field.get("remote_name"):
             continue
         key = _relation_name(field.get("relation_name"))
-        if key in read_through_sql:
+        if key in read_through_sql or key in extract_copies:
             continue  # An output name of custom SQL: its table columns are already listed.
         entry = tables.get(key) or (next(iter(tables.values())) if len(tables) == 1 else None)
         if entry is not None:

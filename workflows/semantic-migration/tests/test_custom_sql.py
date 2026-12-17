@@ -134,6 +134,15 @@ def test_tableau_escaping_is_undone_and_parameter_markers_become_their_default()
     assert markers == [{"marker": "<[Parameters].[Region]>", "parameter": "Region", "default_value": '"West"'}]
 
 
+def test_output_columns_keep_the_names_the_sql_gives_them():
+    read = read_query("SELECT s.Region AS region, s.StoreName AS store FROM ref.Store s", "tsql")
+
+    assert [(column["name"], column["reads"][0]["column"]) for column in read["columns"]] == [
+        ("region", "Region"),
+        ("store", "StoreName"),
+    ]
+
+
 def test_people_see_the_sql_as_tableaus_custom_sql_dialog_shows_it():
     raw = "SELECT a FROM t WHERE a >>= 2 AND c = <[Parameters].[Start Date]>"
     parameters = [{"parameter_id": "[Start Date]", "name": "Start Date", "default_value": "#2024-01-01#"}]

@@ -325,7 +325,18 @@ def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> 
         named_columns = _longest(line["rest"], columns)
         if not named_columns:
             continue
-        scope = [name for name in _named(line["rest"], names) if name["words"] not in {item["words"] for item in named_columns}]
+        # The column's own words name no datasource or table: "Usage Day" does not also name a table "usage".
+        words = re.findall(r"[a-z0-9]+", line["rest"].casefold())
+        column_spans = [
+            (start, start + len(wanted))
+            for wanted in {tuple(item["words"].split()) for item in named_columns}
+            for start in range(len(words) - len(wanted) + 1)
+            if tuple(words[start : start + len(wanted)]) == wanted
+        ]
+        scope = [
+            name for name in _named(line["rest"], names, inside=column_spans)
+            if name["words"] not in {item["words"] for item in named_columns}
+        ]
         datasource_scope = {name["datasource_id"] for name in scope if name["table"] is None}
         table_scope = {(name["datasource_id"], name["table"]) for name in scope if name["table"] is not None}
         for item in named_columns:
@@ -363,10 +374,13 @@ def _longest(text: str, columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-def _named(text: str, names: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _named(
+    text: str, names: list[dict[str, Any]], *, inside: list[tuple[int, int]] | None = None
+) -> list[dict[str, Any]]:
     """The Tableau names a line uses. A name inside a longer one on the line does not count on its own ("Returns" in
-    "Returns Tracker"), and a datasource named like a table counts as the table (a line "Returns: ..." means the
-    Returns tables, also when a file is called Returns.tdsx)."""
+    "Returns Tracker"), nor one inside the word spans ``inside`` (a column the line names), and a datasource named
+    like a table counts as the table (a line "Returns: ..." means the Returns tables, also when a file is called
+    Returns.tdsx)."""
     words = re.findall(r"[a-z0-9]+", text.casefold())
     spans = []
     for name in names:
@@ -375,6 +389,7 @@ def _named(text: str, names: list[dict[str, Any]]) -> list[dict[str, Any]]:
             (start, start + len(wanted), name)
             for start in range(len(words) - len(wanted) + 1)
             if words[start : start + len(wanted)] == wanted
+            and not any(low <= start and start + len(wanted) <= high for low, high in inside or [])
         )
     kept = [
         span

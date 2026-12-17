@@ -214,6 +214,20 @@ def test_a_datasource_or_tableau_table_on_the_line_narrows_a_renamed_column(tmp_
     ]
 
 
+def test_a_word_of_the_column_never_names_another_datasources_table(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    calendar = {"datasource_id": "ds-calendar", "datasource_name": "Calendar", "file_name": "Calendar.tds",
+                "tables": {"date": {"name": "Date", "columns": ["Date", "Holiday"], "schemas": []}}}
+    lines = "Sample - Superstore / Order Date: main.sales.orders.order_dt\n"
+    pairs = pair_columns(checked_with_columns(tmp_path, lines), [*COLUMN_DATASOURCES, calendar])
+
+    # "Date" inside "Order Date" is not the Calendar's table Date, which would narrow the pair to it.
+    assert [(pair["datasource_id"], pair["table"], pair["column"]) for pair in pairs] == [
+        ("ds-superstore", None, "Order Date"),
+    ]
+
+
 def test_renamed_columns_are_read_from_csv_and_yaml_too(tmp_path):
     from datasource_semantic_migration.table_list import pair_columns
 
