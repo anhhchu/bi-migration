@@ -50,6 +50,8 @@ For each datasource, the tables a line pairs with it come first. Otherwise the w
 
 **Custom SQL:** a datasource built on custom SQL is matched by the tables its SQL reads, with the columns it reads from each (also in joins and filters, and through temp tables its Initial SQL builds), under their names in those tables, not the SQL's output names. When the SQL is Databricks SQL, the tables it names are used as named, with no question in step 2, also when the Tableau connection pointed at another Databricks workspace (the match records that workspace). SQL for another database (SQL Server, Synapse, Snowflake, Postgres) names its own tables: pair them on a line by their full name, `schema.table`, or bare name (`sales.OrderLine: main.gold.fact_sales`), or list the schemas to search. A renamed-column line may use the field's name in Tableau (the SQL's output name).
 
+In step 2, each table of such a datasource says which table of the SQL it stands for (`fact_sales`, for `sales.OrderLine` in the custom SQL), and **Show the custom SQL** shows the SQL as it reads in Tableau's Custom SQL dialog, with the Initial SQL when the SQL reads temp tables it builds. When Databricks SQL read its tables in another workspace, step 2 says so next to the datasource: the same name here may hold different data. Genie Code gets the SQL, its dialect and parameters, the Initial SQL and its temp tables, the Databricks tables chosen for each table the SQL reads, and where each output column comes from. It writes the Metric View's source to return the same columns as the SQL, under the SQL's names, which the number check pairs with the extract.
+
 Each datasource gets one of these outcomes, shown in the grouping review:
 
 - **Named in the table list:** a line names its tables.

@@ -647,6 +647,80 @@ def test_databricks_sql_tables_are_used_without_a_question_and_another_workspace
     assert mapping["table_mappings"][0]["target"]["table"] == "system.billing.usage"
 
 
+ORDERS_SETUP = (
+    "IF OBJECT_ID('tempdb..#orders') IS NOT NULL DROP TABLE #orders\n"
+    "SELECT o.StoreID AS store_id, o.NetAmountUSD AS net INTO #orders FROM sales.OrderLine o"
+)
+
+
+def test_step_2_and_genie_code_get_the_custom_sql_and_the_tables_chosen_for_it(tmp_path):
+    import json
+
+    from datasource_semantic_migration.table_list import check_table_list, read_table_list
+    from datasource_semantic_migration.table_matching import genie_context, run_table_matching, table_match_summary
+
+    ir = custom_sql_ir(tmp_path, connection_class="sqlserver", sql="SELECT t.store_id, t.net FROM #orders t",
+                       initial_sql=ORDERS_SETUP)
+    catalog = FakeCatalog(table("main.gold", "fact_sales", "store_key", "amount"))
+    path = tmp_path / "tables.txt"
+    path.write_text("sales.OrderLine: main.gold.fact_sales\n", encoding="utf-8")
+    table_list = check_table_list(read_table_list([path]), table_exists=lambda name: name in catalog.tables,
+                                  schema_exists=lambda name: False)
+    mapping, evidence = run_table_matching(datasource_irs=[ir], table_list=table_list,
+                                           mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+                                           catalog=catalog)
+    (tmp_path / "table-matching").mkdir()
+    (tmp_path / "table-matching" / "matches.json").write_text(json.dumps(evidence), encoding="utf-8")
+
+    summary = table_match_summary(tmp_path)[0]
+    assert summary["custom_sql"] == [
+        {"relation": "Custom SQL Query", "dialect": "tsql", "sql": "SELECT t.store_id, t.net FROM #orders t"}
+    ]
+    # The Initial SQL is shown because the custom SQL reads a temp table it builds.
+    assert summary["initial_sql"] == [ORDERS_SETUP]
+    assert summary["tables"][0]["tableau_table"] == "SalesDW.sales.OrderLine"
+    assert summary["tables"][0]["custom_sql"] == {"relation": "Custom SQL Query", "case": "B", "through_temp_table": True}
+
+    context = genie_context(tmp_path, ["ds-sql"], datasource_irs=[ir], mapping=mapping)
+    [entry] = context["custom_sql"]
+    assert (entry["datasource"], entry["dialect"], entry["readable"]) == ("Store Sales", "tsql", True)
+    assert entry["initial_sql"] == ORDERS_SETUP
+    assert entry["tables"] == [
+        {"table": "SalesDW.sales.OrderLine", "databricks_tables": ["main.gold.fact_sales"], "through_temp_table": True}
+    ]
+    assert entry["temp_tables"][0]["tables"] == ["SalesDW.sales.OrderLine"]
+    assert {column["name"] for column in entry["columns"]} == {"store_id", "net"}
+    assert "other_workspace" not in entry
+    # Without the Datasource IRs (or for a datasource without custom SQL) the profile has no custom_sql.
+    assert "custom_sql" not in genie_context(tmp_path, ["ds-sql"])
+
+
+def test_genie_code_is_told_when_databricks_sql_read_another_workspace(tmp_path):
+    import json
+
+    from datasource_semantic_migration.table_matching import genie_context, run_table_matching, table_match_summary
+
+    sql = "SELECT u.usage_date AS day, SUM(u.usage_quantity) AS qty FROM billing.usage u GROUP BY u.usage_date"
+    ir = custom_sql_ir(tmp_path, connection_class="databricks", sql=sql, dbname="system",
+                       server="other-workspace.cloud.databricks.com")
+    mapping, evidence = run_table_matching(
+        datasource_irs=[ir], table_list={"lines": [], "schemas": [], "tables": [], "ignored": [], "notes": []},
+        mapping={"version": "1.0", "table_mappings": [], "relationships": []},
+        catalog=FakeCatalog(table("system.billing", "usage", "usage_date", "usage_quantity")),
+        workspace_host="this-workspace.cloud.databricks.com",
+    )
+    (tmp_path / "table-matching").mkdir()
+    (tmp_path / "table-matching" / "matches.json").write_text(json.dumps(evidence), encoding="utf-8")
+
+    [entry] = genie_context(tmp_path, ["ds-sql"], datasource_irs=[ir], mapping=mapping)["custom_sql"]
+    summary = table_match_summary(tmp_path)[0]
+
+    assert entry["case"] == "A"
+    assert entry["tables"][0]["databricks_tables"] == ["system.billing.usage"]
+    assert entry["other_workspace"] == summary["other_workspace"] == ["other-workspace.cloud.databricks.com"]
+    assert "initial_sql" not in summary
+
+
 def test_a_mapping_row_with_a_schema_pairs_only_with_that_schemas_table(tmp_path):
     from datasource_semantic_migration.semantic_groups import _mapping_targets
 

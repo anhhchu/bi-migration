@@ -7,9 +7,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
 import { AlertCircle, CheckCircle2, CircleX, ExternalLink, Play } from 'lucide-react';
+import { sqlOrigin } from './lib/custom-sql';
 import { usePersistentState } from './lib/persistent-state';
 import { shortReason } from './lib/short-reason';
 import { useJson } from './lib/use-json';
+import { SqlBlock } from './SqlBlock';
 
 export type TableEvidence = {
   table: string;
@@ -18,10 +20,12 @@ export type TableEvidence = {
   found_columns?: string[];
   paired_columns?: Record<string, string>;
   tableau_table?: string;
+  custom_sql?: { relation?: string | null; case?: string | null; through_temp_table?: boolean | null };
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;
   key?: string[];
 };
+export type CustomSql = { relation?: string | null; dialect?: string | null; sql: string; reason?: string };
 export type ChoiceState = 'ready' | 'confirm' | 'missing' | 'left_out' | 'unplaced';
 export type DatasourceChoice = {
   datasourceId: string;
@@ -42,6 +46,9 @@ export type DatasourceChoice = {
   proposedGroup: string | null;
   placeReason?: string;
   suggestedGroup?: string;
+  customSql: CustomSql[];
+  initialSql: string[];
+  otherWorkspace: string[];
 };
 export type GroupChoices = {
   groupId: string;
@@ -126,8 +133,9 @@ function TableChip({ table, evidence }: { table: string; evidence?: TableEvidenc
     evidence?.versioned?.current_rows ? `versioned · current rows: ${evidence.versioned.current_rows}` : null,
     evidence?.key?.length ? `key: ${evidence.key.join(', ')}` : null,
   ].filter(Boolean);
+  const origin = sqlOrigin(evidence);
   return (
-    <span className="table-chip" title={[table, ...notes].join('\n')}>
+    <span className="table-chip" title={[table, origin, ...notes].filter(Boolean).join('\n')}>
       {shortName(table)}
       {notes.length ? <small>{notes.join(' · ')}</small> : null}
     </span>
@@ -184,9 +192,11 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
         const shown = columns?.map((column) =>
           paired[column] ? `${column} (as ${paired[column]}, from your list)` : column
         );
+        const origin = sqlOrigin(evidence.get(table));
         return (
           <p key={table}>
-            <strong title={table}>{shortName(table)}</strong>{' '}
+            <strong title={table}>{shortName(table)}</strong>
+            {origin ? ` (${origin})` : ''}{' '}
             {shown
               ? shown.length
                 ? `has ${shown.join(', ')}`
@@ -209,6 +219,26 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
           </p>
         )
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Each custom SQL relation as it reads in Tableau's Custom SQL dialog, read-only, and the Initial SQL that builds the
+ * temp tables it reads.
+ */
+function CustomSqlDetail({ item }: { item: DatasourceChoice }) {
+  return (
+    <div className="custom-sql-detail">
+      {item.customSql.map((sql) => (
+        <div key={`${sql.relation ?? ''}\n${sql.sql}`}>
+          <SqlBlock sql={sql.sql} label={sql.relation || 'Custom SQL'} />
+          {sql.reason ? <p>Its tables could not be read: {sql.reason}.</p> : null}
+        </div>
+      ))}
+      {item.initialSql.map((sql) => (
+        <SqlBlock key={sql} sql={sql} label="Initial SQL: builds the temp tables the custom SQL reads" />
+      ))}
     </div>
   );
 }
@@ -527,6 +557,7 @@ function TableQuestion({
                         <i style={{ width: `${Math.min(100, share)}%` }} />
                       </span>
                       {table.columns} of {item.columnCount} columns
+                      {sqlOrigin(table) ? ` · ${sqlOrigin(table)}` : ''}
                       {table.table_type === 'VIEW' ? ' · a view' : ''}
                       {table.versioned?.current_rows
                         ? ` · versioned (current rows: ${table.versioned.current_rows})`
@@ -632,6 +663,7 @@ function DatasourceRow({
   const [changing, setChanging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [showColumns, setShowColumns] = useState(false);
+  const [showSql, setShowSql] = useState(false);
   const open = editable && (item.state === 'confirm' || item.state === 'missing');
   const evidence = new Map(
     [...item.candidates, ...item.proposed].map((table) => [
@@ -683,6 +715,16 @@ function DatasourceRow({
             {foundCount} of {item.columnCount} columns found
           </button>
         ) : null}
+        {item.customSql.length ? (
+          <button
+            type="button"
+            className="table-question__link"
+            aria-expanded={showSql}
+            onClick={() => setShowSql(!showSql)}
+          >
+            {showSql ? 'Hide the custom SQL' : 'Show the custom SQL'}
+          </button>
+        ) : null}
         {editable && !changing && !moving ? (
           <span className="choice-row__actions">
             {item.moved ? (
@@ -722,7 +764,14 @@ function DatasourceRow({
           </span>
         ) : null}
       </div>
+      {item.otherWorkspace.length && item.state !== 'left_out' ? (
+        <p className="choice-row__note">
+          <AlertCircle aria-hidden="true" /> The custom SQL read these tables in another workspace (
+          {item.otherWorkspace.join(', ')}). The same name here may hold different data.
+        </p>
+      ) : null}
       {showColumns ? <ColumnsDetail item={item} evidence={evidence} /> : null}
+      {showSql ? <CustomSqlDetail item={item} /> : null}
       {moving ? (
         <div className="table-question">
           <h4>Which group does {item.name} belong to?</h4>

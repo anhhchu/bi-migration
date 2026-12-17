@@ -3958,6 +3958,44 @@ button,
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* A datasource's custom SQL as Tableau shows it, read-only, under its row. */
+.custom-sql-detail {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 13px;
+}
+
+.custom-sql-detail p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+}
+
+.custom-sql-detail .sql-block {
+  background: var(--background);
+}
+
+/* Information on a datasource row that needs no answer, such as custom SQL read in another workspace. */
+.choice-row__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: color-mix(in srgb, var(--db-warning) 73%, var(--shade-base));
+  font-size: 13px;
+}
+
+.choice-row__note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+
 .table-choice {
   flex-wrap: wrap;
 }

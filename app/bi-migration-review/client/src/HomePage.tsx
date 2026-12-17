@@ -43,7 +43,7 @@ const STEPS = [
   ],
   [
     'Approve',
-    'Check each group’s datasources and Databricks tables, then approve. Each group gets a Metric View, checked and repaired automatically.',
+    'Check each group’s datasources and Databricks tables, then approve. For a datasource built on custom SQL, each table says which table of the SQL it stands for, and Show the custom SQL shows the SQL as it reads in Tableau. Each group gets a Metric View, checked and repaired automatically. From custom SQL, Genie Code writes the Metric View’s source as that SQL over the chosen tables, translated to Databricks SQL when it was written for another database, and keeps the SQL’s column names so the number check can compare them with the extract.',
   ],
   [
     'Review',

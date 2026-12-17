@@ -26,10 +26,15 @@ export type TableEvidence = {
   // Of those, the renamed columns the table list pairs: Tableau column -> Databricks column.
   paired_columns?: Record<string, string>;
   tableau_table?: string;
+  // A table custom SQL reads: which relation reads it (tableau_table is the name the SQL uses), case A (Databricks
+  // SQL, named in the SQL) or B, and whether it is read through a temp table the Initial SQL builds.
+  custom_sql?: { relation?: string | null; case?: string | null; through_temp_table?: boolean | null };
   table_type?: string | null;
   versioned?: { current_rows?: string } | null;
   key?: string[];
 };
+/** A custom SQL relation as Tableau's Custom SQL dialog shows it; reason: why its tables could not be read. */
+export type CustomSql = { relation?: string | null; dialect?: string | null; sql: string; reason?: string };
 export type TableMatch = {
   datasource_id: string;
   datasource_name: string;
@@ -43,6 +48,11 @@ export type TableMatch = {
   candidates?: TableEvidence[];
   detailed_mapping_tables?: string[];
   reason?: string;
+  custom_sql?: CustomSql[];
+  // The Initial SQL that builds the temp tables its custom SQL reads, each once.
+  initial_sql?: string[];
+  // Databricks SQL that read its tables in another workspace: those workspaces' hosts.
+  other_workspace?: string[];
 };
 export type TableDecision = { tables?: string[]; left_out?: boolean; decided_by?: string; decided_at?: string };
 // A datasource placed in another group (a group key: its Propose folder name, or new-… for a group made here).
@@ -100,6 +110,10 @@ export type DatasourceChoice = {
   // Not in a group yet: why, and the group Genie Code meant, when there is one.
   placeReason?: string;
   suggestedGroup?: string;
+  // Built on custom SQL: each relation's SQL, the Initial SQL behind its temp tables, and other workspaces read.
+  customSql: CustomSql[];
+  initialSql: string[];
+  otherWorkspace: string[];
 };
 export type GroupChoices = {
   groupId: string;
@@ -404,6 +418,9 @@ function datasourceChoice(
     state: choiceState(match, decision),
     moved: Boolean(decisions.placements?.[match.datasource_id]),
     proposedGroup,
+    customSql: match.custom_sql ?? [],
+    initialSql: match.initial_sql ?? [],
+    otherWorkspace: match.other_workspace ?? [],
   };
 }
 

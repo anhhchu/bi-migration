@@ -140,6 +140,8 @@ def read_relation_sql(
         "dialect": dialect or "generic",
         "case": case,
         "sql": shown,
+        # As Tableau's Custom SQL dialog shows it, for people (step 2): parameters as <Parameters.Start Date>.
+        "dialog_sql": PARAMETER_MARKER.sub(lambda match: f"<Parameters.{match.group(1)}>", shown),
         "parameters": markers,
         "initial_sql": initial_sql or None,
         "initial_sql_errors": setup_cache[key].errors,

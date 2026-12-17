@@ -720,6 +720,11 @@ def run_table_matching(
         ]
         if other_workspaces:
             match["other_workspace"] = sorted(other_workspaces)
+        shown, initial_sql = custom_sql_shown(ir)
+        if shown:
+            match["custom_sql"] = shown
+        if initial_sql:
+            match["initial_sql"] = initial_sql
         match["detailed_mapping_tables"] = sorted(mapped)
         rows.extend(row for row in mapping_rows(match) if _relation_name(row["source"]["table"]) not in mapped)
         matches.append(match)
@@ -737,6 +742,93 @@ def run_table_matching(
         "user_notes": table_list_notes(table_list),
     }
     return {**mapping, "table_mappings": [*mapping.get("table_mappings", []), *rows]}, evidence
+
+
+def _custom_sql_relations(datasource_ir: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    return [
+        (relation, relation.get("custom_sql_read") or {})
+        for relation in datasource_ir.get("relations") or []
+        if relation.get("relation_type") == "text" and relation.get("custom_sql")
+    ]
+
+
+def custom_sql_shown(datasource_ir: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Each custom SQL relation as Tableau's Custom SQL dialog shows it, for step 2: ``[{relation, dialect, sql}]``,
+    with ``reason`` when its tables could not be read; and the Initial SQL of the connections whose custom SQL reads
+    temp tables that Initial SQL builds, each once."""
+    shown, initial_sql = [], []
+    for relation, read in _custom_sql_relations(datasource_ir):
+        shown.append(
+            {
+                "relation": relation.get("name"),
+                "dialect": read.get("dialect"),
+                "sql": read.get("dialog_sql") or read.get("sql") or relation["custom_sql"],
+                **({"reason": read["error"]} if not read.get("readable") and read.get("error") else {}),
+            }
+        )
+        if read.get("temp_tables") and read.get("initial_sql") and read["initial_sql"] not in initial_sql:
+            initial_sql.append(read["initial_sql"])
+    return shown, initial_sql
+
+
+def _same_table(left: str | None, right: str | None) -> bool:
+    """Whether two names written for one table name it: the full name, or else the bare name, without case."""
+    def plain(name: str | None) -> str:
+        return ".".join(part.strip("[]`\"") for part in str(name or "").split(".")).casefold()
+
+    return plain(left) == plain(right) or _relation_name(left) == _relation_name(right)
+
+
+def custom_sql_context(datasource_irs: list[dict[str, Any]], mapping: dict[str, Any] | None,
+                       other_workspaces: dict[str, list[str]] | None = None) -> list[dict[str, Any]]:
+    """What Genie Code needs to write a Metric View source from custom SQL (CUSTOM-SQL-PLAN section 7), one entry per
+    relation: the SQL as Tableau runs it, its dialect and parameters, the connection's Initial SQL and the temp tables
+    it builds, each table the SQL reads with the Databricks tables the group's mapping chose for it, and where each
+    output column comes from."""
+    rows = list((mapping or {}).get("table_mappings") or [])
+    entries = []
+    for ir in datasource_irs:
+        name = str(ir.get("datasource_name") or "")
+        mine = [
+            row for row in rows
+            if not row.get("source", {}).get("datasource")
+            or re.sub(r"\s+", " ", str(row["source"]["datasource"])).strip().casefold() == name.strip().casefold()
+        ]
+        for relation, read in _custom_sql_relations(ir):
+            via_temp = {table for temp in read.get("temp_tables") or [] for table in temp.get("tables") or []}
+
+            def chosen(table: str | None) -> list[str]:
+                exact = [row for row in mine if _same_table(row["source"].get("table"), table)]
+                return sorted({row["target"]["table"] for row in exact})
+
+            entry = {
+                "datasource": name,
+                "relation": relation.get("name"),
+                "dialect": read.get("dialect"),
+                "case": read.get("case"),
+                "sql": read.get("sql") or relation["custom_sql"],
+                "parameters": read.get("parameters") or [],
+                "initial_sql": read.get("initial_sql"),
+                "temp_tables": [
+                    {key: temp[key] for key in ("name", "statement", "tables") if key in temp}
+                    for temp in read.get("temp_tables") or []
+                ],
+                "variable_tables": read.get("variable_tables") or [],
+                "tables": [
+                    {"table": table, "databricks_tables": chosen(table), "through_temp_table": table in via_temp}
+                    for table in read.get("tables") or []
+                ],
+                "columns": read.get("columns") or [],
+                "readable": bool(read.get("readable")),
+                "error": read.get("error"),
+            }
+            # A detailed mapping may name the relation itself ("Custom SQL Query" or the author's label).
+            if relation_tables := chosen(relation.get("name")):
+                entry["databricks_tables"] = relation_tables
+            if hosts := (other_workspaces or {}).get(ir.get("datasource_id")):
+                entry["other_workspace"] = hosts
+            entries.append(entry)
+    return entries
 
 
 def _host(value: str | None) -> str:
@@ -813,6 +905,17 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
                     "columns": len(table.get("columns") or []),
                     "found_columns": list(table.get("columns") or []),
                     **{key: table[key] for key in ("versioned", "key", "paired_columns") if table.get(key)},
+                    # A table custom SQL reads: the name the SQL uses for it, and which relation reads it.
+                    **(
+                        {
+                            "tableau_table": table.get("tableau_table"),
+                            "custom_sql": {
+                                key: table["custom_sql"].get(key) for key in ("relation", "case", "through_temp_table")
+                            },
+                        }
+                        if table.get("custom_sql")
+                        else {}
+                    ),
                 }
                 for table in match["tables"]
             ],
@@ -820,6 +923,7 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
             "candidates": match.get("candidates") or [],
             "detailed_mapping_tables": match.get("detailed_mapping_tables") or [],
             "reason": match.get("reason"),
+            **{key: match[key] for key in ("custom_sql", "initial_sql", "other_workspace") if match.get(key)},
         }
         for match in evidence.get("datasources") or []
     ]
@@ -827,18 +931,31 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
                                            str(item["datasource_name"]).casefold()))
 
 
-def genie_context(internal_root: str | Path, datasource_ids: list[str]) -> dict[str, Any]:
-    """What table matching tells Genie Code about a group: hints from the matches of its datasources, and the
-    table list's text as the user's notes. Hints are not a mapping; Genie Code may ignore them."""
-    path = Path(internal_root) / MATCHES_FILE
-    if not path.is_file():
-        return {"matching_hints": [], "user_notes": ""}
+def genie_context(
+    internal_root: str | Path,
+    datasource_ids: list[str],
+    *,
+    datasource_irs: list[dict[str, Any]] = (),
+    mapping: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What table matching tells Genie Code about a group: hints from the matches of its datasources, the table
+    list's text as the user's notes, and, when a datasource is built on custom SQL, ``custom_sql``
+    (``custom_sql_context``, with the group's ``mapping``). Hints are not a mapping; Genie Code may ignore them."""
     import json
 
-    evidence = json.loads(path.read_text(encoding="utf-8"))
+    path = Path(internal_root) / MATCHES_FILE
+    evidence = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     wanted = set(datasource_ids)
     hints: list[str] = []
+    other_workspaces: dict[str, list[str]] = {}
     for match in evidence.get("datasources") or []:
         if match["datasource_id"] in wanted:
             hints.extend(hint for hint in candidate_hints(match) if hint not in hints)
-    return {"matching_hints": hints, "user_notes": evidence.get("user_notes") or ""}
+            if match.get("other_workspace"):
+                other_workspaces[match["datasource_id"]] = match["other_workspace"]
+    context: dict[str, Any] = {"matching_hints": hints, "user_notes": evidence.get("user_notes") or ""}
+    if custom_sql := custom_sql_context(
+        [ir for ir in datasource_irs if ir.get("datasource_id") in wanted], mapping, other_workspaces
+    ):
+        context["custom_sql"] = custom_sql
+    return context

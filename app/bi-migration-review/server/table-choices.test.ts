@@ -190,6 +190,41 @@ describe('column detail', () => {
   });
 });
 
+describe('custom SQL', () => {
+  it('shows each datasource its custom SQL, the Initial SQL behind its temp tables, and other workspaces', () => {
+    const sqlMatch: TableMatch = {
+      datasource_id: 'ds-orders',
+      datasource_name: 'Orders',
+      outcome: 'given',
+      tables: [
+        {
+          table: 'system.billing.usage',
+          how: 'named_in_sql',
+          tableau_table: 'system.billing.usage',
+          custom_sql: { relation: 'Custom SQL Query', case: 'A', through_temp_table: false },
+        },
+      ],
+      custom_sql: [{ relation: 'Custom SQL Query', dialect: 'databricks', sql: 'SELECT * FROM system.billing.usage' }],
+      initial_sql: ['SET a = 1'],
+      other_workspace: ['other.cloud.databricks.com'],
+    };
+
+    const view = buildTableChoices({ groups, matches: [sqlMatch], decisions: parseTableDecisions(null) });
+    const orders = view.groups.find((group) => group.displayName === 'Sales')?.datasources[0];
+
+    expect(orders).toMatchObject({
+      state: 'ready',
+      customSql: sqlMatch.custom_sql,
+      initialSql: ['SET a = 1'],
+      otherWorkspace: ['other.cloud.databricks.com'],
+    });
+    expect(orders?.proposed[0].custom_sql?.relation).toBe('Custom SQL Query');
+    // A datasource without custom SQL has none of it.
+    const plain = buildTableChoices({ groups, matches, decisions: parseTableDecisions(null) });
+    expect(plain.groups.flatMap((group) => group.datasources).every((item) => !item.customSql.length)).toBe(true);
+  });
+});
+
 describe('group answers', () => {
   it('leaves out a whole group and brings it back without losing chosen tables', () => {
     const chosen = withTableChoice(

@@ -134,6 +134,16 @@ def test_tableau_escaping_is_undone_and_parameter_markers_become_their_default()
     assert markers == [{"marker": "<[Parameters].[Region]>", "parameter": "Region", "default_value": '"West"'}]
 
 
+def test_people_see_the_sql_as_tableaus_custom_sql_dialog_shows_it():
+    raw = "SELECT a FROM t WHERE a >>= 2 AND c = <[Parameters].[Start Date]>"
+    parameters = [{"parameter_id": "[Start Date]", "name": "Start Date", "default_value": "#2024-01-01#"}]
+
+    read = read_relation_sql({"name": "Orders", "custom_sql": raw}, {"class": "sqlserver"}, parameters, {})
+
+    assert read["sql"] == "SELECT a FROM t WHERE a >= 2 AND c = <[Parameters].[Start Date]>"
+    assert read["dialog_sql"] == "SELECT a FROM t WHERE a >= 2 AND c = <Parameters.Start Date>"
+
+
 def test_connection_class_gives_the_dialect_and_case():
     assert dialect_for({"class": "azure_sql_dw"}) == ("tsql", "B")
     assert dialect_for({"class": "azure_sqldb"}) == ("tsql", "B")

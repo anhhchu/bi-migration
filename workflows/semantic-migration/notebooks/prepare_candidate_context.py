@@ -202,6 +202,13 @@ if mapping_changed:
     # The worked-out grain goes into the group mapping (grain_source: data), where the build and the report read it.
     Path(group_manifest["mapping_path"]).write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
 
+group_members = group_manifest["datasources"] + group_manifest.get("supporting_datasources", [])
+# Custom SQL: the SQL, its Initial SQL and temp tables, and the tables this mapping chose for it (target profile).
+datasource_irs = [
+    json.loads(Path(item["datasource_ir_path"]).read_text(encoding="utf-8"))
+    for item in group_members
+    if item.get("datasource_ir_path") and Path(item["datasource_ir_path"]).is_file()
+]
 relationship_profiles = [profile_relationship(relationship) for relationship in mapping.get("relationships", [])]
 profile_status = "READY"
 if any(item["missing_business_keys"] for item in target_profiles) or any(
@@ -217,10 +224,12 @@ profile = {
     "targets": target_profiles,
     "relationships": relationship_profiles,
     "status": profile_status,
-    # Table matching's hints (columns found by name, versioned tables) and the user's table list text.
+    # Table matching's hints (columns found by name, versioned tables), the user's table list text, and custom SQL.
     **genie_context(
         groups_index_path.parent,
-        [item["datasource_id"] for item in group_manifest["datasources"] + group_manifest.get("supporting_datasources", [])],
+        [item["datasource_id"] for item in group_members],
+        datasource_irs=datasource_irs,
+        mapping=mapping,
     ),
 }
 profile_path = write_json_artifact(profile, group_internal_path / "target-profile.json")
