@@ -316,6 +316,9 @@ def _parse(text: str, suffix: str) -> tuple[Any, dict[Any, Any]]:
             lines[("key", key)] = key_node.start_mark.line + 1
             if isinstance(value_node, yaml.SequenceNode):
                 lines[key] = [item.start_mark.line + 1 for item in value_node.value]
+            elif isinstance(value_node, yaml.MappingNode):
+                for entry_node, _ in value_node.value:
+                    lines[("key", key, getattr(entry_node, "value", None))] = entry_node.start_mark.line + 1
     return document, lines
 
 

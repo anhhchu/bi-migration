@@ -228,6 +228,66 @@ def test_a_word_of_the_column_never_names_another_datasources_table(tmp_path):
     ]
 
 
+def test_the_guides_example_with_headings_is_read_part_by_part(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    text = (
+        "# 1. Where to search: Databricks schemas or tables\n"
+        "main.sales\n"
+        "# no longer used: main.finance\n"
+        "\n"
+        "# 2. Optional: the tables a Tableau datasource or table reads\n"
+        "Sample - Superstore: main.sales.orders, main.sales.customers\n"
+        "\n"
+        "# 3. Optional: renamed columns, the Tableau column, then its Databricks column\n"
+        "Sales: main.sales.orders.net_amount_usd\n"
+        "Orders.Order Date: main.sales.orders.order_dt\n"
+    )
+    result = checked_with_columns(tmp_path, text)
+
+    # A line starting with # is a heading or a comment: its names are never read, but it stays in the notes.
+    assert result["schemas"] == ["main.sales"]
+    assert "# 3. Optional: renamed columns" in table_list_notes(result)
+    assert [(pair["datasource_id"], pair["tables"]) for pair in pair_table_list(result, tableau_names(DATASOURCES))] == [
+        ("ds-superstore", ["main.sales.orders", "main.sales.customers"]),
+    ]
+    assert [(pair["datasource_id"], pair["table"], pair["column"]) for pair in pair_columns(result, COLUMN_DATASOURCES)] == [
+        ("ds-superstore", None, "Sales"),
+        ("ds-finance", None, "Sales"),
+        ("ds-superstore", "Orders", "Order Date"),
+    ]
+
+
+def test_yaml_sections_are_read_entry_by_entry(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    text = (
+        "search:\n"
+        "  - main.sales\n"
+        "datasources:\n"
+        "  Sample - Superstore: [main.sales.orders, main.sales.customers]\n"
+        "  Returns: main.sales.order_returns\n"
+        "renamed_columns:\n"
+        "  Sales: main.sales.orders.net_amount_usd\n"
+        "  Orders.Order Date: main.sales.orders.order_dt\n"
+    )
+    result = checked_with_columns(tmp_path, text, name="databricks-tables.yaml")
+    pairs = pair_table_list(result, tableau_names(DATASOURCES))
+    columns = pair_columns(result, COLUMN_DATASOURCES)
+
+    # Each datasource gets only its own tables, and each renamed column is its own pair.
+    assert [(pair["datasource_id"], pair["table"], pair["tables"], pair["where"]) for pair in pairs] == [
+        ("ds-superstore", None, ["main.sales.orders", "main.sales.customers"], "line 4"),
+        ("ds-returns", "Returns", ["main.sales.order_returns"], "line 5"),
+        ("ds-superstore", "Returns", ["main.sales.order_returns"], "line 5"),
+    ]
+    assert [(pair["column"], pair["target_column"], pair["where"]) for pair in columns] == [
+        ("Sales", "net_amount_usd", "line 7"),
+        ("Sales", "net_amount_usd", "line 7"),
+        ("Order Date", "order_dt", "line 8"),
+    ]
+
+
 def test_renamed_columns_are_read_from_csv_and_yaml_too(tmp_path):
     from datasource_semantic_migration.table_list import pair_columns
 

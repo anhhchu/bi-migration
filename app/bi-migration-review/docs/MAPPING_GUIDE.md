@@ -4,43 +4,59 @@ A migration needs your Tableau files and one short **table list**: a file that n
 
 ## The table list
 
-Put a `.txt`, `.csv`, `.yaml`, `.yml`, or `.json` file in the migration's `mappings/` folder (the Upload page does this for you). The file name does not matter, and several files are read together. Any wording works:
+Put a `.txt`, `.csv`, `.yaml`, `.yml`, or `.json` file in the migration's `mappings/` folder (the Upload page does this for you). The file name does not matter, and several files are read together.
+
+A table list has up to three parts. Only the first is needed, and the headings are optional:
 
 ```text
+# 1. Where to search: Databricks schemas or tables
 main.sales
+main.finance.general_ledger
+
+# 2. Optional: the tables a Tableau datasource or table reads
 Superstore: main.sales.orders, main.sales.customers
 Returns: main.sales.order_returns
+
+# 3. Optional: renamed columns, the Tableau column, then its Databricks column
+Sales: main.sales.orders.net_amount_usd
+Orders.Order Date: main.sales.orders.order_dt
 ```
 
-- **A line with only Databricks names says where to search:** a schema (`main.sales`, `main.finance.*`) or a table (`main.sales.orders`). Backticks are fine (`` `main`.`sales-eu`.orders ``).
-- **A line that also names a Tableau datasource or table says that it reads those tables.** Use the datasource's name, its file's name, or a table's name, with any separator or wording: `:`, `->`, `=`, "uses", "is in".
-- **A datasource and one of its tables on a line** pair that table only: `Superstore Returns: main.sales.order_returns`.
-- **Anything else you write is passed to Genie Code as your notes**, for example "use only current rows" or "amounts are in cents".
+Each line is read on its own, by what is on it; the headings and the order of the lines do not matter:
+
+| A line with | Means | Example |
+|---|---|---|
+| Only Databricks schemas or tables | Search these for each datasource's tables | `main.sales` |
+| A Tableau datasource or table, and Databricks tables | It reads these tables | `Superstore: main.sales.orders` |
+| A Tableau column, and one Databricks column | The Tableau column is this column, under another name | `Sales: main.sales.orders.net_amount_usd` |
+| `#` at the start | A heading or a comment: never read for names | `# 1. Where to search` |
+| No Databricks name | A note for Genie Code | `amounts are in cents` |
+
+- **Databricks names** are full names: `catalog.schema` (or `catalog.schema.*`) for a schema, `catalog.schema.table` for a table, and `catalog.schema.table.column` for a column. Backticks are fine (`` `main`.`sales-eu`.orders ``).
+- **Tableau names** are a datasource's name, its file's name, or a table's name, with any separator or wording: `:`, `->`, `=`, "uses", "is in". A datasource and one of its tables on a line pair that table only: `Superstore Returns: main.sales.order_returns`.
+- **Notes** are passed to Genie Code as your own words, for example "use only current rows" or "amounts are in cents".
 
 A name is used only if it exists in Unity Catalog and the Job may read it. Names that do not (a typo, `orders.csv`) are left out and listed, with their file and line, in step 2 and in the grouping review. The workflow's own schemas (the candidate Metric Views and the staging copies of Tableau extracts) are never searched. A schema search proposes tables only, never views or Metric Views: copies of Tableau extracts are often kept as views. To use a view, name it on its own line.
 
-YAML and JSON are read item by item, so this works too:
+The same table list in YAML; JSON works the same way. The section names are for people, like the headings above: each entry under a section is read as one line.
 
 ```yaml
-search: [main.sales, main.finance]
-Superstore:
-  - main.sales.orders
-  - main.sales.customers
+search:
+  - main.sales
+  - main.finance.general_ledger
+datasources:
+  Superstore: [main.sales.orders, main.sales.customers]
+  Returns: main.sales.order_returns
+renamed_columns:
+  Sales: main.sales.orders.net_amount_usd
+  Orders.Order Date: main.sales.orders.order_dt
 ```
 
 ## Renamed columns (optional)
 
-When a Databricks column has a name that does not say which Tableau column it holds, put the pair on a line: the Tableau column, then the Databricks column's full name (`catalog.schema.table.column`). Any separator works, and the line can sit in the same file as the schemas and tables:
+Part 3 of the table list. Add a line when a Databricks column's name does not say which Tableau column it holds (`Sales` kept as `net_amount_usd`), so that table matching would not find it by name. Write the Tableau column first, then the Databricks column's full name, `catalog.schema.table.column`; any separator works.
 
-```text
-main.sales
-Sales: main.sales.orders.net_amount_usd
-Profit -> main.sales.orders.margin_usd
-Orders.Order Date: main.sales.orders.order_dt
-Superstore / Ship Mode: main.sales.orders.delivery_class
-```
-
-A pair holds for every datasource with that Tableau column; name the datasource or the Tableau table on the line (`Orders.Order Date`, `Superstore / Ship Mode`) when the column name is common. A CSV row (`Sales,main.sales.orders.net_amount_usd`) or a YAML item (`Sales: main.sales.orders.net_amount_usd`) works the same way. The column must exist in that table; a pair that does not is left out and listed, like any other name.
+A line holds for every datasource with that Tableau column. When the column name is common, put the Tableau table or the datasource in front of it: `Orders.Order Date` (the table Orders), `Superstore / Ship Mode` (the datasource Superstore). A CSV row works the same way (`Sales,main.sales.orders.net_amount_usd`). The column must exist in that table; a line naming one that does not is left out and listed, like any other name.
 
 A pair does three things: its table is searched like a listed table, table matching counts the Tableau column as found in it, and when that table is used, the pair goes on the datasource's mapping row. Genie Code then reads that Tableau column from exactly that Databricks column, and the number check pairs the extract's column with it. Step 2 shows the pair next to the table, as `Sales (as net_amount_usd, from your list)`.
 

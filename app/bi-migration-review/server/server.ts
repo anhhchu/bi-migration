@@ -138,6 +138,8 @@ const migrationNameSchema = z
   )
   .refine(Boolean, 'Enter a migration name using letters or numbers.');
 const uploadExtensions = new Set(['.twb', '.twbx', '.tds', '.tdsx', '.txt', '.csv', '.json', '.yaml', '.yml', '.md']);
+// Text files the Upload page can open: table lists (.txt too) and other mapping evidence.
+const previewExtensions = new Set(['.txt', '.csv', '.json', '.yaml', '.yml', '.md']);
 const migrationModeSchema = z.enum(['semantic_model', 'dashboard']);
 const absoluteVolumePathSchema = z
   .string()
@@ -2094,7 +2096,7 @@ await createApp({
       app.get('/api/uploads/:fileName/content', async (request, response) => {
         const fileName = request.params.fileName;
         const extension = path.extname(fileName).toLowerCase();
-        if (path.basename(fileName) !== fileName || !['.csv', '.json', '.yaml', '.yml', '.md'].includes(extension)) {
+        if (path.basename(fileName) !== fileName || !previewExtensions.has(extension)) {
           response.status(400).json({ error: 'Only uploaded mapping evidence can be previewed.' });
           return;
         }

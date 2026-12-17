@@ -1428,12 +1428,16 @@ function TableListExample({ onOpenGuide }: { onOpenGuide: () => void }) {
         <strong>Add a file that lists the Databricks tables to use</strong>, for example{' '}
         <code>databricks-tables.txt</code>:
       </p>
-      <pre>{`main.sales
+      <pre>{`# 1. Where to search: Databricks schemas or tables
+main.sales
+
+# 2. Optional: the tables a Tableau datasource reads
 Superstore: main.sales.orders, main.sales.customers
-Returns: main.sales.order_returns`}</pre>
+
+# 3. Optional: renamed columns, Tableau column: Databricks column
+Sales: main.sales.orders.net_amount_usd`}</pre>
       <small>
-        Schemas or tables, one per line. Add which Tableau datasource or table uses them if you know it; any wording
-        works.{' '}
+        Only part 1 is needed. Lines starting with # are headings and are not read; any other wording works.{' '}
         <button type="button" className="table-list-example__guide" onClick={onOpenGuide}>
           More examples
         </button>

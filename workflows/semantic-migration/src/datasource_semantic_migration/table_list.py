@@ -20,8 +20,10 @@ the other names: the table must exist and hold the column. Its table is searched
 column as found there, and the pair goes on the mapping row, so Genie Code and the number check read exactly that
 column. A datasource or Tableau table named on the line narrows the pair to it.
 
-YAML and JSON are read item by item (each list item, or each key with its values, is one line), so a one-line JSON
-file does not pair everything with everything. The files' text is also passed to Genie Code as the user's notes.
+YAML and JSON are read item by item (each list item, each key with its values, and each entry of a section such as
+``renamed_columns: {Sales: ..., Profit: ...}`` is one line), so a one-line JSON file does not pair everything with
+everything. A text or CSV line starting with ``#`` is a heading or a comment and is never read for names. The files'
+text is also passed to Genie Code as the user's notes.
 """
 
 from __future__ import annotations
@@ -105,6 +107,12 @@ def _structured_lines(document: Any, lines: dict[Any, Any]) -> list[tuple[str, s
     for key, value in document.items():
         if isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value):
             result.extend((where(key, index), f"{key}: {_flatten(item)}") for index, item in enumerate(value))
+        elif isinstance(value, dict) and value:
+            # A section (renamed_columns: {Sales: ..., Profit: ...}): each entry is one line, after the section's name,
+            # so two renamed columns, or two datasources and their tables, are never read as one line.
+            for entry, item in value.items():
+                line = lines.get(("key", key, entry))
+                result.append((f"line {line}" if line else f"'{key}' / '{entry}'", f"{key}: {entry}: {_flatten(item)}"))
         else:
             line = lines.get(("key", key))
             result.append((f"line {line}" if line else f"'{key}'", f"{key}: {_flatten(value)}"))
@@ -121,10 +129,19 @@ def _file_lines(path: Path) -> tuple[str, list[tuple[str, str]]]:
             return text, _structured_lines(document, lines)
         except (json.JSONDecodeError, yaml.YAMLError):
             pass  # Read it as plain text.
+    # A line (or row) starting with # is a heading or a comment: never read for names, but still part of the notes.
     if suffix == ".csv":
         rows = csv.reader(io.StringIO(text))
-        return text, [(f"row {index}", ", ".join(row)) for index, row in enumerate(rows, start=1) if any(row)]
-    return text, [(f"line {index}", line) for index, line in enumerate(text.splitlines(), start=1) if line.strip()]
+        return text, [
+            (f"row {index}", ", ".join(row))
+            for index, row in enumerate(rows, start=1)
+            if any(row) and not row[0].lstrip().startswith("#")
+        ]
+    return text, [
+        (f"line {index}", line)
+        for index, line in enumerate(text.splitlines(), start=1)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
 
 
 def read_table_list(paths: Iterable[str | Path]) -> dict[str, Any]:
