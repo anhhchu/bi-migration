@@ -170,6 +170,20 @@ function StatePill({ state }: { state: ChoiceState }) {
   return <span className="choice-pill">Left out</span>;
 }
 
+/** Column names in a sentence, each set apart from the words around it. */
+function ColumnNames({ columns, missing = false }: { columns: string[]; missing?: boolean }) {
+  return (
+    <>
+      {columns.map((column, index) => (
+        <span key={column}>
+          {index ? ', ' : ''}
+          <code className={missing ? 'column-name column-name--missing' : 'column-name'}>{column}</code>
+        </span>
+      ))}
+    </>
+  );
+}
+
 /**
  * Which of the datasource's Tableau columns each of its tables has, by name, and which none of them has. Column
  * names only find tables; Genie Code pairs every column when it builds the Metric View.
@@ -189,19 +203,34 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
         const columns = evidence.get(table)?.found_columns;
         // Renamed columns your table list pairs are shown with the Databricks column they read.
         const paired = evidence.get(table)?.paired_columns ?? {};
-        const shown = columns?.map((column) =>
-          paired[column] ? `${column} (as ${paired[column]}, from your list)` : column
-        );
         const origin = sqlOrigin(evidence.get(table));
         return (
           <p key={table}>
             <strong title={table}>{shortName(table)}</strong>
             {origin ? ` (${origin})` : ''}{' '}
-            {shown
-              ? shown.length
-                ? `has ${shown.join(', ')}`
-                : 'has none of its columns by name'
-              : 'was added by you: its columns are paired when the Metric View is built'}
+            {columns ? (
+              columns.length ? (
+                <>
+                  has{' '}
+                  {columns.map((column, index) => (
+                    <span key={column}>
+                      {index ? ', ' : ''}
+                      <code className="column-name">{column}</code>
+                      {paired[column] ? (
+                        <>
+                          {' '}
+                          (as <code className="column-name">{paired[column]}</code>, from your list)
+                        </>
+                      ) : null}
+                    </span>
+                  ))}
+                </>
+              ) : (
+                'has none of its columns by name'
+              )
+            ) : (
+              'was added by you: its columns are paired when the Metric View is built'
+            )}
           </p>
         );
       })}
@@ -209,9 +238,13 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
       {item.columnNames.length ? (
         missing.length ? (
           <p>
-            <strong>Not found by name ({missing.length}):</strong> {missing.join(', ')}. Genie Code pairs these with the
-            tables&apos; columns when it builds the Metric View (a renamed column, or Sales kept as amounts in cents),
-            and the number check compares the results with Tableau.
+            <strong>No Databricks column with the same name ({missing.length}):</strong>{' '}
+            <ColumnNames columns={missing} missing />. Genie Code matches them when it builds the Metric View. To choose
+            the column yourself, add a line to your table list, for example{' '}
+            <code className="column-name">
+              {missing[0]}: {item.tables[0] ?? 'catalog.schema.table'}.&lt;column&gt;
+            </code>
+            .
           </p>
         ) : (
           <p>

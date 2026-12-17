@@ -6,6 +6,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 
 - The Home page shows the current Step 3 review: release gate, number check summary, and the Measures tab.
 - The table list guide and the example on the Upload page show a table list in three labelled parts: where to search, the tables a datasource reads, and renamed columns. A line starting with `#` is a heading or a comment and is not read for names. In YAML or JSON, each entry of a section (`renamed_columns:` with `Sales: …` and `Profit: …` under it) is read on its own; before, a section was read as one line, so its renamed columns paired nothing and its datasources shared all its tables.
+- In step 2, column names stand out from the text around them, and the columns no Databricks table has by name come with an example of the table list line that pairs one yourself. The reason Genie Code gives for a group lines up with the rows under it.
 - A table list uploaded as a `.txt` file opens on the Upload page. Before, opening it said "Only uploaded mapping evidence can be previewed."
 - Datasources built on custom SQL are grouped by the tables their SQL reads, also when the SQL reads temp tables that the connection's Initial SQL builds (common on SQL Server and Azure Synapse). Before, every custom SQL named "Custom SQL Query" looked alike to grouping.
 - Databricks tables named in your mapping or table list, or found with no question, now count as grouping evidence, so datasources on different source systems that read one Databricks table look alike.
