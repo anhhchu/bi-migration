@@ -1,3 +1,24 @@
+# The Python packages every Job environment installs, defined once. deploy.py puts a workspace's own PyPI mirror
+# first in both lists (install.py --package-index), in the bundle's local variable overrides: never in this file.
+variables:
+  workflow_packages:
+    description: Python packages of the workflow's Job environments
+    type: complex
+    default:
+      - ../dist/*.whl
+      - lark==1.3.1
+      - PyYAML==6.0.3
+      - sqlglot==30.38.0
+  extract_packages:
+    description: Python packages of the environment that loads Tableau extracts
+    type: complex
+    default:
+      - ../dist/*.whl
+      - lark==1.3.1
+      - PyYAML==6.0.3
+      - sqlglot==30.38.0
+      - tableauhyperapi==0.0.26479
+
 resources:
   jobs:
     datasource_semantic_orchestrator:
@@ -110,11 +131,7 @@ resources:
         - environment_key: workflow
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}
 
     datasource_semantic_migration:
       name: 'Migrate approved semantic groups'
@@ -177,11 +194,7 @@ resources:
         - environment_key: workflow
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}
 
     datasource_semantic_group:
       name: 'Datasource semantic group'
@@ -259,20 +272,11 @@ resources:
         - environment_key: workflow
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}
         - environment_key: extracts
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
-              - tableauhyperapi==0.0.26479
+            dependencies: ${var.extract_packages}
 
     datasource_report_refresh:
       name: 'Datasource report refresh'
@@ -296,11 +300,7 @@ resources:
         - environment_key: reports
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}
 
     datasource_genie_agent:
       name: 'Datasource Genie Agent'
@@ -332,11 +332,7 @@ resources:
         - environment_key: workflow
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}
 
     datasource_semantic_number_check:
       name: 'Datasource number check'
@@ -360,12 +356,7 @@ resources:
         - environment_key: extracts
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
-              - tableauhyperapi==0.0.26479
+            dependencies: ${var.extract_packages}
 
     datasource_semantic_repair:
       name: 'Datasource semantic repair'
@@ -451,8 +442,4 @@ resources:
         - environment_key: workflow
           spec:
             environment_version: '4'
-            dependencies:
-              - ../dist/*.whl
-              - lark==1.3.1
-              - PyYAML==6.0.3
-              - sqlglot==30.38.0
+            dependencies: ${var.workflow_packages}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -130,7 +131,9 @@ def configure_genie_task(
     configuration_id: str,
     parameters: dict[str, str],
 ) -> None:
-    job = run_cli(["jobs", "get", str(job_id), "--output", "json"], profile=profile)
+    # Read with the REST API, as stored: the CLI's `jobs get` leaves out task types it does not know, and saving
+    # that would drop them.
+    job = run_cli(["api", "get", f"/api/2.1/jobs/get?job_id={job_id}", "--output", "json"], profile=profile)
     settings = job["settings"]
     tasks = settings.get("tasks", [])
     matching_tasks = [task for task in tasks if task.get("task_key") == task_key]
@@ -156,30 +159,29 @@ def configure_genie_task(
 
 
 INDEX_URL_PREFIX = "--index-url"
+PACKAGE_VARIABLES = ("workflow_packages", "extract_packages")
 
 
-def with_package_index(dependencies: list[str], package_index: str) -> list[str]:
-    """A Job environment's packages installed from ``package_index`` (the workspace's own PyPI mirror): its index line
-    first, replacing one an earlier deploy added. Without a package index, the packages are left as they are."""
+def package_overrides(package_index: str | None, target: str) -> dict[str, list[str]]:
+    """The bundle's package lists (resources/jobs.yml) with ``package_index``, the workspace's own PyPI mirror, first,
+    for the bundle's local variable overrides: the Jobs are deployed with it, and it is never in the repository.
+    Relative paths are written relative to the overrides file, which is where the bundle resolves them from."""
     if not package_index:
-        return list(dependencies)
-    return [f"{INDEX_URL_PREFIX}={package_index}", *(item for item in dependencies if not item.startswith(INDEX_URL_PREFIX))]
+        return {}
+    import yaml
 
+    variables = yaml.safe_load((ROOT / "resources" / "jobs.yml").read_text(encoding="utf-8"))["variables"]
+    overrides_dir = ROOT / ".databricks" / "bundle" / target
 
-def use_package_index(*, profile: str, job_id: int, package_index: str) -> None:
-    """Install every environment of a deployed Job from the workspace's PyPI mirror (serverless tasks install from
-    public PyPI otherwise, which some workspaces cannot reach)."""
-    job = run_cli(["jobs", "get", str(job_id), "--output", "json"], profile=profile)
-    settings = job["settings"]
-    for environment in settings.get("environments") or []:
-        spec = environment.setdefault("spec", {})
-        spec["dependencies"] = with_package_index(spec.get("dependencies") or [], package_index)
-    for read_only_key in ("deployment", "edit_mode", "format"):
-        settings.pop(read_only_key, None)
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as handle:
-        json.dump({"job_id": job_id, "new_settings": settings}, handle)
-        handle.flush()
-        run_cli(["api", "post", "/api/2.1/jobs/reset", "--json", f"@{handle.name}", "--output", "json"], profile=profile)
+    def placed(item: str) -> str:
+        if not item.startswith("."):
+            return item
+        return os.path.relpath(os.path.normpath(ROOT / "resources" / item), overrides_dir)
+
+    return {
+        name: [f"{INDEX_URL_PREFIX}={package_index}", *(placed(item) for item in variables[name]["default"])]
+        for name in PACKAGE_VARIABLES
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -200,6 +202,13 @@ def main() -> None:
     if settings:
         write_overrides(ROOT, arguments.target, workflow_variables(settings))
     # Without saved settings, values may still come from a target in databricks.yml or BUNDLE_VAR_* variables.
+    # The workspace's own PyPI mirror, when it has one, goes into the Jobs' package lists; without one, the lists stay
+    # as resources/jobs.yml has them. Never printed, since a mirror URL can carry a token.
+    package_index = arguments.package_index if arguments.package_index is not None else (settings or {}).get("package_index")
+    overrides = package_overrides(package_index, arguments.target)
+    write_overrides(ROOT, arguments.target, overrides, drop=() if overrides else PACKAGE_VARIABLES)
+    if overrides:
+        progress("Installing the Jobs' Python packages from this workspace's package index")
     progress("Validating the workflow bundle")
     try:
         run_cli(["bundle", "validate", "--strict", "--output", "json"], profile=arguments.profile, target=arguments.target)
@@ -272,14 +281,6 @@ def main() -> None:
             "genie_candidate_path": "{{tasks.build_deterministic_patches.values.genie_candidate_path}}",
         },
     )
-    # The workspace's own PyPI mirror, when it has one: never printed, since a mirror URL can carry a token.
-    package_index = arguments.package_index if arguments.package_index is not None else (settings or {}).get("package_index")
-    if package_index:
-        progress("Installing the Jobs' Python packages from this workspace's package index")
-        for resource_key in summary.get("resources", {}).get("jobs", {}):  # every Job of the bundle
-            use_package_index(
-                profile=arguments.profile, job_id=resource_id(summary, resource_key), package_index=package_index
-            )
     # Every Job now uses the current automations, so the ones replaced by an edited prompt can go.
     for name in SUPERSEDED_AUTOMATIONS:
         progress(f"Deleting the replaced Genie Code automation {name.rsplit('/', 1)[-1]}")
