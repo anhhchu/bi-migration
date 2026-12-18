@@ -159,6 +159,9 @@ export type TableChoicesView = {
   unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
   summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number; toCheck: number };
+  // The whole run after an approval: groups built, the datasources in them, datasources left out (built groups,
+  // groups not built, and ones never placed), and groups still to build (not built, a datasource not left out).
+  done: { builtGroups: number; builtDatasources: number; leftOut: number; toBuild: number };
   open: number;
   settled: boolean;
   // Groups the next approval builds: not built yet, with a datasource that has tables.
@@ -615,6 +618,16 @@ export function buildTableChoices({
       unplaced: toPlace,
       // Groups not built yet that Genie Code was less sure of; they do not stop approval.
       toCheck: openGroups.filter((group) => group.toCheck && group.leftOut < group.datasources.length).length,
+    },
+    done: {
+      builtGroups: groupChoices.filter((group) => group.built).length,
+      builtDatasources: groupChoices
+        .filter((group) => group.built)
+        .reduce((total, group) => total + group.datasources.length - group.leftOut, 0),
+      leftOut:
+        groupChoices.reduce((total, group) => total + group.leftOut, 0) +
+        waiting.filter((item) => item.state === 'left_out').length,
+      toBuild: openGroups.filter((group) => group.leftOut < group.datasources.length).length,
     },
     open,
     settled: open === 0 && all.some((item) => item.state === 'ready'),

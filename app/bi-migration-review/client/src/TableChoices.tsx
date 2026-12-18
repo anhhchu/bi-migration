@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@databricks/appkit-ui/react';
-import { AlertCircle, CheckCircle2, CircleX, ExternalLink, Play } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CircleMinus, CircleX, ExternalLink, Play } from 'lucide-react';
 import { sqlOrigin } from './lib/custom-sql';
 import { usePersistentState } from './lib/persistent-state';
 import { shortReason } from './lib/short-reason';
@@ -77,6 +77,7 @@ export type TableChoicesView = {
   unplaced: DatasourceChoice[];
   notMigrated: DatasourceChoice[];
   summary: { ready: number; confirm: number; missing: number; leftOut: number; unplaced: number; toCheck: number };
+  done: { builtGroups: number; builtDatasources: number; leftOut: number; toBuild: number };
   open: number;
   settled: boolean;
   buildable: number;
@@ -1124,7 +1125,6 @@ export function TableChoicesPanel({
   }, [pending, setPending]);
   const datasourceCount = view.groups.reduce((total, group) => total + group.datasources.length, 0);
   const buildable = view.buildable;
-  const builtCount = view.groups.filter((group) => group.built).length;
   const leftOutGroups = view.groups.filter(
     (group) => !group.built && group.datasources.length > 0 && group.leftOut === group.datasources.length
   ).length;
@@ -1132,8 +1132,16 @@ export function TableChoicesPanel({
   const groupOptions: GroupOption[] = view.groups
     .filter((group) => !group.built)
     .map((group) => ({ groupId: group.groupId, displayName: group.displayName }));
+  const { done } = view;
+  // After an approval: is there anything left to do here (a group to build, or a datasource to place)?
+  const workLeft = done.toBuild > 0 || view.summary.unplaced > 0;
+  const builtLine = `${plural(done.builtGroups, 'group is', 'groups are')} approved and built`;
   const lead = view.approved
-    ? `${plural(builtCount, 'group is', 'groups are')} approved and built. The others are not built yet: check their datasources and tables, and build them here.`
+    ? workLeft
+      ? `${builtLine}. The others are not built yet: check their datasources and tables, and build them here.`
+      : done.leftOut
+        ? `${builtLine}. You left out the other ${plural(done.leftOut, 'datasource')}, so nothing is left to build here. Undo brings one back to build it.`
+        : `${builtLine}. Nothing is left to build here: check each Metric View in step 3.`
     : view.open
       ? `We put ${plural(datasourceCount, 'Tableau datasource')} into ${plural(view.groups.length, 'group')} and found their tables. ${plural(view.open, 'question needs', 'questions need')} you; everything else is ready.`
       : `Every datasource has its group and tables. Approve to build ${plural(buildable, 'Metric View')}.`;
@@ -1143,32 +1151,52 @@ export function TableChoicesPanel({
         <h2>Check the tables</h2>
         <p>{lead} Each group becomes one Metric View.</p>
       </div>
-      <div className="choice-tiles">
-        <div className="choice-tile">
-          <CheckCircle2 className="choice-tile__ok" aria-hidden="true" />
-          <b>{view.summary.ready}</b> {view.summary.ready === 1 ? 'datasource' : 'datasources'} ready
-        </div>
-        <div className="choice-tile">
-          <AlertCircle className="choice-tile__todo" aria-hidden="true" />
-          <b>{view.summary.confirm}</b> {view.summary.confirm === 1 ? 'table' : 'tables'} to confirm
-        </div>
-        <div className="choice-tile">
-          <CircleX className="choice-tile__no" aria-hidden="true" />
-          <b>{view.summary.missing}</b> without a table
-        </div>
-        {view.summary.toCheck ? (
+      {view.approved ? (
+        <div className="choice-tiles">
           <div className="choice-tile">
-            <AlertCircle className="choice-tile__check" aria-hidden="true" />
-            <b>{view.summary.toCheck}</b> {view.summary.toCheck === 1 ? 'group' : 'groups'} to check
+            <CheckCircle2 className="choice-tile__ok" aria-hidden="true" />
+            <b>{done.builtGroups}</b> {done.builtGroups === 1 ? 'Metric View' : 'Metric Views'} built
           </div>
-        ) : null}
-        {view.summary.unplaced ? (
+          <div className="choice-tile">
+            <CheckCircle2 className="choice-tile__ok" aria-hidden="true" />
+            <b>{done.builtDatasources}</b> {done.builtDatasources === 1 ? 'datasource' : 'datasources'} in them
+          </div>
+          {done.leftOut ? (
+            <div className="choice-tile">
+              <CircleMinus className="choice-tile__left-out" aria-hidden="true" />
+              <b>{done.leftOut}</b> left out
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {!view.approved || workLeft ? (
+        <div className="choice-tiles">
+          <div className="choice-tile">
+            <CheckCircle2 className="choice-tile__ok" aria-hidden="true" />
+            <b>{view.summary.ready}</b> {view.summary.ready === 1 ? 'datasource' : 'datasources'} ready
+          </div>
           <div className="choice-tile">
             <AlertCircle className="choice-tile__todo" aria-hidden="true" />
-            <b>{view.summary.unplaced}</b> without a group
+            <b>{view.summary.confirm}</b> {view.summary.confirm === 1 ? 'table' : 'tables'} to confirm
           </div>
-        ) : null}
-      </div>
+          <div className="choice-tile">
+            <CircleX className="choice-tile__no" aria-hidden="true" />
+            <b>{view.summary.missing}</b> without a table
+          </div>
+          {view.summary.toCheck ? (
+            <div className="choice-tile">
+              <AlertCircle className="choice-tile__check" aria-hidden="true" />
+              <b>{view.summary.toCheck}</b> {view.summary.toCheck === 1 ? 'group' : 'groups'} to check
+            </div>
+          ) : null}
+          {view.summary.unplaced ? (
+            <div className="choice-tile">
+              <AlertCircle className="choice-tile__todo" aria-hidden="true" />
+              <b>{view.summary.unplaced}</b> without a group
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {error ? <p className="action-decision__error">{error}</p> : null}
       {view.unplaced.map((item) => (
         <UnplacedCard

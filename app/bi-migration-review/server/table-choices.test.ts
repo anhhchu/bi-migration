@@ -272,6 +272,22 @@ describe('after a first approval', () => {
       builtGroupIds: new Set(['sales']),
     });
     expect(back.summary).toEqual({ ready: 0, confirm: 1, missing: 0, leftOut: 0, unplaced: 0, toCheck: 0 });
+    expect(back.done).toEqual({ builtGroups: 1, builtDatasources: 1, leftOut: 0, toBuild: 1 });
+  });
+
+  it('counts the whole run when every group is built or left out', () => {
+    const decisions = withGroupChoice(parseTableDecisions(null), ['ds-shipments'], { leftOut: true }, 'a', 'b');
+    const leftOut = buildTableChoices({ groups, matches, decisions, builtGroupIds: new Set(['sales']) });
+    expect(leftOut.done).toEqual({ builtGroups: 1, builtDatasources: 1, leftOut: 1, toBuild: 0 });
+
+    const all = buildTableChoices({
+      groups,
+      matches,
+      decisions: parseTableDecisions(null),
+      builtGroupIds: new Set(['sales', 'logistics']),
+    });
+    expect(all.done).toEqual({ builtGroups: 2, builtDatasources: 2, leftOut: 0, toBuild: 0 });
+    expect(all.summary).toMatchObject({ ready: 0, confirm: 0, missing: 0 });
   });
 });
 

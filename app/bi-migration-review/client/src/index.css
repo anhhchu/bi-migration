@@ -3559,6 +3559,10 @@ button,
   color: color-mix(in srgb, var(--db-lava-600) 82%, var(--shade-base));
 }
 
+.choice-tile__left-out {
+  color: var(--muted-foreground);
+}
+
 .choice-group {
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
