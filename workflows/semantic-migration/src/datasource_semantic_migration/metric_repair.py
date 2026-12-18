@@ -160,6 +160,29 @@ def renamed_measures(
     return paired
 
 
+def renamed_in(before: dict[str, Any], after: dict[str, Any]) -> dict[str, str]:
+    """Measures a change renamed, old name -> new name: a measure ``before`` has and ``after`` does not, and one
+    ``after`` has and ``before`` does not, with the same expression. Each pairs once; an expression shared by two
+    measures that are gone, or by two new ones, pairs nothing, so a rename is never guessed."""
+    def expression(measure: dict[str, Any]) -> str:
+        # Without any whitespace: SUM( source.x ) and SUM(source.x) are one expression.
+        return re.sub(r"\s+", "", str(measure.get("expr") or "")).casefold()
+
+    old = {exact_name(measure.get("name")): measure for measure in before.get("measures") or []}
+    new = {exact_name(measure.get("name")): measure for measure in after.get("measures") or []}
+    gone: dict[str, list[str]] = {}
+    for name in set(old) - set(new):
+        gone.setdefault(expression(old[name]), []).append(name)
+    added: dict[str, list[str]] = {}
+    for name in set(new) - set(old):
+        added.setdefault(expression(new[name]), []).append(name)
+    return {
+        names[0]: added[key][0]
+        for key, names in gone.items()
+        if key and len(names) == 1 and len(added.get(key) or []) == 1
+    }
+
+
 def document_hash(document: Any) -> str:
     payload = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

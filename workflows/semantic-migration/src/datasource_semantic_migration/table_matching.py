@@ -200,21 +200,6 @@ def _sql_tables(relation: dict[str, Any], server: str | None = None) -> list[dic
     return entries
 
 
-def custom_sql_aliases(datasource_ir: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    """Each custom SQL output column read from exactly one table column: ``{output: (table, column)}``. A table list
-    line pairing a Tableau field (the output name) with a Databricks column means that table column."""
-    aliases: dict[str, tuple[str, str]] = {}
-    for relation in datasource_ir.get("relations") or []:
-        read = relation.get("custom_sql_read") or {}
-        if relation.get("relation_type") != "text" or not read.get("readable"):
-            continue
-        for column in read.get("columns") or []:
-            reads = column.get("reads") or []
-            if column.get("kind") in {"column", "renamed"} and len(reads) == 1:
-                aliases.setdefault(str(column["name"]), (reads[0]["table"], reads[0]["column"]))
-    return aliases
-
-
 def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
     """The Tableau side of one datasource: its tables, their columns, and any schema or database they record.
 
@@ -272,9 +257,6 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         "datasource_name": datasource_ir.get("datasource_name"),
         "file_name": Path(str(datasource_ir.get("source_path") or "")).name,
         "tables": tables,
-        "aliases": {
-            alias: (_relation_name(table), column) for alias, (table, column) in custom_sql_aliases(datasource_ir).items()
-        },
     }
 
 

@@ -1434,10 +1434,12 @@ main.sales
 # 2. Optional: the tables a Tableau datasource reads
 Superstore: main.sales.orders, main.sales.customers
 
-# 3. Optional: renamed columns, Tableau column: Databricks column
-Sales: main.sales.orders.net_amount_usd`}</pre>
+# 3. Optional: renamed columns, source column: Databricks column
+NetAmountUSD: main.sales.orders.net_amount_usd`}</pre>
       <small>
-        Only part 1 is needed. Lines starting with # are headings and are not read; any other wording works.{' '}
+        Only part 1 is needed. Lines starting with # are headings and are not read; any other wording works. A source
+        column is the remote field name: the original column name coming from the underlying database or data source,
+        not a name Tableau or custom SQL shows.{' '}
         <button type="button" className="table-list-example__guide" onClick={onOpenGuide}>
           More examples
         </button>

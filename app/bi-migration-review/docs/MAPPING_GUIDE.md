@@ -17,9 +17,9 @@ main.finance.general_ledger
 Superstore: main.sales.orders, main.sales.customers
 Returns: main.sales.order_returns
 
-# 3. Optional: renamed columns, the Tableau column, then its Databricks column
+# 3. Optional: renamed columns, the source column, then its Databricks column
 Sales: main.sales.orders.net_amount_usd
-Orders.Order Date: main.sales.orders.order_dt
+Orders.OrderDate: main.sales.orders.order_dt
 ```
 
 Each line is read on its own, by what is on it; the headings and the order of the lines do not matter:
@@ -28,7 +28,7 @@ Each line is read on its own, by what is on it; the headings and the order of th
 |---|---|---|
 | Only Databricks schemas or tables | Search these for each datasource's tables | `main.sales` |
 | A Tableau datasource or table, and Databricks tables | It reads these tables | `Superstore: main.sales.orders` |
-| A Tableau column, and one Databricks column | The Tableau column is this column, under another name | `Sales: main.sales.orders.net_amount_usd` |
+| A source column, and one Databricks column | The source column is this column, under another name | `Sales: main.sales.orders.net_amount_usd` |
 | `#` at the start | A heading or a comment: never read for names | `# 1. Where to search` |
 | No Databricks name | A note for Genie Code | `amounts are in cents` |
 
@@ -49,22 +49,30 @@ datasources:
   Returns: main.sales.order_returns
 renamed_columns:
   Sales: main.sales.orders.net_amount_usd
-  Orders.Order Date: main.sales.orders.order_dt
+  Orders.OrderDate: main.sales.orders.order_dt
 ```
 
 ## Renamed columns (optional)
 
-Part 3 of the table list. Add a line when a Databricks column's name does not say which Tableau column it holds (`Sales` kept as `net_amount_usd`), so that table matching would not find it by name. Write the Tableau column first, then the Databricks column's full name, `catalog.schema.table.column`; any separator works.
+Part 3 of the table list. Add a line when a Databricks column's name does not say which source column it holds (`Sales` kept as `net_amount_usd`), so that table matching would not find it by name. Write the source column first, then the Databricks column's full name, `catalog.schema.table.column`; any separator works.
 
-A line holds for every datasource with that Tableau column. When the column name is common, put the Tableau table or the datasource in front of it: `Orders.Order Date` (the table Orders), `Superstore / Ship Mode` (the datasource Superstore). A CSV row works the same way (`Sales,main.sales.orders.net_amount_usd`). The column must exist in that table; a line naming one that does not is left out and listed, like any other name.
+**Source column** means the remote field name: the original column name coming from the underlying database or data source. It is the name before anything renames it: a person's name for the field in Tableau, Tableau's "(table)" suffix, or `AS` in custom SQL.
 
-A pair does three things: its table is searched like a listed table, table matching counts the Tableau column as found in it, and when that table is used, the pair goes on the datasource's mapping row. Genie Code then reads that Tableau column from exactly that Databricks column, and the number check pairs the extract's column with it. Step 2 shows the pair next to the table, as `Sales (as net_amount_usd, from your list)`.
+| Tableau shows | Why it differs | Source column to write |
+|---|---|---|
+| `PIO End Date` | someone renamed the field in Tableau | `PIOEndDate` |
+| `OrderDate (Orders)` | two tables have an `OrderDate` | `OrderDate` |
+| `net`, from custom SQL `SELECT o.NetAmountUSD AS net FROM sales.OrderLine o` | the SQL renames it | `NetAmountUSD` |
+
+A line holds for every datasource with that source column. When the column name is common, put the table or the datasource in front of it: `Orders.OrderDate` or `OrderLine / NetAmountUSD` (the table), `Superstore / Ship Mode` (the datasource Superstore). A CSV row works the same way (`Sales,main.sales.orders.net_amount_usd`). The Databricks column must exist in that table; a line naming one that does not is left out and listed, like any other name. A line that names no source column of the datasources (for example the name after `AS`) pairs nothing.
+
+A pair does three things: its table is searched like a listed table, table matching counts the source column as found in it, and when that table is used, the pair goes on the datasource's mapping row. Genie Code then reads that source column from exactly that Databricks column, and the number check pairs the extract's column with it. Step 2 shows the pair next to the table, as `Sales (as net_amount_usd, from your list)`.
 
 ## How tables are found
 
 For each datasource, the tables a line pairs with it come first. Otherwise the workflow compares the datasource's columns with the columns of the listed tables, by name: case, spaces, `_`, and camelCase do not matter, and renamed columns are often still found (`Order ID` and `sales_order_id`, `City` and `city_name`, `Sub-Category` and `product_subcategory`). A renamed column your table list pairs counts as found in its table. It picks the smallest set of tables that holds the columns, so a Tableau table split over several Databricks tables (order lines, customers, products) is found as a set. Column names found this way are only evidence for finding tables; only the pairs your table list gives are written as a column mapping.
 
-**Custom SQL:** a datasource built on custom SQL is matched by the tables its SQL reads, with the columns it reads from each (also in joins and filters, and through temp tables its Initial SQL builds), under their names in those tables, not the SQL's output names. When the SQL is Databricks SQL, the tables it names are used as named, with no question in step 2, also when the Tableau connection pointed at another Databricks workspace (the match records that workspace). SQL for another database (SQL Server, Synapse, Snowflake, Postgres) names its own tables: pair them on a line by their full name, `schema.table`, or bare name (`sales.OrderLine: main.gold.fact_sales`), or list the schemas to search. A renamed-column line may use the field's name in Tableau (the SQL's output name).
+**Custom SQL:** a datasource built on custom SQL is matched by the tables its SQL reads, with the columns it reads from each (also in joins and filters, and through temp tables its Initial SQL builds), under their names in those tables, not the SQL's output names. When the SQL is Databricks SQL, the tables it names are used as named, with no question in step 2, also when the Tableau connection pointed at another Databricks workspace (the match records that workspace). SQL for another database (SQL Server, Synapse, Snowflake, Postgres) names its own tables: pair them on a line by their full name, `schema.table`, or bare name (`sales.OrderLine: main.gold.fact_sales`), or list the schemas to search. A renamed-column line names the column of the table the SQL reads (`NetAmountUSD`), not the name after `AS`.
 
 In step 2, each table of such a datasource says which table of the SQL it stands for (`fact_sales`, for `sales.OrderLine` in the custom SQL), and **Show the custom SQL** shows the SQL as it reads in Tableau's Custom SQL dialog, with the Initial SQL when the SQL reads temp tables it builds. When Databricks SQL read its tables in another workspace, step 2 says so next to the datasource: the same name here may hold different data. Genie Code gets the SQL, its dialect and parameters, the Initial SQL and its temp tables, the Databricks tables chosen for each table the SQL reads, and where each output column comes from. It writes the Metric View's source to return the same columns as the SQL, under the SQL's names, which the number check pairs with the extract.
 

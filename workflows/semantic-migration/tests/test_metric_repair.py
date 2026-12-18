@@ -760,3 +760,24 @@ def test_a_saved_evaluation_is_counted_with_todays_rules():
     assert current["coverage"]["translation_coverage"] == 1.0
     assert all(current["gates"].values()) and current["readiness"] == "READY"
     assert current_evaluation(None, None) is None
+
+
+def test_a_measure_renamed_with_the_same_expression_is_a_rename_never_a_guess():
+    from datasource_semantic_migration.metric_repair import renamed_in
+
+    before = {"measures": [
+        {"name": "Usage USD", "expr": "SUM(source.usage_usd)"},
+        {"name": "Total Cost", "expr": "SUM(source.usage_usd)"},
+        {"name": "DBUs", "expr": "SUM(source.dbus)"},
+    ]}
+    after = {"measures": [
+        {"name": "usage_usd", "expr": "SUM( source.usage_usd )", "display_name": "Usage USD"},
+        {"name": "Total Cost", "expr": "SUM(source.usage_usd)"},
+        {"name": "DBUs", "expr": "SUM(source.dbus)"},
+    ]}
+
+    assert renamed_in(before, after) == {"Usage USD": "usage_usd"}
+    # Two measures gone with one expression: which became the new one is not known, so nothing pairs.
+    both = {"measures": [{"name": "A", "expr": "SUM(x)"}, {"name": "B", "expr": "SUM(x)"}]}
+    assert renamed_in(both, {"measures": [{"name": "C", "expr": "SUM(x)"}]}) == {}
+    assert renamed_in(before, before) == {}

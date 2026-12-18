@@ -17,6 +17,7 @@ from datasource_semantic_migration.metric_repair import (
     normalized_name,
     query_measures,
     query_results_record,
+    renamed_in,
     target_lineage,
 )
 from datasource_semantic_migration.decisions import (
@@ -232,10 +233,15 @@ applied_patch = json.loads((attempt_dir / "deterministic-patch.json").read_text(
 removed, renamed = intended_changes(applied_patch)
 removed_keys = {normalized_name(name) for name in removed}
 renamed_keys = {normalized_name(old): new for old, new in renamed.items()}
+# A measure the candidate renamed with the same expression (Genie Code naming Usage USD as usage_usd so it pairs
+# with Tableau) is the same measure under its new name, not a measure that went missing.
+renamed_keys.update(
+    {normalized_name(old): new for old, new in renamed_in(before, candidate).items() if normalized_name(old) not in renamed_keys}
+)
 
 
 def after_name(name):
-    """The measure's name after this patch: its new name when a person renamed it."""
+    """The measure's name after this patch: its new name when a person or the candidate renamed it."""
     return renamed_keys.get(normalized_name(name), name)
 
 

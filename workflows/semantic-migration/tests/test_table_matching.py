@@ -593,7 +593,6 @@ def test_custom_sql_is_matched_by_the_columns_its_sql_reads_not_its_output_names
     assert order_line["names"] == ["SalesDW.sales.OrderLine", "sales.OrderLine", "OrderLine"]
     assert set(order_line["columns"]) == {"StoreID", "NetAmountUSD", "OrderStatus"}
     assert order_line["custom_sql"]["case"] == "B"
-    assert columns["aliases"]["net"] == ("orderline", "NetAmountUSD")
 
     lines = by_name(
         table("main.sales", "order_lines", "store_id", "net_amount_usd", "order_status", "order_date"),
@@ -631,7 +630,7 @@ def test_a_table_list_line_pairs_a_custom_sql_table_by_schema_and_table(tmp_path
     path = tmp_path / "tables.txt"
     path.write_text(
         "sales.OrderLine: main.gold.fact_sales\nref.Store: main.gold.dim_store\n"
-        "net: main.gold.fact_sales.amount\n", encoding="utf-8"
+        "NetAmountUSD: main.gold.fact_sales.amount\nnet: main.gold.fact_sales.status_code\n", encoding="utf-8"
     )
     table_list = check_table_list(read_table_list([path]), table_exists=lambda name: name in catalog.tables,
                                   schema_exists=lambda name: False)
@@ -644,7 +643,7 @@ def test_a_table_list_line_pairs_a_custom_sql_table_by_schema_and_table(tmp_path
     assert match["outcome"] == "given"
     rows = {row["target"]["table"]: row for row in mapping["table_mappings"]}
     assert rows["main.gold.fact_sales"]["source"]["table"] == "SalesDW.sales.OrderLine"
-    # The pair names the Tableau field (the SQL's output name, net); it means the table column it reads.
+    # A line names the source column (NetAmountUSD in sales.OrderLine); the SQL's output name (net) pairs nothing.
     assert rows["main.gold.fact_sales"]["columns"] == {"NetAmountUSD": "amount"}
 
 

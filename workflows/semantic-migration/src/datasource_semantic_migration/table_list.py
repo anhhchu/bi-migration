@@ -305,18 +305,24 @@ def pair_table_list(checked: dict[str, Any], names: list[dict[str, Any]]) -> lis
 
 
 def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The renamed columns the table list gives: each Databricks column a line names, with the Tableau column it names.
+    """The renamed columns the table list gives: each Databricks column a line names, with the source column it names
+    (the remote field name: the original column name coming from the underlying database or data source; for custom
+    SQL, the column of the table the SQL reads, never the name after ``AS``).
 
     ``datasources`` are ``table_matching.datasource_columns`` results. The Tableau column is the longest column name on
     the line that a datasource has; a datasource or Tableau table also named on the line narrows the pair to it, and
     otherwise the pair holds for every datasource with that column. Returns ``[{file, where, datasource_id, table
     (the Tableau table, or None for any), column, target_table, target_column}]``.
     """
-    names = tableau_names(
-        [
-            {**item, "tables": [name for table in item["tables"].values() for name in table.get("names") or [table["name"]]]}
-            for item in datasources
-        ]
+    names = tableau_names([{**item, "tables": []} for item in datasources])
+    # A table by any of its names (a custom SQL's table also by schema.table and its bare name, OrderLine), each
+    # standing for the table itself, so "OrderLine / NetAmountUSD" narrows the pair to that table.
+    names.extend(
+        {"words": _words(name), "datasource_id": item["datasource_id"], "table": table["name"]}
+        for item in datasources
+        for table in item["tables"].values()
+        for name in dict.fromkeys(table.get("names") or [table["name"]])
+        if _words(name).strip()
     )
     columns = [
         {"words": _words(column), "datasource_id": item["datasource_id"], "table": table["name"], "column": column}
@@ -325,14 +331,6 @@ def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> 
         for column in dict.fromkeys(table["columns"])
         if _words(column).strip()
     ]
-    # A custom SQL field is named by its output name in Tableau; the pair means the table column it reads.
-    columns.extend(
-        {"words": _words(alias), "datasource_id": item["datasource_id"], "table": item["tables"][key]["name"],
-         "column": column}
-        for item in datasources
-        for alias, (key, column) in (item.get("aliases") or {}).items()
-        if key in item["tables"] and _words(alias).strip() and _words(alias) != _words(column)
-    )
     pairs = []
     for line in checked["lines"]:
         targets = [split_column(name) for kind, name in line["names"] if kind == "column"]

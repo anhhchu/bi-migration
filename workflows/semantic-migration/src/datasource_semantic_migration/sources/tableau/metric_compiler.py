@@ -360,7 +360,9 @@ def compile_metric_ir(datasource_ir: dict[str, Any]) -> dict[str, Any]:
             measures.append(
                 {
                     "measure_id": _stable_id("measure", datasource_ir["datasource_id"], field["field_id"]),
-                    "display_name": field["name"],
+                    # The name people see in Tableau (a person's caption), else the field's own name.
+                    "display_name": field.get("caption") or field["name"],
+                    "field_name": field["name"],
                     "source_kind": "field",
                     "source_id": field["field_id"],
                     "datatype": field.get("datatype"),
@@ -377,7 +379,8 @@ def compile_metric_ir(datasource_ir: dict[str, Any]) -> dict[str, Any]:
             dimensions.append(
                 {
                     "dimension_id": _stable_id("dimension", datasource_ir["datasource_id"], field["field_id"]),
-                    "display_name": field["name"],
+                    "display_name": field.get("caption") or field["name"],
+                    "field_name": field["name"],
                     "source_kind": "field",
                     "source_id": field["field_id"],
                     "datatype": field.get("datatype"),

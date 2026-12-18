@@ -369,22 +369,43 @@ def _parse_fields_and_calculations(
         )
 
     physical_field_ids: set[str] = set()
-    for record in (
+    records = [
         element
         for element in root.iter()
         if _local_name(element.tag) == "metadata-record" and element.attrib.get("class") == "column"
-    ):
+    ]
+    # Tableau keeps a copy of each field's description in its extract (metadata records under <extract>). One field
+    # per Tableau field: from its own connection's record, and from the extract's only when the extract is its only
+    # source (an extract built outside Tableau).
+    in_extract = {
+        id(item)
+        for element in root.iter()
+        if _local_name(element.tag) == "extract"
+        for item in element.iter()
+        if _local_name(item.tag) == "metadata-record"
+    }
+    own_ids = {
+        _element_values(record).get("local-name") or _element_values(record).get("remote-name")
+        for record in records
+        if id(record) not in in_extract
+    }
+    for record in records:
         values = _element_values(record)
         field_id = values.get("local-name") or values.get("remote-name")
-        if not field_id:
+        if not field_id or field_id in physical_field_ids or (id(record) in in_extract and field_id in own_ids):
             continue
         physical_field_ids.add(field_id)
         definition = column_definitions.get(field_id)
+        # The name a person gave the field in Tableau, when it differs from its field name: the Metric View's name
+        # for it. Never used to match tables; the remote name is the column's name in the source.
+        caption = definition.attrib.get("caption") if definition is not None else None
+        caption = caption.strip() if caption and caption.strip() != _clean_tableau_name(field_id) else None
         object_id = next((value for key, value in values.items() if key.endswith("...object-id")), None)
         fields.append(
             {
                 "field_id": field_id,
                 "name": _clean_tableau_name(field_id),
+                "caption": caption,
                 "remote_name": values.get("remote-name"),
                 "relation_name": _clean_tableau_name(values.get("parent-name")),
                 "object_id": _clean_tableau_name(object_id),

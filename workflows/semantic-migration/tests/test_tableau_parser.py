@@ -211,3 +211,46 @@ def test_a_server_alias_or_host_and_port_is_not_a_name_but_a_chosen_connection_n
     assert not _is_server_caption("Sales DW", server)
     assert not _is_server_caption("SalesDW", server)
     assert not _is_server_caption("Sample - Superstore", "")
+
+
+def _record(name: str, parent: str) -> str:
+    return (f"<metadata-record class='column'><remote-name>{name}</remote-name><local-name>[{name}]</local-name>"
+            f"<parent-name>[{parent}]</parent-name><local-type>real</local-type><aggregation>Sum</aggregation>"
+            "</metadata-record>")
+
+
+def test_one_field_per_tableau_field_with_its_caption_and_the_extracts_copy_left_out(tmp_path):
+    from datasource_semantic_migration.sources.tableau.metric_compiler import compile_metric_ir
+
+    path = tmp_path / "Usage.tds"
+    path.write_text(
+        f"""<?xml version='1.0' encoding='utf-8' ?>
+<datasource caption='Usage'>
+  <connection class='federated'>
+    <named-connections><named-connection name='c1'><connection class='databricks' dbname='system' /></named-connection></named-connections>
+    <relation connection='c1' name='Custom SQL Query' type='text'>SELECT u.usage_usd, u.dbus FROM system.billing.usage u</relation>
+    <metadata-records>{_record('usage_usd', 'Custom SQL Query')}{_record('dbus', 'Custom SQL Query')}</metadata-records>
+  </connection>
+  <extract enabled='true'><connection class='hyper' dbname='Data/x.hyper'>
+    <relation name='Extract' table='[Extract].[Extract]' type='table' />
+    <metadata-records>{_record('usage_usd', 'Extract')}{_record('dbus', 'Extract')}{_record('extract_only', 'Extract')}</metadata-records>
+  </connection></extract>
+  <column caption='Usage USD' datatype='real' name='[usage_usd]' role='measure' type='quantitative' />
+  <column datatype='real' name='[dbus]' role='measure' type='quantitative' />
+</datasource>
+""",
+        encoding="utf-8",
+    )
+
+    ir = _parse(path)
+    fields = {field["name"]: field for field in ir["fields"] if field["kind"] == "physical"}
+
+    # The extract repeats usage_usd and dbus: each is one field, from the custom SQL; a field only the extract has stays.
+    assert sorted(fields) == ["dbus", "extract_only", "usage_usd"]
+    assert fields["usage_usd"]["relation_name"] == "Custom SQL Query"
+    assert fields["extract_only"]["relation_name"] == "Extract"
+    # The caption is the name people see; the remote name stays the column's name in the source.
+    assert (fields["usage_usd"]["caption"], fields["usage_usd"]["remote_name"]) == ("Usage USD", "usage_usd")
+    assert fields["dbus"]["caption"] is None
+    measures = {item["field_name"]: item["display_name"] for item in compile_metric_ir(ir)["measures"]}
+    assert measures["usage_usd"] == "Usage USD" and measures["dbus"] == "dbus"

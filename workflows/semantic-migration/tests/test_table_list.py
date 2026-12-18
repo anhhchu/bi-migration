@@ -330,3 +330,22 @@ def test_a_two_part_tableau_name_before_a_databricks_name_is_not_reported_but_a_
 
     assert [item["name"] for item in result["ignored"]] == ["main.salez"]
     assert "sales.OrderLine" in result["lines"][0]["rest"]
+
+
+def test_a_renamed_column_line_names_the_source_column_and_may_name_its_table_by_a_short_name(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    datasources = [{
+        "datasource_id": "ds-sql", "datasource_name": "Store Sales", "file_name": "Store Sales.tds",
+        "tables": {"orderline": {"name": "SalesDW.sales.OrderLine", "columns": ["NetAmountUSD", "StoreID"], "schemas": [],
+                                 "names": ["SalesDW.sales.OrderLine", "sales.OrderLine", "OrderLine"]}},
+    }]
+    lines = (
+        "OrderLine / NetAmountUSD: main.sales.orders.net_amount_usd\n"
+        "net: main.sales.orders.order_dt\n"  # the custom SQL's name after AS: not a source column, pairs nothing
+    )
+    pairs = pair_columns(checked_with_columns(tmp_path, lines), datasources)
+
+    assert [(pair["table"], pair["column"], pair["target_column"]) for pair in pairs] == [
+        ("SalesDW.sales.OrderLine", "NetAmountUSD", "net_amount_usd"),
+    ]
