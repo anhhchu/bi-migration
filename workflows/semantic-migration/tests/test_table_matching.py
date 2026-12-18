@@ -704,6 +704,8 @@ def test_step_2_and_genie_code_get_the_custom_sql_and_the_tables_chosen_for_it(t
     }
     assert len(shown["query_id"]) == 12
     assert "rows" not in shown  # It returns its tables' rows as they are.
+    # The source tables it reads, also through the temp table, for step 2's check before any Databricks table.
+    assert summary["source_tables"] == ["SalesDW.sales.OrderLine"]
     # The Initial SQL is shown because the custom SQL reads a temp table it builds.
     assert summary["initial_sql"] == [ORDERS_SETUP]
     assert summary["tables"][0]["tableau_table"] == "SalesDW.sales.OrderLine"

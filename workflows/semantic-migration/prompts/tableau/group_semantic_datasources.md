@@ -28,14 +28,15 @@ each query's tables, temp tables, and parameters. Datasources that read the same
 Copies of one query, which share a `query_id`, are strong evidence. When a custom SQL could not be
 read (`readable` is false), judge from its fields and the SQL text in the Datasource IR.
 
-Each group becomes one Metric View with one source, so put datasources in one group only when one
-source can return the rows each of them reads; a shared subject is not enough. A custom SQL's `rows`
-says how its rows differ from its tables' rows: `groups_by` (it aggregates, by those columns),
-`filters` (it keeps only rows with those values, also through temp tables), `distinct`, or `limit`.
-Such a query returns other rows than a datasource that reads the same tables directly, or than a
-query with other `rows`: put it in a group of its own, or with datasources reading the same query
-(the same `query_id`). Say so in the rationale's first sentence, for example "Daily cost per SKU
-for one week is kept apart from the usage records it is summed from."
+Datasources that read different tables still belong together when they share a subject: one Metric
+View can join or combine their tables. Only one case keeps datasources of one subject apart, because
+one Metric View could not return both sets of rows from one table: a custom SQL whose `rows` show
+that it aggregates (`groups_by`), filters (`filters`, also through temp tables), or keeps `distinct`
+or `limit` rows, and another datasource that reads one of the same tables, either as it is or
+through a query with other `rows`. Put those two in separate groups, unless they read the same query
+(the same `query_id`), and say so in the rationale's first sentence, for example "Daily cost per SKU
+for one week is kept apart from the usage records it is summed from." A custom SQL's `rows` say
+nothing against grouping it with datasources that read none of its tables.
 
 Never use internal Tableau identifiers such as `federated.*`, `Clipboard_*`, `DATA`, or `Menu`
 as group names.

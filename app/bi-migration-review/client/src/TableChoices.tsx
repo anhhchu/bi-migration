@@ -49,6 +49,7 @@ export type DatasourceChoice = {
   customSql: CustomSql[];
   initialSql: string[];
   otherWorkspace: string[];
+  sourceTables: string[];
 };
 export type GroupChoices = {
   groupId: string;

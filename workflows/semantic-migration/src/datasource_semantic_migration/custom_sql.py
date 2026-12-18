@@ -443,11 +443,19 @@ def row_shape(expression: exp.Expression, dialect: str | None) -> dict[str, Any]
     if select is not None:
         group = select.args.get("group")
         if group is not None:
+            # An output column's name by its expression: GROUP BY w.workspace_name is the output workspace_name.
+            outputs = {
+                (projection.unalias() if isinstance(projection, exp.Alias) else projection).sql(dialect=dialect):
+                projection.alias_or_name
+                for projection in select.expressions
+                if projection.alias_or_name
+            }
+
             def grouped(item: exp.Expression) -> str:
                 # GROUP BY 1, 2: the output column at that position, by its name.
                 if isinstance(item, exp.Literal) and item.is_int and 0 < int(item.this) <= len(select.expressions):
                     return select.expressions[int(item.this) - 1].alias_or_name or item.sql(dialect=dialect)
-                return item.sql(dialect=dialect)
+                return outputs.get(item.sql(dialect=dialect)) or item.sql(dialect=dialect)
 
             # GROUP BY ALL groups by every output column that is not an aggregate.
             shape["groups_by"] = [grouped(item) for item in group.expressions][:12] or [

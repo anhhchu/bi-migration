@@ -223,6 +223,13 @@ def test_the_grouping_prompt_explains_the_request_fields_it_relies_on():
         assert f"`{field}`" in prompt
     assert "not grouping evidence" not in prompt
     assert "Begin the `rationale` with one plain sentence" in prompt
+    # A custom SQL's rows keep it apart only from datasources reading one of its tables; the first wording ("only
+    # when one source can return the rows each of them reads") split every datasource into a group of its own.
+    for field in ("rows", "groups_by", "filters", "distinct", "limit"):
+        assert f"`{field}`" in prompt
+    assert "read different tables still belong together" in prompt
+    assert "one of the same tables" in prompt
+    assert "only when one source can return" not in prompt
 
 
 def asset(datasource_id, *, tables=("main.sales.orders",), source_system="tableau", name=None):

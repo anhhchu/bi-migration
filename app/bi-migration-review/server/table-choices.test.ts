@@ -448,3 +448,54 @@ describe('one Metric View per group', () => {
     expect(copies.groups[0].toCheck).toBe(false);
   });
 });
+
+describe('one Metric View per group, before any Databricks table is found', () => {
+  const group = (ids: string[]): ProposedGroup[] => [
+    {
+      groupId: 'g',
+      displayName: 'Positions',
+      confidence: 0.9,
+      datasources: ids.map((id) => ({ datasource_id: id, datasource_name: id })),
+      supporting: [],
+    },
+  ];
+  const notFound = (id: string, sourceTables: string[], customSql: TableMatch['custom_sql'] = []): TableMatch => ({
+    datasource_id: id,
+    datasource_name: id,
+    outcome: 'not_found',
+    tables: [],
+    source_tables: sourceTables,
+    custom_sql: customSql,
+  });
+  const filtered = [{ sql: 'SELECT ...', query_id: 'q1', rows: { filters: ["status = 'Open'"] } }];
+
+  it('compares the source tables by schema.table', () => {
+    const matches = [
+      notFound('Open positions', ['SalesDW.dbo.Positions'], filtered),
+      notFound('All positions', ['[dbo].[Positions]']),
+    ];
+    const [view] = buildTableChoices({
+      groups: group(['Open positions', 'All positions']),
+      matches,
+      decisions: parseTableDecisions(null),
+    }).groups;
+
+    expect(view.rowsCheck).toContain('while All positions reads dbo.Positions as it is');
+  });
+
+  it('leaves datasources that share no table together, with or without custom SQL', () => {
+    const matches = [
+      notFound('Report', ['IM.TBL_REPORT']),
+      notFound('Report new', ['IM.TBL_REPORT_NEW']),
+      notFound('Exceptions', ['DW.CER.FailTrade'], filtered),
+    ];
+    const [view] = buildTableChoices({
+      groups: group(['Report', 'Report new', 'Exceptions']),
+      matches,
+      decisions: parseTableDecisions(null),
+    }).groups;
+
+    expect(view.rowsCheck).toBeNull();
+    expect(view.toCheck).toBe(false);
+  });
+});

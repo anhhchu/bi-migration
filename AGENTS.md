@@ -77,6 +77,8 @@ History is minimal, so use short imperative commit subjects such as `Fix approve
 
 Always pass `--profile DEFAULT` for workspace CLI commands. Store production workflow inputs and outputs in configured Unity Catalog Volumes; do not embed local filesystem paths in generated manifests or prompts.
 
+Never copy, move, or delete input files or other Volume data without the user's approval, also into a test folder of your own: say what, how much, and where first. Run Jobs against the data where it is; when inputs sit in several folders, run Propose once per folder instead of combining them.
+
 Never set `DATABRICKS_AUTH_STORAGE=plaintext` when invoking the Databricks CLI. Use the profile's standard OAuth credential storage and refresh it with `databricks auth login --profile DEFAULT` when required.
 
 Before any expensive Databricks maintenance operation, explain the implementation and expected cost, then wait for user confirmation. This includes UC Volume "renames" that require recursive copy, artifact path rewriting, verification, and deletion because the CLI has no atomic move command. Report the estimated file count and data size before proceeding.

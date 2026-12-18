@@ -671,7 +671,7 @@ def run_table_matching(
     ``workspace_host``, the match says so (``other_workspace``). Tables named in SQL for another database (case B) are
     paired through the table list, by their full name, ``schema.table``, or bare name.
     """
-    from .semantic_groups import _mapping_targets
+    from .semantic_groups import _mapping_targets, tables_read
     from .table_list import pair_columns, pair_table_list, table_list_notes, tableau_names
 
     columns = [datasource_columns(ir) for ir in datasource_irs]
@@ -733,6 +733,9 @@ def run_table_matching(
         shown, initial_sql = custom_sql_shown(ir)
         if shown:
             match["custom_sql"] = shown
+        # The source tables it reads (Tableau tables, and the tables its custom SQL reads): step 2 compares them when
+        # it checks that one Metric View can serve a group, also before any Databricks table is found.
+        match["source_tables"] = sorted({item["table"] for item in tables_read(ir)})
         if initial_sql:
             match["initial_sql"] = initial_sql
         match["detailed_mapping_tables"] = sorted(mapped)
@@ -936,7 +939,7 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
             "candidates": match.get("candidates") or [],
             "detailed_mapping_tables": match.get("detailed_mapping_tables") or [],
             "reason": match.get("reason"),
-            **{key: match[key] for key in ("custom_sql", "initial_sql", "other_workspace") if match.get(key)},
+            **{key: match[key] for key in ("custom_sql", "initial_sql", "other_workspace", "source_tables") if match.get(key)},
         }
         for match in evidence.get("datasources") or []
     ]

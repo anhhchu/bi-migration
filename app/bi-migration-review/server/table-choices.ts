@@ -65,6 +65,8 @@ export type TableMatch = {
   initial_sql?: string[];
   // Databricks SQL that read its tables in another workspace: those workspaces' hosts.
   other_workspace?: string[];
+  // The source tables it reads: its Tableau tables, and the tables its custom SQL reads.
+  source_tables?: string[];
 };
 export type TableDecision = { tables?: string[]; left_out?: boolean; decided_by?: string; decided_at?: string };
 // A datasource placed in another group (a group key: its Propose folder name, or new-… for a group made here).
@@ -126,6 +128,8 @@ export type DatasourceChoice = {
   customSql: CustomSql[];
   initialSql: string[];
   otherWorkspace: string[];
+  // The source tables it reads (Tableau tables, and the tables its custom SQL reads), by their names there.
+  sourceTables: string[];
 };
 export type GroupChoices = {
   groupId: string;
@@ -433,6 +437,7 @@ function datasourceChoice(
     moved: Boolean(decisions.placements?.[match.datasource_id]),
     proposedGroup,
     customSql: match.custom_sql ?? [],
+    sourceTables: match.source_tables ?? [],
     initialSql: match.initial_sql ?? [],
     otherWorkspace: match.other_workspace ?? [],
   };
@@ -468,25 +473,45 @@ export function rowsCheck(datasources: DatasourceChoice[]): string | null {
   for (const item of active) {
     const shaped = item.customSql.find((sql) => sql.rows && Object.keys(sql.rows).length);
     if (!shaped?.rows) continue;
-    const tables = new Set(item.tables.map((table) => table.toLowerCase()));
+    const tables = tableIdentities(item);
     const queries = new Set(item.customSql.map((sql) => sql.query_id).filter(Boolean));
     const others = active.filter(
       (other) =>
         other !== item &&
-        other.tables.some((table) => tables.has(table.toLowerCase())) &&
+        [...tableIdentities(other).keys()].some((key) => tables.has(key)) &&
         !other.customSql.some((sql) => sql.query_id && queries.has(sql.query_id))
     );
     if (!others.length) continue;
-    const shared = others[0].tables.find((table) => tables.has(table.toLowerCase())) ?? '';
+    const shared = [...tableIdentities(others[0]).entries()].find(([key]) => tables.has(key))?.[1] ?? '';
     const how = others.every((other) => !other.customSql.length) ? 'as it is' : 'in another way';
     const reads = others.length === 1 ? 'reads' : 'read';
     return (
       `${item.name}'s custom SQL ${rowsText(shaped.rows)}, while ${listed(others.map((other) => other.name))} ` +
-      `${reads} ${shared.split('.').slice(1).join('.') || shared} ${how}. One Metric View can't serve both: move them ` +
-      'into separate groups.'
+      `${reads} ${shared} ${how}. One Metric View can't serve both: move them into separate groups.`
     );
   }
   return null;
+}
+
+/**
+ * The tables a datasource reads, by identity -> name to show: its Databricks tables, and the source tables it reads
+ * by schema.table (a Tableau table [dbo].[Orders] and a custom SQL's SalesDW.dbo.Orders are one table), so the check
+ * also works before any Databricks table is found.
+ */
+function tableIdentities(item: DatasourceChoice): Map<string, string> {
+  const identities = new Map<string, string>();
+  for (const table of item.tables) {
+    identities.set(`databricks:${table.toLowerCase()}`, table.split('.').slice(1).join('.') || table);
+  }
+  for (const table of item.sourceTables) {
+    const parts = table
+      .split('.')
+      .map((part) => part.replace(/^[[`"]|[\]`"]$/g, ''))
+      .filter(Boolean);
+    const name = parts.slice(-2).join('.');
+    if (name) identities.set(`source:${name.toLowerCase()}`, name);
+  }
+  return identities;
 }
 
 /** The step 2 view: the groups people see, each datasource with its tables and state, open questions first. */

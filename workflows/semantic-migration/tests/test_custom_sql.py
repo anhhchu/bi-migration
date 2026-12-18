@@ -223,5 +223,8 @@ def test_the_row_shape_says_how_a_querys_rows_differ_from_its_tables_rows():
     # A filter inside a temp table the Initial SQL builds counts too.
     assert "category <> 'Gift Card'" in through_temp["shape"]["filters"]
     assert any("OrderDate" in condition for condition in through_temp["shape"]["filters"])
+    # A grouped expression that is also selected is named by its output column.
+    named = read_query("SELECT w.name AS workspace, SUM(w.q) AS q FROM s.ws w GROUP BY w.name, w.region", "tsql")
+    assert named["shape"]["groups_by"] == ["workspace", "w.region"]
     assert read_query("SELECT a, b FROM s.t", "tsql")["shape"] == {}
     assert read_query("SELECT SUM(a) AS a FROM s.t", "tsql")["shape"] == {"groups_by": []}
