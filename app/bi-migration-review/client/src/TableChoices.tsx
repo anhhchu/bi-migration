@@ -64,6 +64,8 @@ export type GroupChoices = {
   confidence: number | null;
   rationale: string | null;
   toCheck: boolean;
+  // Why one Metric View can't serve the group as it is, or null.
+  rowsCheck: string | null;
 };
 export type TableChoicesView = {
   available: boolean;
@@ -882,7 +884,11 @@ function SurePill({ group }: { group: GroupChoices }) {
   return group.toCheck ? (
     <span
       className="choice-pill choice-pill--check"
-      title="Genie Code was less sure of this group: check its datasources"
+      title={
+        group.rowsCheck
+          ? "One Metric View can't serve this group as it is: check its datasources"
+          : 'Genie Code was less sure of this group: check its datasources'
+      }
     >
       <AlertCircle aria-hidden="true" /> {percent}% sure · check
     </span>
@@ -900,10 +906,16 @@ function GroupReason({ group }: { group: GroupChoices }) {
   const { short, cut } = shortReason(reason);
   return (
     <p className="choice-group__reason">
-      {group.toCheck
-        ? 'Genie Code was less sure of this group: move any datasource that belongs elsewhere (Move to another group). '
-        : ''}
-      Why together: {open ? reason.trim() : short}
+      {group.rowsCheck ? (
+        <strong className="choice-group__rows-check">
+          {group.rowsCheck} (Move to another group){reason ? ' ' : ''}
+        </strong>
+      ) : group.toCheck ? (
+        'Genie Code was less sure of this group: move any datasource that belongs elsewhere (Move to another group). '
+      ) : (
+        ''
+      )}
+      {reason ? <>Why together: {open ? reason.trim() : short}</> : null}
       {cut ? (
         <>
           {' '}
@@ -1026,7 +1038,7 @@ function GroupCard({
       ) : null}
       {expanded ? (
         <div className="choice-group__rows">
-          {group.rationale ? <GroupReason group={group} /> : null}
+          {group.rationale || group.rowsCheck ? <GroupReason group={group} /> : null}
           {[...openRows, ...shownOther].map((item) => (
             <DatasourceRow
               key={item.datasourceId}

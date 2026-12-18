@@ -33,8 +33,20 @@ export type TableEvidence = {
   versioned?: { current_rows?: string } | null;
   key?: string[];
 };
-/** A custom SQL relation as Tableau's Custom SQL dialog shows it; reason: why its tables could not be read. */
-export type CustomSql = { relation?: string | null; dialect?: string | null; sql: string; reason?: string };
+/** How a custom SQL's rows differ from its tables' rows (custom_sql.row_shape in the workflow). */
+export type RowShape = { groups_by?: string[]; filters?: string[]; distinct?: boolean; limit?: boolean };
+/**
+ * A custom SQL relation as Tableau's Custom SQL dialog shows it; reason: why its tables could not be read; rows: how
+ * its rows differ from its tables' rows; query_id: copies of one query share it.
+ */
+export type CustomSql = {
+  relation?: string | null;
+  dialect?: string | null;
+  sql: string;
+  reason?: string;
+  query_id?: string;
+  rows?: RowShape;
+};
 export type TableMatch = {
   datasource_id: string;
   datasource_name: string;
@@ -134,6 +146,8 @@ export type GroupChoices = {
   rationale: string | null;
   // Genie Code was less sure of it than CHECK_BELOW_CONFIDENCE: a person checks its datasources.
   toCheck: boolean;
+  // Why one Metric View can't serve the group as it is (rowsCheck), or null.
+  rowsCheck: string | null;
 };
 export type TableChoicesView = {
   groups: GroupChoices[];
@@ -426,6 +440,55 @@ function datasourceChoice(
 
 const OPEN: ChoiceState[] = ['confirm', 'missing'];
 
+const listed = (names: string[]) =>
+  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+/** What a custom SQL does to its tables' rows, in words: "adds up its rows by day, sku_name". */
+function rowsText(shape: RowShape): string {
+  const parts: string[] = [];
+  if (shape.groups_by)
+    parts.push(shape.groups_by.length ? `adds up its rows by ${shape.groups_by.join(', ')}` : 'adds up all its rows');
+  if (shape.filters?.length)
+    parts.push(
+      `keeps only the rows where ${shape.filters.slice(0, 2).join(' and ')}${shape.filters.length > 2 ? ', and more' : ''}`
+    );
+  if (shape.distinct) parts.push('removes duplicate rows');
+  if (shape.limit) parts.push('keeps only its first rows');
+  // ", and" between parts, so "by day, sku_name, and keeps only" never reads as one list of columns.
+  return parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * Whether one Metric View can serve a group: a group becomes one Metric View with one source, and a datasource whose
+ * custom SQL aggregates or filters returns other rows than a datasource reading the same tables as they are (or
+ * through another query). Copies of one query (the same query_id) are fine. The reason names them, or null.
+ */
+export function rowsCheck(datasources: DatasourceChoice[]): string | null {
+  const active = datasources.filter((item) => item.state !== 'left_out');
+  for (const item of active) {
+    const shaped = item.customSql.find((sql) => sql.rows && Object.keys(sql.rows).length);
+    if (!shaped?.rows) continue;
+    const tables = new Set(item.tables.map((table) => table.toLowerCase()));
+    const queries = new Set(item.customSql.map((sql) => sql.query_id).filter(Boolean));
+    const others = active.filter(
+      (other) =>
+        other !== item &&
+        other.tables.some((table) => tables.has(table.toLowerCase())) &&
+        !other.customSql.some((sql) => sql.query_id && queries.has(sql.query_id))
+    );
+    if (!others.length) continue;
+    const shared = others[0].tables.find((table) => tables.has(table.toLowerCase())) ?? '';
+    const how = others.every((other) => !other.customSql.length) ? 'as it is' : 'in another way';
+    const reads = others.length === 1 ? 'reads' : 'read';
+    return (
+      `${item.name}'s custom SQL ${rowsText(shaped.rows)}, while ${listed(others.map((other) => other.name))} ` +
+      `${reads} ${shared.split('.').slice(1).join('.') || shared} ${how}. One Metric View can't serve both: move them ` +
+      'into separate groups.'
+    );
+  }
+  return null;
+}
+
 /** The step 2 view: the groups people see, each datasource with its tables and state, open questions first. */
 export function buildTableChoices({
   groups,
@@ -467,6 +530,8 @@ export function buildTableChoices({
       })
       .sort((left, right) => order[left.state] - order[right.state] || left.name.localeCompare(right.name));
     group.supporting.forEach((member) => grouped.add(member.datasource_id));
+    // Marked to check whatever Genie Code's confidence: one Metric View can't serve these rows.
+    const differentRows = rowsCheck(datasources);
     return {
       groupId: group.groupId,
       displayName: group.displayName,
@@ -480,7 +545,9 @@ export function buildTableChoices({
       built: builtGroupIds.has(group.groupId),
       confidence: typeof group.confidence === 'number' ? group.confidence : null,
       rationale: group.rationale?.trim() || null,
-      toCheck: typeof group.confidence === 'number' && group.confidence < CHECK_BELOW_CONFIDENCE,
+      toCheck:
+        (typeof group.confidence === 'number' && group.confidence < CHECK_BELOW_CONFIDENCE) || differentRows !== null,
+      rowsCheck: differentRows,
     };
   });
   const waiting = effective.unplaced.flatMap((member): DatasourceChoice[] => {

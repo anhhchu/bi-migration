@@ -376,3 +376,75 @@ describe('group answers in step 2', () => {
     expect(tableChoiceSchema.safeParse({ datasourceId: 'x', moveTo: 'sales', leftOut: true }).success).toBe(false);
   });
 });
+
+describe('one Metric View per group', () => {
+  const dbu: TableMatch = {
+    datasource_id: 'ds-dbu',
+    datasource_name: 'DBU Cost by SKU',
+    outcome: 'given',
+    tables: [
+      { table: 'system.billing.usage', how: 'named_in_sql' },
+      { table: 'system.billing.list_prices', how: 'named_in_sql' },
+    ],
+    custom_sql: [
+      {
+        sql: 'SELECT ...',
+        query_id: 'q-daily',
+        rows: { groups_by: ['day', 'sku_name'], filters: ["usage_date >= '2026-11-01'"] },
+      },
+    ],
+  };
+  const billing: TableMatch = {
+    datasource_id: 'ds-billing',
+    datasource_name: 'Billing Export',
+    outcome: 'found',
+    tables: [{ table: 'system.billing.usage', how: 'found' }],
+  };
+  const platform: ProposedGroup[] = [
+    {
+      groupId: 'platform',
+      displayName: 'Platform Usage',
+      confidence: 0.9,
+      datasources: [
+        { datasource_id: 'ds-dbu', datasource_name: 'DBU Cost by SKU' },
+        { datasource_id: 'ds-billing', datasource_name: 'Billing Export' },
+      ],
+      supporting: [],
+    },
+  ];
+
+  it('marks a group to check when a custom SQL that aggregates or filters shares tables with a plain datasource', () => {
+    const [group] = buildTableChoices({
+      groups: platform,
+      matches: [dbu, billing],
+      decisions: parseTableDecisions(null),
+    }).groups;
+
+    expect(group.toCheck).toBe(true);
+    expect(group.rowsCheck).toBe(
+      "DBU Cost by SKU's custom SQL adds up its rows by day, sku_name, and keeps only the rows where usage_date >= " +
+        "'2026-11-01', while Billing Export reads billing.usage as it is. One Metric View can't serve both: move " +
+        'them into separate groups.'
+    );
+  });
+
+  it('clears the check once they are in separate groups, and copies of one query share a group', () => {
+    const moved = withNewGroup(parseTableDecisions(null), 'ds-billing', 'Usage records', 'new-1', 'a', 'b');
+    const view = buildTableChoices({ groups: platform, matches: [dbu, billing], decisions: moved });
+    const copy: TableMatch = { ...dbu, datasource_id: 'ds-copy', datasource_name: 'DBU Cost copy' };
+    const copies = buildTableChoices({
+      groups: [
+        {
+          ...platform[0],
+          datasources: [platform[0].datasources[0], { datasource_id: 'ds-copy', datasource_name: 'DBU Cost copy' }],
+        },
+      ],
+      matches: [dbu, copy],
+      decisions: parseTableDecisions(null),
+    });
+
+    expect(view.groups.every((group) => group.rowsCheck === null)).toBe(true);
+    expect(copies.groups[0].rowsCheck).toBeNull();
+    expect(copies.groups[0].toCheck).toBe(false);
+  });
+});

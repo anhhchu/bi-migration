@@ -764,8 +764,9 @@ def _custom_sql_relations(datasource_ir: dict[str, Any]) -> list[tuple[dict[str,
 
 def custom_sql_shown(datasource_ir: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     """Each custom SQL relation as Tableau's Custom SQL dialog shows it, for step 2: ``[{relation, dialect, sql}]``,
-    with ``reason`` when its tables could not be read; and the Initial SQL of the connections whose custom SQL reads
-    temp tables that Initial SQL builds, each once."""
+    with ``reason`` when its tables could not be read, ``rows`` when its rows differ from its tables' rows
+    (``custom_sql.row_shape``: step 2 checks that a group can be one Metric View), and ``query_id`` (copies of one
+    query share it); and the Initial SQL of the connections whose custom SQL reads temp tables it builds, each once."""
     shown, initial_sql = [], []
     for relation, read in _custom_sql_relations(datasource_ir):
         shown.append(
@@ -773,6 +774,8 @@ def custom_sql_shown(datasource_ir: dict[str, Any]) -> tuple[list[dict[str, Any]
                 "relation": relation.get("name"),
                 "dialect": read.get("dialect"),
                 "sql": read.get("dialog_sql") or read.get("sql") or relation["custom_sql"],
+                **({"query_id": str(read["sql_hash"])[:12]} if read.get("sql_hash") else {}),
+                **({"rows": read["shape"]} if read.get("shape") else {}),
                 **({"reason": read["error"]} if not read.get("readable") and read.get("error") else {}),
             }
         )

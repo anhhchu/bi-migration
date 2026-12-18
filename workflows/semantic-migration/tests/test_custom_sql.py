@@ -204,3 +204,24 @@ def test_a_struct_field_counts_as_its_top_level_column():
     assert {item["column"] for item in columns["usage_usd"]["reads"]} == {"usage_quantity", "pricing"}
     assert columns["job"]["reads"] == [{"table": "system.billing.usage", "column": "usage_metadata"}]
     assert set(read["table_columns"]["system.billing.list_prices"]) == {"pricing", "sku_name"}
+
+
+def test_the_row_shape_says_how_a_querys_rows_differ_from_its_tables_rows():
+    daily = read_query(
+        "SELECT u.usage_date AS day, u.sku_name, SUM(u.usage_quantity) AS dbus FROM system.billing.usage u "
+        "JOIN system.billing.list_prices p ON p.sku_name = u.sku_name "
+        "WHERE u.usage_date >= DATE'2026-11-01' GROUP BY 1, 2",
+        "databricks",
+    )
+    through_temp = read_query(
+        "SELECT * FROM #orders WHERE category <> 'Gift Card'", "tsql", setup=read_setup_sql(SYNAPSE_SETUP, "tsql"),
+        setup_sql=SYNAPSE_SETUP,
+    )
+
+    # GROUP BY 1, 2 names the output columns; the join condition is not a filter.
+    assert daily["shape"] == {"groups_by": ["day", "sku_name"], "filters": ["u.usage_date >= CAST('2026-11-01' AS DATE)"]}
+    # A filter inside a temp table the Initial SQL builds counts too.
+    assert "category <> 'Gift Card'" in through_temp["shape"]["filters"]
+    assert any("OrderDate" in condition for condition in through_temp["shape"]["filters"])
+    assert read_query("SELECT a, b FROM s.t", "tsql")["shape"] == {}
+    assert read_query("SELECT SUM(a) AS a FROM s.t", "tsql")["shape"] == {"groups_by": []}

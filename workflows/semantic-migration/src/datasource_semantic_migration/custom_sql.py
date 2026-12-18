@@ -433,6 +433,60 @@ def _trace_columns(
     return columns, None
 
 
+def row_shape(expression: exp.Expression, dialect: str | None) -> dict[str, Any]:
+    """How the rows a query returns differ from the rows of the tables it reads, also through temp tables: the
+    columns it groups by (``GROUP BY``, or aggregates without one), its fixed filters (a column compared with a
+    value or a variable, in any ``WHERE``), ``DISTINCT``, and a row limit (``LIMIT``, ``TOP``). Joins are not filters here. Empty
+    when the query returns its tables' rows as they are."""
+    shape: dict[str, Any] = {}
+    select = expression if isinstance(expression, exp.Select) else expression.find(exp.Select)
+    if select is not None:
+        group = select.args.get("group")
+        if group is not None:
+            def grouped(item: exp.Expression) -> str:
+                # GROUP BY 1, 2: the output column at that position, by its name.
+                if isinstance(item, exp.Literal) and item.is_int and 0 < int(item.this) <= len(select.expressions):
+                    return select.expressions[int(item.this) - 1].alias_or_name or item.sql(dialect=dialect)
+                return item.sql(dialect=dialect)
+
+            # GROUP BY ALL groups by every output column that is not an aggregate.
+            shape["groups_by"] = [grouped(item) for item in group.expressions][:12] or [
+                projection.alias_or_name for projection in select.expressions
+                if projection.find(exp.AggFunc) is None and projection.alias_or_name
+            ][:12]
+        elif any(
+            projection.find(exp.AggFunc) is not None and projection.find(exp.Window) is None
+            for projection in select.expressions
+        ):
+            shape["groups_by"] = []
+        if select.args.get("distinct") is not None:
+            shape["distinct"] = True
+        if select.args.get("limit") is not None:
+            shape["limit"] = True
+    filters = []
+    for where in expression.find_all(exp.Where):
+        conditions = [where.this]
+        while conditions:
+            condition = conditions.pop(0)
+            if isinstance(condition, exp.And):
+                conditions.extend([condition.left, condition.right])
+                continue
+            if isinstance(condition, exp.Paren):
+                conditions.append(condition.this)
+                continue
+            columns = list(condition.find_all(exp.Column))
+            # A value: a literal, or a variable the Initial SQL sets (@AsOf) or a parameter.
+            literals = list(condition.find_all(exp.Literal, exp.Boolean, exp.Null, exp.Placeholder, exp.Parameter))
+            # A column compared with a value; a condition between two tables' columns is a join, not a filter.
+            if columns and literals and not condition.find(exp.Subquery):
+                text = condition.sql(dialect=dialect)
+                if text not in filters:
+                    filters.append(text[:200])
+    if filters:
+        shape["filters"] = filters[:12]
+    return shape
+
+
 def normalized_sql_hash(sql: str, setup_sql: str | None = None) -> str:
     """Same text, ignoring case and spacing, gives the same hash; setup SQL counts when the query depends on it."""
     text = re.sub(r"\s+", " ", sql).strip().casefold()
@@ -507,6 +561,8 @@ def read_query(
         tables.append(key)
     result["tables"] = tables
     result["table_columns"] = _columns_by_table(expanded, defaults, spellings)
+    # Grouping keeps a query that aggregates or filters apart from datasources reading its tables as they are.
+    result["shape"] = row_shape(expanded, dialect)
 
     def temp_entry(key: str) -> dict[str, Any]:
         item = setup.temp_tables.get(key)

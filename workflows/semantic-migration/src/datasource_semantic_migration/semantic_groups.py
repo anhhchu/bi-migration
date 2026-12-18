@@ -416,6 +416,8 @@ def _custom_sql_evidence(datasource_ir: dict[str, Any]) -> list[dict[str, Any]]:
                 "temp_tables": [item.get("name") for item in read.get("temp_tables") or []],
                 "parameters": [item.get("parameter") for item in read.get("parameters") or []],
                 "readable": bool(read.get("readable")),
+                # How its rows differ from its tables' rows (groups_by, filters, distinct, limit); none: the same.
+                **({"rows": read["shape"]} if read.get("shape") else {}),
                 **({"reason": read["error"]} if read.get("error") else {}),
             }
         )

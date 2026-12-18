@@ -698,9 +698,12 @@ def test_step_2_and_genie_code_get_the_custom_sql_and_the_tables_chosen_for_it(t
     (tmp_path / "table-matching" / "matches.json").write_text(json.dumps(evidence), encoding="utf-8")
 
     summary = table_match_summary(tmp_path)[0]
-    assert summary["custom_sql"] == [
-        {"relation": "Custom SQL Query", "dialect": "tsql", "sql": "SELECT t.store_id, t.net FROM #orders t"}
-    ]
+    [shown] = summary["custom_sql"]
+    assert {key: shown[key] for key in ("relation", "dialect", "sql")} == {
+        "relation": "Custom SQL Query", "dialect": "tsql", "sql": "SELECT t.store_id, t.net FROM #orders t"
+    }
+    assert len(shown["query_id"]) == 12
+    assert "rows" not in shown  # It returns its tables' rows as they are.
     # The Initial SQL is shown because the custom SQL reads a temp table it builds.
     assert summary["initial_sql"] == [ORDERS_SETUP]
     assert summary["tables"][0]["tableau_table"] == "SalesDW.sales.OrderLine"

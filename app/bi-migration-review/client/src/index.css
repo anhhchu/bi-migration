@@ -3738,6 +3738,14 @@ button,
   color: color-mix(in srgb, color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600)) 80%, var(--shade-base));
 }
 
+/* One Metric View can't serve the group as it is: said first, in the "check" orange. */
+.choice-group__rows-check {
+  display: block;
+  margin-bottom: 4px;
+  color: color-mix(in srgb, color-mix(in srgb, var(--db-warning) 55%, var(--db-lava-600)) 80%, var(--shade-base));
+  font-weight: 600;
+}
+
 /* Genie Code's reason for a group: padded like the datasource rows under it. */
 .choice-group__reason {
   margin: 0;
