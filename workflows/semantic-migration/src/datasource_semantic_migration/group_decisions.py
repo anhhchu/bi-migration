@@ -185,7 +185,7 @@ def remove_unbuilt_folder(entry: dict[str, Any]) -> bool:
 def semantic_assets_for_run(run_root: str | Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Each datasource of a run as grouping reads it, and the run's normalized mapping."""
     internal = Path(run_root) / "_internal"
-    mapping = load_table_mapping(internal / "table-mapping.normalized.yaml")
+    mapping = load_table_mapping(internal / "table-mapping.normalized.yaml", allow_empty=True)
     inventory_path = internal / "inventory" / "input-inventory.json"
     assets = _semantic_assets(
         datasource_ir_index=_read_json(internal / "ir" / "datasource-ir-index.json"),

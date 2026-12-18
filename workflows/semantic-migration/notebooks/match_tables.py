@@ -8,7 +8,7 @@ from databricks.sdk import WorkspaceClient
 from datasource_semantic_migration.artifacts import write_json_artifact
 from datasource_semantic_migration.ir_index import consolidate_datasource_ir_index
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
-from datasource_semantic_migration.table_mapping import TABLE_LIST_FILE, TableMappingError, normalized_mapping_path
+from datasource_semantic_migration.table_mapping import TABLE_LIST_FILE, normalized_mapping_path
 from datasource_semantic_migration.table_matching import match_summary_text, run_table_matching
 from datasource_semantic_migration.unity_catalog import UnityCatalog
 
@@ -48,11 +48,15 @@ mapping, evidence = run_table_matching(
     workspace_host=client.config.host,
 )
 matches_path = write_json_artifact(evidence, internal_root / "table-matching" / "matches.json")
-if not mapping["table_mappings"]:
-    raise TableMappingError(
-        f"No datasource's tables were found ({match_summary_text(evidence)}). Searched "
-        f"{', '.join(evidence['searched_schemas'] + evidence['listed_tables']) or 'nothing'}: "
-        "list the schemas or tables that hold the data, or pair a datasource with its tables on one line."
+# No datasource's tables found: grouping goes on (it reads the Tableau files), and step 2 asks for each
+# datasource's tables. A table list that names nothing usable stopped the run already, in the first task.
+no_tables_found = not mapping["table_mappings"]
+if no_tables_found:
+    print(
+        f"Notice: no datasource's tables were found ({match_summary_text(evidence)}). Searched "
+        f"{', '.join(evidence['searched_schemas'] + evidence['listed_tables']) or 'nothing'}. Grouping continues; "
+        "step 2 asks for each datasource's tables. To find them here, list the schemas or tables that hold the data, "
+        "or pair a datasource with its tables on one line, and propose again."
     )
 mapping_path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
 for match in evidence["datasources"]:
@@ -64,6 +68,7 @@ result = {
     "candidate_table_count": evidence["candidate_count"],
     "matches_path": str(matches_path),
     "mapping_path": mapping_path.as_posix(),
+    "no_tables_found": no_tables_found,
 }
 print("\n=== Match Tables ===")
 print(format_notebook_result(result))

@@ -6,6 +6,8 @@ __pycache__/
 build/
 dist/
 .databricks/genie-code-*.json
+# Per-workspace install settings (catalog, Volumes, a PyPI mirror URL): never committed
+.databricks/bi-migration/
 
 # Downloaded BI sample binaries stay local or in a governed UC Volume.
 samples/**

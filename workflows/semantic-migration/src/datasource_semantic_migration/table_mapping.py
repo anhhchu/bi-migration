@@ -470,13 +470,16 @@ def load_table_mapping(
     paths: str | Path | Iterable[str | Path],
     *,
     table_exists: Callable[[str], bool] | None = None,
+    allow_empty: bool = False,
 ) -> dict[str, Any]:
     """Load and merge one or more mapping files into the internal mapping document.
 
-    Rows that cannot be used are left out; it raises only when no usable row is left.
+    Rows that cannot be used are left out; it raises when no usable row is left, unless ``allow_empty``: the run's
+    normalized mapping after table matching, which is empty when no datasource's tables were found (Propose then
+    groups the datasources and step 2 asks for their tables).
     """
     mapping, skipped = read_table_mappings(paths, table_exists=table_exists)
-    if not mapping["table_mappings"]:
+    if not mapping["table_mappings"] and not allow_empty:
         raise TableMappingError(no_usable_mapping_message(skipped))
     return mapping
 

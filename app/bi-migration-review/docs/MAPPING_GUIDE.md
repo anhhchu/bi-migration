@@ -83,6 +83,8 @@ Each datasource gets one of these outcomes, shown in the grouping review:
 - **Needs a choice:** another listed table has the same columns, such as a copy in an archive schema or a view over the same table. The best set is used for now; to choose another, name the right tables on a line and propose again.
 - **Not found:** no listed table has its columns. List the schema that holds them, or pair the datasource with its tables on a line.
 
+When no datasource's tables are found at all, Propose still groups the datasources, from their Tableau files, and step 2 asks for each one's tables.
+
 Each table's grain and business key are worked out from its data when the build runs (a declared key, or a column that is unique; versioned tables with `valid_from`/`valid_to` and similar columns are recognized, with their current rows). They are information for Genie Code and for you, never a question.
 
 ## Detailed table mappings (optional)

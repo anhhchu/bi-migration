@@ -450,7 +450,7 @@ def build_grouping_request(
     mapping_path: str | Path,
     grouping_result_path: str | Path,
 ) -> dict[str, Any]:
-    mapping = load_table_mapping(mapping_path)
+    mapping = load_table_mapping(mapping_path, allow_empty=True)  # empty when no tables were found
     semantic_assets = _semantic_assets(
         datasource_ir_index=datasource_ir_index,
         metric_ir_index=metric_ir_index,
@@ -786,7 +786,7 @@ def build_semantic_groups(
     candidate_catalog: str,
     candidate_schema: str,
 ) -> dict[str, Any]:
-    mapping = load_table_mapping(mapping_path)
+    mapping = load_table_mapping(mapping_path, allow_empty=True)  # empty when no tables were found
     semantic_assets = _semantic_assets(
         datasource_ir_index=datasource_ir_index,
         metric_ir_index=metric_ir_index,

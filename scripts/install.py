@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_settings import APP_NAME, ROOT, WORKFLOW_DIR, apply_settings, save_settings  # noqa: E402
+from install_settings import APP_NAME, ROOT, WORKFLOW_DIR, apply_settings, load_settings, save_settings  # noqa: E402
 
 WORKFLOW = WORKFLOW_DIR
 
@@ -88,6 +88,11 @@ def main() -> None:
     parser.add_argument("--warehouse-id", help="SQL warehouse ID (default: running, serverless, or starter warehouse)")
     parser.add_argument("--upload-volume", help="Existing Volume for App uploads, as catalog.schema.volume")
     parser.add_argument("--target", default="dev", help="Bundle target name")
+    parser.add_argument(
+        "--package-index",
+        help="This workspace's PyPI mirror, when serverless Jobs cannot reach public PyPI; saved for later deploys "
+        "('' removes it). Never printed, and kept out of the repository",
+    )
     parser.add_argument("--yes", action="store_true", help="Create missing schemas and Volumes without asking")
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without changing the workspace")
     parser.add_argument(
@@ -97,6 +102,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # The workspace's PyPI mirror: as given, or kept from the last install ('' removes it). Never printed.
+    saved_index = (load_settings(args.profile) or {}).get("package_index")
+    package_index = args.package_index if args.package_index is not None else saved_index
     # Number checks keep copies of Tableau extracts here, apart from the candidate Metric Views people browse.
     staging_schema = args.staging_schema or f"{args.schema}_staging"
     output_volume = args.output_volume or f"{args.catalog}.{args.schema}.semantic_workflows"
@@ -141,6 +149,8 @@ def main() -> None:
     print(f"  Run artifacts Volume    {output_volume}")
     print(f"  Upload Volume           {upload_volume}")
     print(f"  App                     {APP_NAME} ({app_state})")
+    if package_index:
+        print("  Python packages         from this workspace's package index")
     print(f"  Create first            {', '.join(name for _, name in missing) or 'nothing'}")
     print("  Then deploy             semantic workflow Jobs, dashboard Jobs, and the App")
     settings = {
@@ -152,6 +162,8 @@ def main() -> None:
         "warehouse_id": warehouse["id"],
         "target": args.target,
     }
+    if package_index:
+        settings["package_index"] = package_index
     if args.dry_run:
         return
     if args.configure_only:

@@ -155,10 +155,41 @@ def configure_genie_task(
         )
 
 
+INDEX_URL_PREFIX = "--index-url"
+
+
+def with_package_index(dependencies: list[str], package_index: str) -> list[str]:
+    """A Job environment's packages installed from ``package_index`` (the workspace's own PyPI mirror): its index line
+    first, replacing one an earlier deploy added. Without a package index, the packages are left as they are."""
+    if not package_index:
+        return list(dependencies)
+    return [f"{INDEX_URL_PREFIX}={package_index}", *(item for item in dependencies if not item.startswith(INDEX_URL_PREFIX))]
+
+
+def use_package_index(*, profile: str, job_id: int, package_index: str) -> None:
+    """Install every environment of a deployed Job from the workspace's PyPI mirror (serverless tasks install from
+    public PyPI otherwise, which some workspaces cannot reach)."""
+    job = run_cli(["jobs", "get", str(job_id), "--output", "json"], profile=profile)
+    settings = job["settings"]
+    for environment in settings.get("environments") or []:
+        spec = environment.setdefault("spec", {})
+        spec["dependencies"] = with_package_index(spec.get("dependencies") or [], package_index)
+    for read_only_key in ("deployment", "edit_mode", "format"):
+        settings.pop(read_only_key, None)
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as handle:
+        json.dump({"job_id": job_id, "new_settings": settings}, handle)
+        handle.flush()
+        run_cli(["api", "post", "/api/2.1/jobs/reset", "--json", f"@{handle.name}", "--output", "json"], profile=profile)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Deploy the datasource semantic migration workflow")
     parser.add_argument("--profile", default="DEFAULT")
     parser.add_argument("--target", default="dev")
+    parser.add_argument(
+        "--package-index",
+        help="This workspace's PyPI mirror, when it cannot reach public PyPI (default: the one install.py saved)",
+    )
     return parser.parse_args()
 
 
@@ -241,6 +272,14 @@ def main() -> None:
             "genie_candidate_path": "{{tasks.build_deterministic_patches.values.genie_candidate_path}}",
         },
     )
+    # The workspace's own PyPI mirror, when it has one: never printed, since a mirror URL can carry a token.
+    package_index = arguments.package_index if arguments.package_index is not None else (settings or {}).get("package_index")
+    if package_index:
+        progress("Installing the Jobs' Python packages from this workspace's package index")
+        for resource_key in summary.get("resources", {}).get("jobs", {}):  # every Job of the bundle
+            use_package_index(
+                profile=arguments.profile, job_id=resource_id(summary, resource_key), package_index=package_index
+            )
     # Every Job now uses the current automations, so the ones replaced by an edited prompt can go.
     for name in SUPERSEDED_AUTOMATIONS:
         progress(f"Deleting the replaced Genie Code automation {name.rsplit('/', 1)[-1]}")

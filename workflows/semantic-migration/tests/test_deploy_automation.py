@@ -88,3 +88,35 @@ def test_a_failed_deletion_does_not_stop_the_deploy(deploy, monkeypatch):
 
     monkeypatch.setattr(deploy, "run_cli", run_cli)
     assert deploy.delete_automation(profile="DEFAULT", name="automations/old") is False
+
+
+def test_without_a_package_index_the_jobs_packages_stay_as_they_are(deploy):
+    packages = ["../dist/*.whl", "lark==1.3.1"]
+
+    assert deploy.with_package_index(packages, "") == packages
+    assert deploy.with_package_index(packages, None) == packages
+
+
+def test_a_package_index_installs_every_environment_from_the_workspace_mirror(deploy, monkeypatch):
+    mirror = "https://mirror.example.com/simple"
+    job = {"settings": {"name": "Propose", "deployment": {"kind": "BUNDLE"}, "environments": [
+        {"environment_key": "workflow", "spec": {"dependencies": ["../dist/x.whl", "lark==1.3.1"]}},
+        {"environment_key": "extracts", "spec": {"dependencies": ["--index-url=https://old.example.com", "tableauhyperapi"]}},
+    ]}}
+    sent = {}
+
+    def run_cli(arguments, *, profile, target=None):
+        if arguments[:2] == ["jobs", "get"]:
+            return job
+        sent.update(json.loads(Path(arguments[arguments.index("--json") + 1][1:]).read_text(encoding="utf-8")))
+        return {}
+
+    monkeypatch.setattr(deploy, "run_cli", run_cli)
+    deploy.use_package_index(profile="p", job_id=7, package_index=mirror)
+
+    environments = {item["environment_key"]: item["spec"]["dependencies"] for item in sent["new_settings"]["environments"]}
+    assert environments == {
+        "workflow": [f"--index-url={mirror}", "../dist/x.whl", "lark==1.3.1"],
+        "extracts": [f"--index-url={mirror}", "tableauhyperapi"],  # an earlier mirror line is replaced, not kept twice
+    }
+    assert sent["job_id"] == 7 and "deployment" not in sent["new_settings"]

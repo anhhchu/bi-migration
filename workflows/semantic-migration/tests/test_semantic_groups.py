@@ -426,3 +426,31 @@ def test_mapping_rows_also_match_the_tables_named_in_custom_sql():
     selected, targets = _mapping_targets(mapping, ir)
 
     assert targets == ["main.sales.order_lines"]
+
+
+def test_grouping_goes_on_when_no_datasources_tables_were_found(tmp_path):
+    from datasource_semantic_migration.table_mapping import TableMappingError, load_table_mapping
+
+    sample_root, datasource_ir, _, datasource_path, metric_path = tableau_artifacts(tmp_path)
+    empty = tmp_path / "table-mapping.normalized.yaml"
+    empty.write_text(yaml.safe_dump({"version": "1.0", "table_mappings": [], "relationships": []}), encoding="utf-8")
+
+    request = build_grouping_request(
+        inventory={"workflow_run_id": "run-123"},
+        datasource_ir_index={
+            "datasources": [{"datasource_id": datasource_ir["datasource_id"], "output_path": datasource_path.as_posix()}]
+        },
+        metric_ir_index={
+            "datasources": [{"datasource_id": datasource_ir["datasource_id"], "output_path": metric_path.as_posix()}]
+        },
+        mapping_path=empty,
+        grouping_result_path=tmp_path / "proposal.json",
+    )
+
+    # The datasource is still sent to Genie Code, without tables: step 2 asks for them.
+    assert [item["datasource_id"] for item in request["datasources"]] == [datasource_ir["datasource_id"]]
+    assert all(not item["databricks_tables"] for item in request["datasources"][0]["tables_read"])
+    # Everywhere else an empty mapping is still an error, as before.
+    with pytest.raises(TableMappingError):
+        load_table_mapping(empty)
+    assert load_table_mapping(empty, allow_empty=True)["table_mappings"] == []
