@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from datasource_semantic_migration.metric_repair import disallowed_tables, target_lineage
+from datasource_semantic_migration.metric_repair import disallowed_tables, lineage_columns, target_lineage
 from datasource_semantic_migration.notebook_results import format_notebook_result, render_volume_links_html
 from datasource_semantic_migration.artifacts import write_json_artifact
 
@@ -81,7 +81,10 @@ if definition:
         }
     )
     if unexpected_tables:
-        findings.append({"code": "DISALLOWED_LINEAGE", "severity": "ERROR", "tables": unexpected_tables})
+        # With the columns read from each, so step 3 can ask whether to use the table.
+        read_columns = lineage_columns(metric_document) if metric_document else {}
+        findings.append({"code": "DISALLOWED_LINEAGE", "severity": "ERROR", "tables": unexpected_tables,
+                         "columns": {table: read_columns.get(table, []) for table in unexpected_tables}})
     if agent_result is None:
         dimensions = (metric_document or {}).get("dimensions", [])
         measures = (metric_document or {}).get("measures", [])

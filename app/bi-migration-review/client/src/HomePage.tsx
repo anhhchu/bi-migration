@@ -126,7 +126,7 @@ const STATUSES = [
 ];
 
 const HUMAN_ONLY = [
-  'Table mapping: a table that could not be found, a wrong column, a join, or a datasource filter',
+  'Table mapping: a table that could not be found, a table the Metric View reads that nobody approved (use it, or change the tables), a wrong column, a join, or a datasource filter',
   'Metric View: numbers or formulas that differ from Tableau, fields that couldn’t be built, a name used twice, or measures that can’t be compared',
   'Databricks setup: permissions or a SQL warehouse',
   'Production sign-off',

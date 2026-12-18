@@ -20,9 +20,11 @@ from datasource_semantic_migration.metric_repair import (
     target_lineage,
 )
 from datasource_semantic_migration.decisions import (
+    approve_tables,
     genie_result,
     intended_changes,
     load_decisions,
+    pending_table_approvals,
     record_outcome,
     removed_by_decision,
     save_decisions,
@@ -102,6 +104,20 @@ if genie_patch is not None:
         raise ValueError(f"Unsupported Genie patch status: {genie_patch['status']}")
     if genie_patch["status"] == "APPLIED" and not genie_path.is_file():
         raise FileNotFoundError(f"Applied Genie patch did not write candidate YAML: {genie_path}")
+# Tables people approved in step 3 ("Yes, use this table") join the group's tables first, as a step 2 choice would,
+# so every check below allows them. They stay approved even if this run's edits are rolled back.
+approved_ids: list[str] = []
+if from_decisions:
+    approvals = pending_table_approvals(json.loads((attempt_dir / "decisions-applied.json").read_text(encoding="utf-8")))
+    if approvals:
+        approval_mapping_path = Path(manifest.get("mapping_path") or group_path / "mapping.yaml")
+        approval_mapping = (
+            yaml.safe_load(approval_mapping_path.read_text(encoding="utf-8")) or {} if approval_mapping_path.is_file() else {}
+        )
+        approved_ids = approve_tables(manifest, approval_mapping, approvals)
+        approval_mapping_path.write_text(yaml.safe_dump(approval_mapping, sort_keys=False), encoding="utf-8")
+        write_json_artifact(manifest, group_internal_path / "group-manifest.json")
+        print(f"Approved in step 3: {', '.join(str(item['operation']['table']) for item in approvals)}")
 allowed_tables = set(manifest["target_tables"])
 # Genie Code's outcome per request in Repair and recheck (decision id -> its edits, the names it left as they were),
 # and its note, shown once in the App.
@@ -133,7 +149,9 @@ if from_decisions:
 else:
     candidate = yaml.safe_load(genie_path.read_text(encoding="utf-8")) if genie_path.is_file() else deterministic
 candidate = candidate or {}
-unexpected_tables = sorted(set(target_lineage(candidate)) - allowed_tables)
+# A table nobody approved that the Metric View already read before this run is a question for a person in step 3
+# ("Should this Metric View read …?"), not a failure. Only a table this run's edits would add stops it.
+unexpected_tables = sorted(set(target_lineage(candidate)) - allowed_tables - set(target_lineage(before)))
 if unexpected_tables:
     raise RuntimeError(f"Candidate patch references disallowed tables: {unexpected_tables}")
 if not candidate.get("measures"):
@@ -387,7 +405,7 @@ if from_decisions:
     current_decisions = load_decisions(group_path)  # Re-read: people may have decided more while this ran.
     save_decisions(group_path, record_outcome(
         current_decisions,
-        applied=applied_ids if not rolled_back else [],
+        applied=[*(applied_ids if not rolled_back else []), *approved_ids],
         rolled_back=[*applied_ids, *genie_built] if rolled_back else [],
         reverted=reverted_ids if not rolled_back else [],
         stale=applied_patch.get("stale_decisions") or {},
@@ -396,7 +414,7 @@ if from_decisions:
              "rollback_reason": rollback_reason, "regressions": regressions[:20]},
     ))
     summary["mode"] = "decisions"
-    summary["decisions_applied"] = applied_ids if not rolled_back else []
+    summary["decisions_applied"] = [*(applied_ids if not rolled_back else []), *approved_ids]
     summary["genie_built"] = [] if rolled_back else genie_built
     summary["genie_asked"] = len(genie_results)
     # Genie Code's note on this Repair and recheck, shown once in the App.

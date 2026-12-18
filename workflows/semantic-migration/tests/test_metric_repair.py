@@ -130,6 +130,23 @@ def test_deterministic_patch_wraps_only_bare_row_expression():
     assert updated["measures"][0]["expr"] == "SUM(days_to_ship)"
 
 
+def test_lineage_reads_the_sql_so_a_struct_field_or_a_cte_is_never_a_table():
+    from datasource_semantic_migration.metric_repair import lineage_columns
+
+    document = {
+        "source": (
+            "WITH priced AS (SELECT u.usage_date, ROUND(SUM(u.usage_quantity * p.pricing.default), 2) AS usage_usd "
+            "FROM system.billing.usage u JOIN system.billing.list_prices p ON p.sku_name = u.sku_name GROUP BY 1) "
+            "SELECT * FROM priced"
+        ),
+        "joins": [{"name": "calendar", "source": "main.ref.calendar"}],
+    }
+
+    # p.pricing.default is the struct field default of list_prices' column pricing; priced is a CTE.
+    assert target_lineage(document) == ["main.ref.calendar", "system.billing.list_prices", "system.billing.usage"]
+    assert lineage_columns(document)["system.billing.list_prices"] == ["pricing", "sku_name"]
+
+
 def test_lineage_and_create_sql_are_catalog_safe():
     document = {
         "version": 1.1,

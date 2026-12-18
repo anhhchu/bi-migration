@@ -52,6 +52,8 @@ DECISIONS_FILE = "decisions.json"
 EDIT_OPS = {"set_measure_expression", "add_measure", "add_dimension", "remove_field", "rename_measure", "set_filter"}
 # A request for Genie Code to draft a fix; never deployed without a person using the draft.
 GENIE_DRAFT = "genie_draft"
+# A table the Metric View reads that a person approved in step 3; not a Metric View edit (approve_tables applies it).
+APPROVE_TABLE = "approve_table"
 OPEN_STATUSES = {"DECIDED"}
 # Genie Code tried a request and changed none of its fields.
 UNCHANGED = "UNCHANGED"
@@ -243,6 +245,39 @@ def pending_edits(document: dict[str, Any]) -> list[dict[str, Any]]:
         if decision.get("status") in OPEN_STATUSES
         and ((decision.get("operation") or {}).get("op") in EDIT_OPS or superseded_edit(document, decision))
     ]
+
+
+def pending_table_approvals(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Latest answers "Yes, use this table" not applied yet: a table the Metric View reads that nobody approved in
+    step 2, which a person approved in step 3."""
+    return [
+        decision for decision in latest_by_item(document)
+        if decision.get("status") in OPEN_STATUSES and (decision.get("operation") or {}).get("op") == APPROVE_TABLE
+    ]
+
+
+def approve_tables(manifest: dict[str, Any], mapping: dict[str, Any], approvals: list[dict[str, Any]]) -> list[str]:
+    """Add each approved table to the group's tables (``manifest["target_tables"]``) and its mapping, with a row like
+    a step 2 choice that records who approved it; returns the IDs of the approvals applied."""
+    targets = list(manifest.get("target_tables") or [])
+    rows = mapping.setdefault("table_mappings", [])
+    applied = []
+    for decision in approvals:
+        table = str((decision.get("operation") or {}).get("table") or "").strip()
+        if not table:
+            continue
+        if table.casefold() not in {target.casefold() for target in targets}:
+            targets.append(table)
+        if not any(str((row.get("target") or {}).get("table") or "").casefold() == table.casefold() for row in rows):
+            rows.append({
+                "source": {"table": table},
+                "target": {"table": table},
+                "match": {"outcome": "chosen", "how": "approved_in_review", "provisional": False,
+                          "chosen_by": decision.get("decided_by")},
+            })
+        applied.append(str(decision.get("id")))
+    manifest["target_tables"] = sorted(targets)
+    return applied
 
 
 def genie_requests(document: dict[str, Any]) -> list[dict[str, Any]]:

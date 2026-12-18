@@ -173,6 +173,28 @@ def test_lineage_error_stays_blocking_after_per_measure_checks():
     assert not any("fixed by repair" in item["detail"] for group in result["groups"] for item in group["items"])
 
 
+def test_a_table_nobody_approved_is_a_question_to_use_it_or_change_the_tables():
+    result = actions(
+        scorecard_evaluation={"blocking_findings": [], "relationship_blockers": [
+            {"name": "Reads main.gold.customers", "status": "BLOCKED", "reason": "not approved",
+             "table": "main.gold.customers", "columns": ["customer_id", "segment"]},
+        ]},
+        evaluation_findings=[
+            {"code": "DISALLOWED_LINEAGE", "severity": "ERROR", "tables": ["main.gold.customers", "main.gold.regions"]},
+        ],
+    )
+
+    assert by_category(result)["table_mapping"] == ["main.gold.customers", "main.gold.regions"]
+    _, item = item_named(result, "main.gold.customers")
+    assert item["question"] == "Should this Metric View read gold.customers?"
+    assert "isn't one of the tables approved in step 2. It reads customer_id, segment from it." in item["detail"]
+    assert item["blocking"] is True
+    assert [(option["label"], option["action"], option.get("operation")) for option in item["options"]] == [
+        ("Yes, use this table", "approve", {"op": "approve_table", "table": "main.gold.customers"}),
+        ("No, change the tables…", "map", None),
+    ]
+
+
 def test_number_check_mismatches_block_and_matches_are_automatic():
     parity = {
         "summary": {"status": "MISMATCH"},

@@ -11,8 +11,9 @@ export type DecisionOption = {
   needs?: 'expression' | 'name' | 'filter' | 'note' | 'column';
   /** Work the person does outside the workflow: the item stays open, waiting on them, until a run no longer has it. */
   outside?: boolean;
-  /** What the answer does: edit the Metric View, ask Genie Code to build or fix it, open Table mapping, or accept. */
-  action?: 'edit' | 'draft' | 'map' | 'accept';
+  /** What the answer does: edit the Metric View, ask Genie Code to build or fix it, open Table mapping, approve a
+   * table the Metric View reads, or accept. */
+  action?: 'edit' | 'draft' | 'map' | 'approve' | 'accept';
   /** One line saying what happens after this answer (newer reports). */
   effect?: string;
 };

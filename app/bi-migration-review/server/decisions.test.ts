@@ -57,6 +57,21 @@ describe('decisions', () => {
     expect(decisionInputSchema.safeParse({ ...keepIt, operation: { op: 'drop_table' } }).success).toBe(false);
   });
 
+  it('takes "Yes, use this table" as work for repair, and refuses it without a table', () => {
+    const approve = {
+      item_id: 'lineage-1',
+      kind: 'lineage',
+      names: ['main.gold.customers'],
+      option_id: 'yes-use-this-table',
+      label: 'Yes, use this table',
+      operation: { op: 'approve_table', table: 'main.gold.customers' },
+    };
+    const document = appendDecision(parseDecisions(null), decisionInputSchema.parse(approve), who('a'));
+
+    expect(hasWorkForRepair(document)).toBe(true);
+    expect(decisionInputSchema.safeParse({ ...approve, operation: { op: 'approve_table' } }).success).toBe(false);
+  });
+
   it('has work for repair when a decision changes or undoes an edit that was applied', () => {
     const applied = appendDecision(parseDecisions(null), decisionInputSchema.parse(keepIt), who('a'));
     const document = {

@@ -220,14 +220,60 @@ def _join_sources(document: dict[str, Any]) -> list[str]:
     return sources
 
 
+def _is_query(source: str) -> bool:
+    words = source.strip().lstrip("(").split(None, 1)
+    return bool(words) and words[0].upper() in {"SELECT", "WITH"}
+
+
+def _query_tables(source: str) -> list[str] | None:
+    """The catalog.schema.table names a SQL source reads in FROM and JOIN, read with sqlglot: never a column (in
+    ``p.pricing.default``, ``p`` is a table's alias and ``pricing.default`` a struct field) and never a CTE. None when
+    the source is not a query sqlglot can read; the text is then searched for dotted names, as before."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    try:
+        statements = [statement for statement in sqlglot.parse(source, read="databricks") if statement is not None]
+    except (SqlglotError, RecursionError):
+        return None
+    tables = []
+    for statement in statements:
+        for table in statement.find_all(exp.Table):
+            if table.catalog and table.db and table.name:
+                tables.append(f"{table.catalog}.{table.db}.{table.name}")
+    return tables
+
+
 def target_lineage(document: dict[str, Any]) -> list[str]:
-    """Every table the Metric View reads: its source and the source of every join, at any depth."""
+    """Every table the Metric View reads: its source and the source of every join, at any depth. A SQL source is
+    read as SQL (its FROM and JOIN tables); a source that names a table, or SQL that cannot be read, by its dotted
+    names."""
     matches = []
     for source in _join_sources(document):
+        tables = _query_tables(source) if _is_query(source) else None
+        if tables is not None:
+            matches.extend(tables)
+            continue
         for match in FQN_PATTERN.finditer(source):
             parts = [match.group(1) or match.group(2), match.group(3) or match.group(4), match.group(5) or match.group(6)]
             matches.append(".".join(parts))
     return sorted(set(matches))
+
+
+def lineage_columns(document: dict[str, Any]) -> dict[str, list[str]]:
+    """The columns a Metric View's SQL sources read from each table (custom_sql.read_query), for people: a table's
+    columns are evidence of what it is used for. Empty for a source that names a table."""
+    from .custom_sql import read_query
+
+    columns: dict[str, list[str]] = {}
+    for source in _join_sources(document):
+        if not _is_query(source):
+            continue
+        for table, names in (read_query(source, "databricks").get("table_columns") or {}).items():
+            columns.setdefault(table, [])
+            columns[table].extend(name for name in names if name not in columns[table])
+    return columns
 
 
 def disallowed_tables(document: dict[str, Any], allowed_tables: Iterable[str]) -> list[str]:
@@ -694,9 +740,13 @@ def evaluate_candidate(
         item for item in target_profile.get("relationships", []) if item.get("status") == "BLOCKED"
     ]
     if allowed_tables is not None:
+        # A table nobody approved: step 3 asks whether to use it (action_items), not whether a join is right.
+        unapproved = disallowed_tables(metric_view, allowed_tables)
+        columns = lineage_columns(metric_view) if unapproved else {}
         relationship_blockers.extend(
-            {"name": f"Reads {table}", "status": "BLOCKED", "reason": f"{table} is not a table in the approved mapping."}
-            for table in disallowed_tables(metric_view, allowed_tables)
+            {"name": f"Reads {table}", "status": "BLOCKED", "reason": f"{table} is not a table in the approved mapping.",
+             "table": table, "columns": columns.get(table, [])}
+            for table in unapproved
         )
     coverage, blocking, gates = _coverage_and_gates(scorecards, relationship_blockers, policy, parity)
     deterministic_repairs = any(item["repair_route"] == "DETERMINISTIC_METRIC_PATCH" for item in blocking)

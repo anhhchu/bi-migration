@@ -488,3 +488,29 @@ def test_genie_code_sees_every_latest_decision_and_repair_leaves_kept_fields_alo
     assert field_formulas([{"calculations": [{"name": "State Alias", "formula": "CASE [State] WHEN 'Alabama' THEN 'AL' END"}]}]) == {
         "state alias": "CASE [State] WHEN 'Alabama' THEN 'AL' END"
     }
+
+
+def test_a_table_approved_in_step_3_joins_the_groups_tables_and_mapping():
+    from datasource_semantic_migration.decisions import approve_tables, pending_table_approvals
+
+    document = {"decisions": [
+        {"id": "d1", "item_id": "lineage-1", "kind": "lineage", "names": ["main.gold.customers"], "status": "DECIDED",
+         "operation": {"op": "approve_table", "table": "main.gold.customers"}, "decided_by": "ana@example.com"},
+        {"id": "d2", "item_id": "measure-1", "kind": "measure", "names": ["Sales"], "status": "DECIDED",
+         "operation": {"op": "remove_field", "name": "Sales"}},
+    ]}
+    manifest = {"target_tables": ["main.gold.orders"]}
+    mapping = {"table_mappings": [{"source": {"table": "Orders"}, "target": {"table": "main.gold.orders"}}]}
+
+    approvals = pending_table_approvals(document)
+    applied = approve_tables(manifest, mapping, approvals)
+
+    assert [decision["id"] for decision in approvals] == ["d1"]
+    assert applied == ["d1"]
+    assert manifest["target_tables"] == ["main.gold.customers", "main.gold.orders"]
+    assert mapping["table_mappings"][-1]["match"] == {
+        "outcome": "chosen", "how": "approved_in_review", "provisional": False, "chosen_by": "ana@example.com",
+    }
+    # Applying it again adds nothing twice.
+    approve_tables(manifest, mapping, approvals)
+    assert len(mapping["table_mappings"]) == 2

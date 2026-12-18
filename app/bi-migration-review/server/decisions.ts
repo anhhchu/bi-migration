@@ -25,6 +25,8 @@ export const operationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('remove_field'), name, before: z.string().max(20000).optional() }),
   z.object({ op: z.literal('rename_measure'), measure: name, after_name: name }),
   z.object({ op: z.literal('set_filter'), before: z.string().max(20000), after: z.string().trim().max(20000) }),
+  // "Yes, use this table": a table the Metric View reads that nobody approved in step 2; Repair and recheck adds it.
+  z.object({ op: z.literal('approve_table'), table: z.string().trim().min(3).max(500) }),
   z.object({
     op: z.literal('genie_draft'),
     measures: z.array(z.string().max(300)).max(50),

@@ -50,6 +50,7 @@ EFFECTS = {
     "edit": "Repair and recheck changes the Metric View, then checks the numbers again.",
     "draft": "Repair and recheck asks Genie Code to do it, and keeps the change only if every number that matched still matches.",
     "map": "Opens Table mapping. After you save, Rebuild this group builds the Metric View again.",
+    "approve": "Repair and recheck adds the table to the group's approved tables, then checks again.",
     "accept": "Nothing changes. Your name and the date are recorded, and the item closes.",
 }
 
@@ -200,6 +201,22 @@ def _option(
 def _map(label: str) -> dict[str, Any]:
     """An answer that opens Table mapping: the change is the mapping the person saves, applied by a rebuild."""
     return _option(label, action="map")
+
+
+def _unapproved_table(table: str, columns: list[str] | None = None) -> dict[str, Any]:
+    """The Metric View reads a table nobody approved in step 2: a person may have missed it, or Genie Code may be
+    wrong. Use it (Repair and recheck adds it to the group's tables, as a step 2 choice) or change the tables."""
+    short = ".".join(table.split(".")[1:]) or table
+    read = f" It reads {', '.join(columns)} from it." if columns else ""
+    return _item(
+        table,
+        f"Genie Code built it on {table}, which isn't one of the tables approved in step 2.{read}",
+        "", question=f"Should this Metric View read {short}?", blocking=True, stage="design", kind="lineage",
+        options=[
+            _option("Yes, use this table", {"op": "approve_table", "table": table}, action="approve"),
+            _map("No, change the tables…"),
+        ],
+    )
 
 
 def _draft(label: str, names: list[str], request: str) -> dict[str, Any]:
@@ -720,7 +737,13 @@ def build_action_groups(
         category, item = _scorecard_item(scorecard, repair_status, source, group_mapping)
         buckets[category].append(item)
 
+    asked_tables: set[str] = set()
     for blocker in (scorecard_evaluation or {}).get("relationship_blockers", []):
+        if blocker.get("table"):
+            if str(blocker["table"]).casefold() not in asked_tables:
+                asked_tables.add(str(blocker["table"]).casefold())
+                buckets["table_mapping"].append(_unapproved_table(str(blocker["table"]), blocker.get("columns")))
+            continue
         buckets["table_mapping"].append(
             _item(
                 str(blocker.get("name") or "Join"),
@@ -740,6 +763,13 @@ def build_action_groups(
             and finding.get("severity") == "ERROR"
             and finding.get("code") in lasting_codes
         ):
+            if finding.get("code") == "DISALLOWED_LINEAGE" and finding.get("tables"):
+                for table in finding["tables"]:
+                    if str(table).casefold() not in asked_tables:
+                        asked_tables.add(str(table).casefold())
+                        columns = (finding.get("columns") or {}).get(table)
+                        buckets["table_mapping"].append(_unapproved_table(str(table), columns))
+                continue
             tables = ", ".join(str(table) for table in finding.get("tables") or finding.get("allowed_tables") or [])
             buckets["table_mapping"].append(
                 _item(
