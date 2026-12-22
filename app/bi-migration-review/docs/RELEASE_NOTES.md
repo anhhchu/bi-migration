@@ -4,7 +4,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 
 ## Unreleased
 
-- Dashboard migration is removed and will come back redesigned. Deploying this version deletes your dashboard migration Jobs from earlier versions; `scripts/deploy.py --dry-run` lists them first.
+- Dashboard migration is removed and will come back redesigned. Deploying this version deletes your dashboard migration Jobs from earlier versions; `scripts/deploy.py --dry-run` lists the ones it deletes through the Jobs API.
 - After an approval, the top of step 2 shows the whole run: how many Metric Views were built, how many datasources are in them, and how many you left out. The counts of datasources ready, tables to confirm, and datasources without a table show only while a group is still to build. Before, a run with every group built or left out showed 0 in every count.
 - The Home page shows the current Step 3 review: release gate, number check summary, and the Measures tab.
 - The table list guide and the example on the Upload page show a table list in three labelled parts: where to search, the tables a datasource reads, and renamed columns. A line starting with `#` is a heading or a comment and is not read for names. In YAML or JSON, each entry of a section (`renamed_columns:` with `Sales: …` and `Profit: …` under it) is read on its own; before, a section was read as one line, so its renamed columns paired nothing and its datasources shared all its tables.

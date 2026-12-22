@@ -21,10 +21,10 @@ from install_settings import (  # noqa: E402
     write_overrides,
 )
 
-# The dashboard migration Jobs that earlier versions deployed for each user, by name after the user's prefix.
-# The first came from the App bundle; scripts/deploy.py created the others through the Jobs API.
+# The dashboard migration Jobs that earlier versions of this script created through the Jobs API, by name after
+# the user's prefix. The bundle deletes its own dashboard Job (BI migration inventory) itself; it never knew these.
+# One-time cleanup: remove this, and its use in main(), in a release after the one that removed dashboard migration.
 REMOVED_DASHBOARD_JOBS = (
-    "BI migration inventory",
     "BI migration dashboard import",
     "BI migration semantic build",
     "BI migration metric view repair",
@@ -201,8 +201,7 @@ def main() -> None:
         "--source-code-path",
         f"{bundle_root}/app/bi-migration-review",
     )
-    # After the App no longer uses them. The bundle deploy removes its own Job; this also catches it when the
-    # bundle's state was lost, and removes the Jobs earlier versions created through the Jobs API.
+    # After the App no longer uses them.
     deleted = []
     for job in removed_dashboard_jobs(args.profile, current_user, args.target):
         progress(f"Deleting the dashboard migration Job {job['name']} ({job['job_id']}), no longer used")

@@ -56,7 +56,7 @@ Workspace choices (catalog, schemas, Volumes, warehouse) are saved per CLI profi
 python3 scripts/deploy.py --profile my-ws --target dev --component app                    # App
 ```
 
-Use these scripts rather than plain `databricks bundle deploy`: they set the Genie Code tasks and the App's Job and Volume bindings. `scripts/deploy.py` also deletes your dashboard migration Jobs from earlier versions; `--dry-run` lists them first.
+Use these scripts rather than plain `databricks bundle deploy`: they set the Genie Code tasks and the App's Job and Volume bindings. Deploying this version also deletes your dashboard migration Jobs from earlier versions; `scripts/deploy.py --dry-run` lists the ones it deletes through the Jobs API.
 
 ## Use
 
