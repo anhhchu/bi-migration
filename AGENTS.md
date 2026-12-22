@@ -3,7 +3,7 @@
 ## Project Structure & Module Organization
 
 - `workflows/semantic-migration/` is the active semantic-model workflow (its own bundle, `deploy.py`, and tests). Code shared by every BI tool sits in `src/datasource_semantic_migration/`; each BI tool's parsing sits in `sources/<source>/` (today `tableau/`). Prompts sit in `prompts/<source>/` or `prompts/shared/`.
-- Dashboard migration was removed, to be redesigned (see its GitHub issue). `scripts/deploy.py` deletes each user's Jobs from earlier versions.
+- Dashboard migration was removed, to be redesigned (GitHub issue #3). `scripts/deploy.py` deletes each user's Jobs from earlier versions.
 - `app/bi-migration-review/` is the Databricks AppKit application. Backend routes are in `server/server.ts`; React UI code is in `client/src/`.
 - Treat `build/` and generated app `dist/` directories as disposable artifacts.
 
@@ -68,7 +68,7 @@ Update docs in the same commit as the code. Describe what the code does now: no 
 
 ## Releases
 
-One version number covers the App and the semantic-migration workflow: `major.minor.patch`.
+One version number covers the App and the semantic-migration workflow: `major.minor.patch`. The paused dashboard workflow keeps its own version.
 
 - **Patch:** fixes only.
 - **Minor:** new features or changed behavior; existing inputs and runs still work.
