@@ -33,6 +33,11 @@ Decisions still in force, with the reason where one was given. Change a line whe
 - **Every answer option changes something, and nobody types numbers in.**
 - **Items come from one general catalog**, the same for every report, never built from the groups at hand.
 
+## Business questions and Genie Agent
+
+- **A business question counts as answered when its SQL runs and returns rows**; its numbers are not compared with Tableau, because the Databricks tables don't hold the same data as the extract.
+- **The development Genie Agent can be created at any time, with no sign-off gate.** It is for development; moving a Metric View and its Agent to production is a separate step.
+
 ## Operations
 
 - **Serverless Jobs stay on environment version 4**: version 5 turns off Py4J and narrows `dbutils`, which the notebooks use.

@@ -101,6 +101,7 @@ Each group's candidate Metric View is `<catalog>.<schema>.<group>_candidate`, on
 - Repair can stop early when deliberately excluded items count against its completeness gate.
 - Tableau datasource filter values and some date-shift calculations are not parsed yet; they appear as action items.
 - Joins can't be edited in Table mapping yet: a join that step 3 flags can only be kept.
+- Business questions on measures or filters driven by a Tableau parameter are right only at the parameter's default value.
 
 ## License
 
