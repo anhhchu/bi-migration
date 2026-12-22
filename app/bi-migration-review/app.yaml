@@ -2,6 +2,9 @@ command: ['npm', 'run', 'start']
 env:
   - name: DATABRICKS_VOLUME_FILES
     valueFrom: files
+  # AppKit's Jobs plugin needs DATABRICKS_JOB_ID at start; the App starts its Jobs by the names below.
+  - name: DATABRICKS_JOB_ID
+    valueFrom: ds-semantic-proposal-job
   - name: DATABRICKS_JOB_SEMANTIC_PROPOSAL
     valueFrom: ds-semantic-proposal-job
   - name: DATABRICKS_JOB_SEMANTIC_MIGRATION
