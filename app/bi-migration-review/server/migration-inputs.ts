@@ -17,7 +17,6 @@ export const DATASOURCES_FOLDER: InputFolder = {
   kind: 'Tableau datasource',
   pattern: /\.(tdsx?|twbx?)$/i,
 };
-export const WORKBOOKS_FOLDER: InputFolder = { folder: 'workbooks', kind: 'Tableau workbook', pattern: /\.twbx?$/i };
 export const MAPPINGS_FOLDER: InputFolder = {
   folder: 'mappings',
   kind: 'Mapping evidence',
@@ -25,7 +24,7 @@ export const MAPPINGS_FOLDER: InputFolder = {
 };
 
 /** The input folders the workflows read, the files each one uses, and how the Upload page labels them. */
-export const INPUT_FOLDERS = [DATASOURCES_FOLDER, WORKBOOKS_FOLDER, MAPPINGS_FOLDER];
+export const INPUT_FOLDERS = [DATASOURCES_FOLDER, MAPPINGS_FOLDER];
 
 type DirectoryEntry = { name?: string; path?: string; is_directory?: boolean; file_size?: number };
 

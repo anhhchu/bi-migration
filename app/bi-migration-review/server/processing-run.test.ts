@@ -23,11 +23,7 @@ describe('migrationInputsRoot', () => {
   const volume = '/Volumes/main/raw/tableau_inputs';
 
   it('gives two migrations two folders', () => {
-    expect(migrationInputsRoot(volume, 'sales-q4', 'semantic_model')).toBe(`${volume}/sales-q4`);
-    expect(migrationInputsRoot(volume, 'hr', 'semantic_model')).toBe(`${volume}/hr`);
-  });
-
-  it('keeps paused dashboard inputs in inputs/', () => {
-    expect(migrationInputsRoot(volume, 'sales-q4', 'dashboard')).toBe(`${volume}/sales-q4/inputs`);
+    expect(migrationInputsRoot(volume, 'sales-q4')).toBe(`${volume}/sales-q4`);
+    expect(migrationInputsRoot(volume, 'hr')).toBe(`${volume}/hr`);
   });
 });

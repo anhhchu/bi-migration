@@ -1,4 +1,4 @@
-/** A Propose (or paused inventory) Job run this browser started. */
+/** A Propose Job run this browser started. */
 export type ProcessingRun = {
   runId: number;
   runUrl: string | null;

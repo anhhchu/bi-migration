@@ -2,7 +2,7 @@
 
 Migrate Tableau semantic models to governed Unity Catalog **Metric Views**. Point the workflow at Tableau datasources or workbooks (`.tds`, `.tdsx`, `.twb`, `.twbx`) and a short list of the Databricks schemas or tables that hold the data; it groups them into semantic domains, finds each datasource's tables, builds one candidate Metric View per group, evaluates it, repairs what it can automatically, and leaves people only the decisions that need them. A Databricks App drives the whole flow.
 
-> **Supported today:** datasource semantic migration. Dashboard migration (`.twb`/`.twbx` → AI/BI dashboards) is paused while it is being fixed; its code is still in the repository but hidden in the App.
+> **Supported today:** datasource semantic migration from Tableau. Dashboard migration (to AI/BI dashboards) was removed and will come back redesigned.
 
 ## How it works
 
@@ -36,7 +36,7 @@ python3 scripts/install.py --profile my-ws --catalog <existing-catalog> --dry-ru
 python3 scripts/install.py --profile my-ws --catalog <existing-catalog>
 ```
 
-`install.py` checks access, picks a SQL warehouse, shows a plan, and asks before creating the schemas and Volumes it needs. It deploys the workflow Jobs (with their Genie Code tasks) and the App, wired together, and prints the App URL. It also deploys the paused dashboard Jobs, which the App still references. Options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
+`install.py` checks access, picks a SQL warehouse, shows a plan, and asks before creating the schemas and Volumes it needs. It deploys the workflow Jobs (with their Genie Code tasks) and the App, wired together, and prints the App URL. Options and permissions: [Installation guide](app/bi-migration-review/docs/INSTALLATION_GUIDE.md).
 
 By default the installer also creates `<schema>_staging`, where number checks keep copies of Tableau extracts apart from the Metric Views.
 
@@ -56,7 +56,7 @@ Workspace choices (catalog, schemas, Volumes, warehouse) are saved per CLI profi
 python3 scripts/deploy.py --profile my-ws --target dev --component app                    # App
 ```
 
-Use these scripts rather than plain `databricks bundle deploy`: they set the Genie Code tasks and the App's Job and Volume bindings.
+Use these scripts rather than plain `databricks bundle deploy`: they set the Genie Code tasks and the App's Job and Volume bindings. `scripts/deploy.py` also deletes your dashboard migration Jobs from earlier versions; `--dry-run` lists them first.
 
 ## Use
 
@@ -84,7 +84,6 @@ Each group's candidate Metric View is `<catalog>.<schema>.<group>_candidate`, on
 ## Repository layout
 
 - `workflows/semantic-migration/` — the semantic migration workflow: Jobs, evaluator, repair, reports, and tests. Source-specific parsing lives in `src/datasource_semantic_migration/sources/<source>/` (today `tableau/`; Power BI is planned).
-- `workflows/dashboard-migration/` — dashboard migration (paused): inventory, `/importBI` dashboard prompts, and its Job notebooks. The root bundle still deploys its Jobs.
 - `app/bi-migration-review/` — the Databricks App (AppKit, React).
 - `scripts/install.py`, `scripts/deploy.py` — install and deploy everything.
 
@@ -92,7 +91,6 @@ Each group's candidate Metric View is `<catalog>.<schema>.<group>_candidate`, on
 
 ```bash
 (cd workflows/semantic-migration && uv run pytest)          # workflow tests
-(cd workflows/dashboard-migration && uv run pytest)         # paused dashboard migration tests
 (cd app/bi-migration-review && npm install && npm test)     # App tests
 (cd app/bi-migration-review && npm run dev)                 # local App, see its README
 ```

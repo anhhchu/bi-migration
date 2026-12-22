@@ -27,11 +27,11 @@ describe('persistent state', () => {
 
   it('falls back when stored data is invalid or corrupt', () => {
     const storage = memoryStorage();
-    const isMode = isOneOf(['semantic_model', 'dashboard'] as const);
-    storage.setItem('bi-migration-review:migration-mode', JSON.stringify('unknown'));
-    expect(readPersistedValue('migration-mode', 'semantic_model', isMode, storage)).toBe('semantic_model');
-    storage.setItem('bi-migration-review:migration-mode', '{not json');
-    expect(readPersistedValue('migration-mode', 'semantic_model', isMode, storage)).toBe('semantic_model');
+    const isMethod = isOneOf(['upload', 'volume'] as const);
+    storage.setItem('bi-migration-review:input-method', JSON.stringify('unknown'));
+    expect(readPersistedValue('input-method', 'upload', isMethod, storage)).toBe('upload');
+    storage.setItem('bi-migration-review:input-method', '{not json');
+    expect(readPersistedValue('input-method', 'upload', isMethod, storage)).toBe('upload');
   });
 
   it('falls back when storage is unavailable', () => {

@@ -152,7 +152,8 @@ def main() -> None:
     if package_index:
         print("  Python packages         from this workspace's package index")
     print(f"  Create first            {', '.join(name for _, name in missing) or 'nothing'}")
-    print("  Then deploy             semantic workflow Jobs, dashboard Jobs, and the App")
+    print("  Then deploy             semantic workflow Jobs and the App")
+    print("  Then delete             your dashboard migration Jobs from earlier versions, if any")
     settings = {
         "catalog": args.catalog,
         "schema": args.schema,

@@ -12,8 +12,6 @@ Databricks App ([AppKit](https://developers.databricks.com/docs/appkit/v0/), Rea
 
 The Home page explains the evaluation method. **Installation guide** and **Mapping guide** open from the header (`docs/`).
 
-Dashboard migration is hidden while it is being fixed: set `DASHBOARD_MIGRATION_ENABLED` in `client/src/lib/features.ts` to bring it back.
-
 ## Run locally
 
 Prerequisites: Node.js 22+, Databricks CLI with an OAuth profile, deployed workflow Jobs.

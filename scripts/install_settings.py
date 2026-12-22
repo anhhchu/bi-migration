@@ -66,6 +66,8 @@ def progress(message: str) -> None:
 
 # One installation per workspace: the App always has this name, which matches its bundle.
 APP_NAME = "bi-migration-review"
+# App bundle variables of earlier versions; the bundle rejects unknown variables, so saved overrides drop them.
+REMOVED_APP_VARIABLES = ("app_name", "dashboard_import_job_id", "semantic_build_job_id", "metric_view_repair_job_id")
 
 
 def app_variables(settings: dict[str, Any]) -> dict[str, str]:
@@ -87,5 +89,4 @@ def write_overrides(bundle_dir: Path, target: str, variables: dict[str, str], *,
 def apply_settings(settings: dict[str, Any], target: str) -> None:
     """Point both bundles at this workspace's catalog, schemas, Volumes, and warehouse."""
     write_overrides(WORKFLOW_DIR, target, workflow_variables(settings))
-    # app_name was a bundle variable in earlier versions; the bundle rejects unknown variables.
-    write_overrides(ROOT, target, app_variables(settings), drop=("app_name",))
+    write_overrides(ROOT, target, app_variables(settings), drop=REMOVED_APP_VARIABLES)

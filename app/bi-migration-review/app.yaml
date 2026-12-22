@@ -2,16 +2,6 @@ command: ['npm', 'run', 'start']
 env:
   - name: DATABRICKS_VOLUME_FILES
     valueFrom: files
-  - name: DATABRICKS_JOB_ID
-    valueFrom: inventory-job
-  - name: DATABRICKS_JOB_INVENTORY
-    valueFrom: inventory-job
-  - name: DATABRICKS_JOB_SEMANTIC
-    valueFrom: semantic-job
-  - name: DATABRICKS_JOB_DASHBOARD_IMPORT
-    valueFrom: dashboard-import-job
-  - name: DATABRICKS_JOB_METRIC_VIEW_REPAIR
-    valueFrom: metric-view-repair-job
   - name: DATABRICKS_JOB_SEMANTIC_PROPOSAL
     valueFrom: ds-semantic-proposal-job
   - name: DATABRICKS_JOB_SEMANTIC_MIGRATION

@@ -1,8 +1,7 @@
-import { ArrowRight, History, LayoutDashboard, Layers3 } from 'lucide-react';
+import { ArrowRight, History, Layers3 } from 'lucide-react';
 import { Button } from '@databricks/appkit-ui/react';
-import { DASHBOARD_MIGRATION_ENABLED } from '@/lib/features';
 
-type StartOption = 'semantic' | 'runs' | 'dashboard';
+type StartOption = 'semantic' | 'runs';
 
 const OPTIONS: Array<{
   key: StartOption;
@@ -26,13 +25,6 @@ const OPTIONS: Array<{
     body: 'Reopen a run to approve groups, answer review questions, or check Metric View results.',
     action: 'Open runs',
     icon: History,
-  },
-  {
-    key: 'dashboard',
-    title: 'Migrate dashboards',
-    body: 'Tableau .twb/.twbx → AI/BI dashboards, Metric View and Genie Agent.',
-    action: 'Start',
-    icon: LayoutDashboard,
   },
 ];
 
@@ -174,18 +166,16 @@ export function HomePage({ onStart }: { onStart: (option: StartOption) => void }
       <section aria-labelledby="home-start">
         <h3 id="home-start">Get started</h3>
         <div className="home-options">
-          {OPTIONS.filter((option) => DASHBOARD_MIGRATION_ENABLED || option.key !== 'dashboard').map(
-            ({ key, title, body, action, icon: Icon, primary }) => (
-              <article key={key} className={primary ? 'home-option home-option--primary' : 'home-option'}>
-                <Icon className="size-5" aria-hidden="true" />
-                <h4>{title}</h4>
-                <p>{body}</p>
-                <Button variant={primary ? 'default' : 'outline'} onClick={() => onStart(key)}>
-                  {action} <ArrowRight className="size-4" aria-hidden="true" />
-                </Button>
-              </article>
-            )
-          )}
+          {OPTIONS.map(({ key, title, body, action, icon: Icon, primary }) => (
+            <article key={key} className={primary ? 'home-option home-option--primary' : 'home-option'}>
+              <Icon className="size-5" aria-hidden="true" />
+              <h4>{title}</h4>
+              <p>{body}</p>
+              <Button variant={primary ? 'default' : 'outline'} onClick={() => onStart(key)}>
+                {action} <ArrowRight className="size-4" aria-hidden="true" />
+              </Button>
+            </article>
+          ))}
         </div>
       </section>
 
