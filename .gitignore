@@ -18,7 +18,6 @@ samples/**
 V1_PLAN.md
 V2_PLAN.md
 docs/BUG_REPORT_MIGRATION_STATE.md
-workflows/semantic-migration/METRIC-VIEW-EVALUATION-REPAIR-PLAN.md
 workflows/semantic-migration/datasource-samples/
 
 # Local browser-automation screenshots and snapshots
@@ -26,6 +25,3 @@ workflows/semantic-migration/datasource-samples/
 
 # Local notes (demo talk tracks); never committed
 docs/local/
-
-# Mockup screenshots: kept locally, not published (the HTML mockups are in the repo)
-workflows/semantic-migration/*mockup*.png

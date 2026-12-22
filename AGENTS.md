@@ -39,17 +39,37 @@ Use four-space indentation and snake_case for Python functions, modules, and var
 
 Name Python tests `test_<behavior>.py` and test functions `test_<expected_result>`. Add focused tests beside the affected pipeline module. For UI changes, run `npm run typecheck`, `npm test`, and `npm run build`. Do not repair unrelated failures.
 
-## Keep the App's Explanations in Sync
+## Keep Docs Current
 
-The App explains how the workflow works, in plain words for data engineers, analytics engineers, and analysts. When a change alters a behavior described there, update that text in the same commit. Describe what the code does, not what a plan intends.
+Update docs in the same commit as the code. Describe what the code does now: no history, no intentions.
 
-- Home page (`app/bi-migration-review/client/src/HomePage.tsx`):
-  - **How it works:** the Propose, Approve, and Review steps, including how tables are found.
-  - **How datasources are grouped:** the evidence, Genie Code's part, the proposal checks, and step 2 edits (`semantic_groups.py`, `group_decisions.py`, `prompts/tableau/group_semantic_datasources.md`).
-  - **How Metric Views are evaluated:** release gate stages, statuses, and what needs a person (`gate.py`, `action_items.py`).
-  - **How the number check works** (`number_check.py`, `parity.py`, `sources/tableau/formula_sql.py`).
-- Mapping guide (`app/bi-migration-review/docs/MAPPING_GUIDE.md`): the table list and table mapping (`table_list.py`, `table_mapping.py`, `table_matching.py`).
-- Release notes (`app/bi-migration-review/docs/RELEASE_NOTES.md`): add each change users will notice under `## Unreleased` at the top until the next release.
+| You change | Update |
+|---|---|
+| Anything users notice | `app/bi-migration-review/docs/RELEASE_NOTES.md`, under `## Unreleased` |
+| Propose, grouping, step 2 edits (`semantic_groups.py`, `group_decisions.py`, `prompts/tableau/group_semantic_datasources.md`) | `HomePage.tsx`: How it works; How datasources are grouped |
+| Release gate, statuses, action items (`gate.py`, `action_items.py`) | `HomePage.tsx`: How Metric Views are evaluated |
+| Number check (`number_check.py`, `parity.py`, `sources/tableau/formula_sql.py`) | `HomePage.tsx`: How the number check works |
+| Table list or mapping (`table_list.py`, `table_mapping.py`, `table_matching.py`) | `docs/MAPPING_GUIDE.md`, the Upload page example |
+| Install or deploy options | `docs/INSTALLATION_GUIDE.md`, root `README.md` Install |
+| Job tasks, parameters, inputs, outputs | `workflows/semantic-migration/README.md` |
+| What Genie Code is told or sent | `prompts/<source>/`, `prompts/shared/` |
+| Report shape | `REPORT_VERSION` in `reporting.py` and `client/src/lib/report-version.ts` |
+| Artifact shape | `schemas/v1/`, `schemas/registry.json` |
+| Step 3 report look | `client/public/metric-view-report-example.png`, redacted |
+| A limit found or removed | root `README.md`, "Current limits" |
+| A decision made or reversed | `workflows/semantic-migration/DECISIONS.md` |
+
+**Plans.** Work with several phases or sessions gets a `PLAN.md` at the repository root of its branch: goal, design, phases (`[x]` with the commit), decisions, open items, test plan. Delete it in the merge, after moving its decisions to `DECISIONS.md` and settling each open item: fix it, add it to "Current limits", or drop it.
+
+**Issues.** Open GitHub issues only for large features not built yet, such as a new BI tool or dashboard migration; never for small items or the steps of a feature.
+
+**Keep it short.**
+
+- Release note: 1-2 sentences on what users can do or see now; add "Before, …" only when behavior changed.
+- Decision: one line, with its reason.
+- Plan: at most 2 pages; status as checkboxes, no run logs or narrative.
+- Say each thing in one place and link to it elsewhere.
+- Never name a customer, workspace, person, email, or run ID: the repository is public.
 
 ## Releases
 

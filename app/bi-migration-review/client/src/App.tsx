@@ -3013,8 +3013,9 @@ function GroupMembership({ summary }: { summary: SemanticGroupReview['sourceSumm
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((item) => (
-              <TableRow key={`${item.role}-${item.source_path ?? item.datasource_name}`}>
+            {rows.map((item, index) => (
+              // One workbook can hold several datasources, so its path alone is not a unique key.
+              <TableRow key={`${item.role}-${item.source_path ?? ''}-${item.datasource_name ?? ''}-${index}`}>
                 <TableCell>{item.datasource_name ?? 'Unnamed datasource'}</TableCell>
                 <TableCell>
                   <code>{fileName(item.source_path)}</code>

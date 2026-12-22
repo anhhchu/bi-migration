@@ -167,6 +167,7 @@ The grouping review shows where each datasource's data comes from: a Tableau ext
 
 - **Workbooks:** each datasource defined in a `.twb` or `.twbx` is migrated as its own datasource, named `<workbook>#<datasource>`. Datasources a workbook only references from Tableau Server (published datasources) are listed in the inventory as `published_datasources`; upload their `.tdsx` to migrate them.
 - **Packages:** only the definition is unzipped (`.tds` from a `.tdsx`, `.twb` from a `.twbx`). Extracts and other data files are listed with their size and are not copied, so their size does not limit migration. The extract each datasource uses is recorded in its `extracts`.
+- **Custom SQL:** the tables a custom SQL reads count as the datasource's tables, also through temp tables its connection's Initial SQL builds. Databricks SQL names its tables directly; SQL for another database needs the table list to pair its tables with Databricks tables. Stored procedures and table names set by parameters can't be read. Step 2 shows each SQL as it reads in Tableau.
 - **Safety limits:** every package member is checked for unsafe paths, symlinks, encryption, and duplicates, with at most 10,000 members. Definitions are parsed whole, so a `.tds` may be up to 128 MB and a `.twb` up to 256 MB. Files that fail these checks stop the run.
 - **Uploading:** the App takes files up to 100 MB. Upload larger files in Catalog Explorer (up to 5 GB per file) to `datasources/`.
 
@@ -190,7 +191,7 @@ The proposal Job:
 - inventories and deduplicates TDS, TDSX, TWB, and TWBX files, taking each workbook's datasources apart;
 - parses Datasource IR and Metric IR in batches;
 - asks Genie Code for readable semantic domains, from the Tableau definitions only (a datasource whose Databricks tables were not found stays in its group; step 2 asks for its tables);
-- keeps the groups that follow the rules (a readable name used once, confidence, one BI tool, a main datasource); a datasource in a broken group, placed twice, or not placed is listed for step 2, which asks which group it belongs to. The Job fails only when no group is left;
+- keeps the groups that follow the rules (a readable name used once, one BI tool, a main datasource); a group Genie Code was less sure of stays, and step 2 marks it to check; a datasource in a broken group, placed twice, or not placed is listed for step 2, which asks which group it belongs to. The Job fails only when no group is left;
 - writes `reports/semantic-grouping-review.{json,html}` and Propose's grouping as it was (`_internal/semantic-groups-proposed.json`);
 - stops with `GROUPING_REVIEW_REQUIRED` before creating Metric Views.
 
@@ -318,7 +319,7 @@ Repair is deterministic first:
 - Measures the import left out on purpose (`items_not_translated`, with a reason) are scored `EXCLUDED_BY_IMPORT`. They wait for a person's decision; repair never sends them to Genie.
 - External mappings, unsafe relationships, and unsupported metric shapes are not invented. When one of these blocks the evaluation, Genie is not called, because the attempt would stop anyway.
 
-Current limitation: a failed measure query is routed to Genie without first separating expression errors from permissions, compute, missing-source, or evaluator failures. `METRIC-VIEW-EVALUATION-REPAIR-PLAN.md` defines the planned operational-error classifier and stricter Genie eligibility gate.
+Current limitation: a failed measure query is routed to Genie without first separating expression errors from permissions, compute, missing-source, or evaluator failures.
 
 Every attempt snapshots the candidate, deploys changes at the same candidate FQN, reruns measure queries, and evaluates progress. The candidate is rolled back when:
 
@@ -327,7 +328,7 @@ Every attempt snapshots the candidate, deploys changes at the same candidate FQN
 
 Another attempt starts only when it could do something new: there was measurable improvement, the set of failures changed, and at least one remaining failure is new to automatic repair (a deterministic fix, or a finding Genie has not yet seen in this attempt). Otherwise the workflow stops with a specific result such as `NO_PROGRESS`, `BLOCKED_EVIDENCE`, `UNRESOLVABLE_AUTOMATICALLY` (with the reason in `summary.json` → `stop_reason`), `REGRESSION_REJECTED`, or `EXHAUSTED`. The attempt limit is the repair Job's `max_attempts` parameter (default 3).
 
-Without an extract in the upload, numbers are not compared and the Parity stage says so. See `METRIC-VIEW-EVALUATION-REPAIR-PLAN.md` for planned extensions and current repair limitations.
+Without an extract in the upload, numbers are not compared and the Parity stage says so.
 
 ## Outputs
 
@@ -378,7 +379,6 @@ Code layout:
 
 Key references:
 
-- `SEMANTIC-MIGRATION-PLAN.md` — workflow architecture and input contract.
-- `METRIC-VIEW-EVALUATION-REPAIR-PLAN.md` — evaluation and repair design.
+- `DECISIONS.md` — design decisions in force, with their reasons.
 - `resources/jobs.yml` — deployed Job DAGs.
 - `src/datasource_semantic_migration/metric_repair.py` — implemented scorecards, gates, routing, and progress rules.
