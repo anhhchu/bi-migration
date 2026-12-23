@@ -26,22 +26,20 @@ Many Tableau datasources read custom SQL, often through temp tables that the con
 - [x] 8. One Metric View per group, rule scoped to shared tables (`7e0933c`, `e769007`)
 - [x] Captions kept as Metric View names; each Tableau field read once (`41c4921`)
 - [x] Propose goes on without tables; PyPI mirror at install (`811840b`, `1a0687e`)
+- [x] Number check says a live connection can't be compared (`0795250`)
+- [x] Relationship-model fields filed under a custom SQL object's id (`b226da7`)
+- [x] Step 2 shows each column's caption (`75fe9f8`)
 - [ ] 7. Grouping score fixes, only after they're measured (see Open)
-- [ ] 9. One Metric View at the finest grain (see Open)
-- [ ] Case B live test on real files against empty stand-in tables
+
+Phase 9 (one Metric View at the finest grain) moved to branch `finest-grain-metric-view`, with its own plan.
 
 ## Decisions
 
-Moved to `workflows/semantic-migration/DECISIONS.md` (custom SQL lines). Not yet there:
-- Rounding the SQL does per group can only happen once at query time, so phase 9 measures may differ by cents; they are listed as approximations.
+Moved to `workflows/semantic-migration/DECISIONS.md` (custom SQL lines).
 
 ## Open
 
 - **Phase 7 score fixes.** A: drop the connection-types list, so the source system becomes part of each table's identity. B: leave out lists empty in both datasources. C: set the 0.10 cutoff again. On the public samples, A takes every pair from different subjects below the cutoff (27 to 8 pairs; 19 to 0 across subjects) and B changes nothing. Ship only after labelled real files and Genie Code's groups agree (`scripts/check_grouping_scores.py`).
-- **Phase 9.** Genie Code builds the source at the finest grain and moves the SQL's grouping and filters into measures (`SUM(...) FILTER (WHERE ...)`). The number check queries the Metric View grouped like the SQL and compares row by row with the extract.
-- **Live connections with no extract:** how the number check should say "Not checked" (a reason for each case, recommended).
-- **Relationship-model fields** whose relation is `CustomSQL_<id>` aren't yet recognized as custom SQL output.
-- **Step 2** could show captions as labels.
 - Connection class names for Fabric and other connectors not seen yet.
 
 ## Test plan
