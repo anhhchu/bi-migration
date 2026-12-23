@@ -1,6 +1,6 @@
 import pytest
 
-from datasource_semantic_migration.gate import build_gate, infer_additivity
+from datasource_semantic_migration.gate import build_gate, infer_additivity, missing_extracts
 
 
 @pytest.mark.parametrize(
@@ -163,3 +163,43 @@ def test_each_stage_says_what_it_asks():
     assert set(stages) == {"translation", "contract", "design", "parity", "performance", "certify"}
     assert stages["translation"] == "Did each Power BI measure make it into the Metric View?"
     assert all(text.endswith("?") for text in stages.values())
+
+
+def summary(*origins):
+    return {
+        "datasources": [
+            {"datasource_name": name, "extract_origin": {"kind": kind, "extract_in_upload": uploaded}}
+            for name, kind, uploaded in origins
+        ]
+    }
+
+
+def parity_stage(result):
+    return next(stage for stage in result["stages"] if stage["key"] == "parity")
+
+
+def test_a_live_connection_says_there_is_nothing_to_compare_and_points_to_sign_off():
+    gaps = missing_extracts(summary(("Usage", "LIVE", False)))
+    result = gate(extract_gaps=gaps)
+
+    assert gaps == {"live": ["Usage"], "not_uploaded": []}
+    assert "Usage uses a live connection" in parity_stage(result)["summary"]
+    assert parity_stage(result)["next_step"] == "Sign off to accept the numbers unchecked."
+    assert result["headline"] == "Checks pass. Numbers can't be compared with Tableau (live connection). Next: sign-off."
+    assert result["status"] == "READY_FOR_PARITY"
+
+
+def test_an_extract_left_out_of_the_upload_asks_for_it_and_names_live_ones_too():
+    gaps = missing_extracts(summary(("Orders", "TABLEAU_EXTRACT", False), ("Usage", "LIVE", False)))
+    stage = parity_stage(gate(extract_gaps=gaps))
+
+    assert "does not include the extract of Orders" in stage["summary"]
+    assert "Usage uses a live connection" in stage["summary"]
+    assert stage["next_step"] == "Upload the TDSX or TWBX with its extract."
+
+
+def test_without_a_source_summary_the_advice_is_unchanged():
+    stage = parity_stage(gate(extract_gaps=missing_extracts(None)))
+
+    assert stage["next_step"] == "Run the number check; it needs the TDSX or TWBX with its extract."
+    assert gate()["headline"] == "Checks pass. Next: compare numbers with Tableau."

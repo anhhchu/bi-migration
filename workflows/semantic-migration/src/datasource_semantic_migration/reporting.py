@@ -31,7 +31,7 @@ from .business_questions import (
     report_part,
     restated,
 )
-from .gate import build_gate
+from .gate import build_gate, missing_extracts
 from .repair_history import history_for_report, load_history, requesters, saved_runs
 from .source_systems import fill_source, source_label, source_system_of
 from .source_formulas import source_formulas
@@ -295,6 +295,7 @@ def build_group_review(
     dropped: dict[str, dict[str, Any]] | None = None,
     metric_irs: list[dict[str, Any]] | None = None,
     questions_import: dict[str, Any] | None = None,
+    source_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """metric_irs are the group's datasources' metric IR, read from the group manifest when not given (Jobs): each
     measure's formula as people read it comes from them. repair_history is the group's _internal/repair/history.json, read from the group's internal folder when not
@@ -306,6 +307,12 @@ def build_group_review(
     datasources and the Metric View it says which Databricks column each BI column reads."""
     if datasource_irs is None:
         datasource_irs = _group_datasource_irs(group)
+    # The group's source summary says which datasources have an extract to compare with (read here in Jobs).
+    if source_summary is None:
+        summary_path = group.get("source_summary_path") or (
+            Path(str(group["internal_path"])) / "source-summary.json" if group.get("internal_path") else None
+        )
+        source_summary = _read_json_file(Path(str(summary_path))) if summary_path else None
     if target_profile is None:
         target_profile = _group_target_profile(group)
     if metric_irs is None:
@@ -496,6 +503,7 @@ def build_group_review(
         if not all(" ".join(name.split()).casefold() in accepted for name in (entry_names(entry) or ["unnamed"]))
     ]
     gate = build_gate(
+        extract_gaps=missing_extracts(source_summary),
         has_candidate=bool(final_result.get("metric_view_fqn")),
         repair=repair,
         scorecard_evaluation=gate_evaluation,

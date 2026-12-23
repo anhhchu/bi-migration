@@ -112,7 +112,7 @@ const STATUSES = [
   [
     'Ready for parity',
     'success',
-    'Checks pass, but no numbers were compared: upload the .twbx or .tdsx that holds the extract.',
+    'Checks pass, but no numbers were compared: upload the .twbx or .tdsx that holds the extract. A live connection has no extract, so sign-off accepts its numbers unchecked.',
   ],
   ['Numbers match; ready for sign-off', 'success', 'Checks pass and the numbers match Tableau. Next: sign-off.'],
 ];

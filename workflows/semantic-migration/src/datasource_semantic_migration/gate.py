@@ -240,14 +240,56 @@ def _design_stage(*, scorecard_evaluation: dict[str, Any] | None, repair: dict[s
     return _stage("design", "Design", PASS, summary, query_failures=0)
 
 
-def _parity_stage(parity: dict[str, Any] | None, source: str) -> dict[str, Any]:
-    """The Parity stage from a number check against the extract, or not run without one."""
-    if not parity:
+def missing_extracts(source_summary: dict[str, Any] | None) -> dict[str, list[str]]:
+    """The group's datasources without an extract to compare with, from its source summary: `live` ones have none
+    (a live connection), `not_uploaded` ones have one in Tableau that this upload does not include."""
+    gaps: dict[str, list[str]] = {"live": [], "not_uploaded": []}
+    for datasource in (source_summary or {}).get("datasources") or []:
+        origin = datasource.get("extract_origin") or {}
+        name = str(datasource.get("datasource_name") or datasource.get("datasource_id") or "")
+        if origin.get("kind") == "LIVE":
+            gaps["live"].append(name)
+        elif origin.get("kind") and not origin.get("extract_in_upload"):
+            gaps["not_uploaded"].append(name)
+    return gaps
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _no_numbers_stage(source: str, gaps: dict[str, list[str]] | None) -> dict[str, Any]:
+    """Parity when no number check ran: what to upload, or why there is nothing to compare with."""
+    live, not_uploaded = (gaps or {}).get("live") or [], (gaps or {}).get("not_uploaded") or []
+    if not_uploaded:
+        also = f" {_listed(live)} {'uses' if len(live) == 1 else 'use'} a live connection, so has no extract." if live else ""
         return _stage(
             "parity", "Parity", NOT_RUN,
-            f"Numbers have not been compared with {source}.",
-            "Run the number check; it needs the TDSX or TWBX with its extract.",
+            f"Numbers have not been compared with {source}: this upload does not include the extract of "
+            f"{_listed(not_uploaded)}.{also}",
+            "Upload the TDSX or TWBX with its extract.",
         )
+    if live:
+        return _stage(
+            "parity", "Parity", NOT_RUN,
+            f"Numbers can't be compared with {source}: {_listed(live)} {'uses' if len(live) == 1 else 'use'} a live "
+            "connection, so there is no extract to compare with.",
+            "Sign off to accept the numbers unchecked.",
+            live_connection=True,
+        )
+    return _stage(
+        "parity", "Parity", NOT_RUN,
+        f"Numbers have not been compared with {source}.",
+        "Run the number check; it needs the TDSX or TWBX with its extract.",
+    )
+
+
+def _parity_stage(
+    parity: dict[str, Any] | None, source: str, gaps: dict[str, list[str]] | None = None
+) -> dict[str, Any]:
+    """The Parity stage from a number check against the extract, or not run without one."""
+    if not parity:
+        return _no_numbers_stage(source, gaps)
     summary = parity.get("summary") or {}
     compared, total = summary.get("compared_count", 0), summary.get("measure_count", 0)
     outcomes = parity.get("outcomes") or []
@@ -295,8 +337,10 @@ def build_gate(
     review_actions: list[dict[str, Any]],
     source: str = "Tableau",
     parity: dict[str, Any] | None = None,
+    extract_gaps: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """source is the display name of the BI tool; parity is the number check result, when it ran."""
+    """source is the display name of the BI tool; parity is the number check result, when it ran; extract_gaps
+    (missing_extracts) says why no numbers could be compared, when none were."""
     coverage = repair.get("coverage_after") or {}
     stages = [
         _translation_stage(
@@ -309,7 +353,7 @@ def build_gate(
         ),
         _contract_stage(metric_view=metric_view, group_mapping=group_mapping),
         _design_stage(scorecard_evaluation=scorecard_evaluation, repair=repair, review_actions=review_actions),
-        _parity_stage(parity, source),
+        _parity_stage(parity, source, extract_gaps),
         _stage(
             "performance", "Performance", NOT_RUN, "Not measured yet.",
             "Time the Metric View with the dashboard's real queries.",
@@ -338,7 +382,11 @@ def build_gate(
             next_stage = next(stage for stage in stages if stage["key"] == "performance")
         else:
             status = "READY_FOR_PARITY"
-            headline = f"Checks pass. Next: compare numbers with {source}."
+            headline = (
+                f"Checks pass. Numbers can't be compared with {source} (live connection). Next: sign-off."
+                if parity_stage.get("live_connection")
+                else f"Checks pass. Next: compare numbers with {source}."
+            )
             next_stage = parity_stage
     return {
         "schema_version": "1.0",
