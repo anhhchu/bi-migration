@@ -257,6 +257,12 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
         "datasource_name": datasource_ir.get("datasource_name"),
         "file_name": Path(str(datasource_ir.get("source_path") or "")).name,
         "tables": tables,
+        # The name people gave a column in Tableau, by its column name, for step 2 to show beside it.
+        "captions": {
+            str(field["remote_name"]): str(field["caption"])
+            for field in datasource_ir.get("fields") or []
+            if field.get("kind") == "physical" and field.get("remote_name") and field.get("caption")
+        },
     }
 
 
@@ -441,6 +447,11 @@ def match_datasource(
         "datasource_name": datasource.name,
         "column_count": len(all_columns),
         "column_names": sorted((datasource.labels[words] for words in all_columns), key=str.casefold),
+        "column_captions": {
+            label: caption
+            for label in (datasource.labels[words] for words in all_columns)
+            if (caption := (columns.get("captions") or {}).get(label))
+        },
         "tables": [],
         "alternatives": [],
     }
@@ -895,6 +906,7 @@ def table_match_summary(internal_root: str | Path) -> list[dict[str, Any]]:
             "coverage": match.get("coverage"),
             "column_count": match.get("column_count"),
             "column_names": match.get("column_names") or [],
+            "column_captions": match.get("column_captions") or {},
             "covered_count": match.get("covered_count"),
             "tables": [
                 {

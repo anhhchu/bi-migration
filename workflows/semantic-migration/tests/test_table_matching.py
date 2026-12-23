@@ -767,3 +767,21 @@ def test_a_mapping_row_with_a_schema_pairs_only_with_that_schemas_table(tmp_path
     assert _mapping_targets(by_schema, sales)[1] == []
     assert _mapping_targets(by_schema, purchasing)[1] == ["main.purchasing.orders"]
     assert _mapping_targets(bare, sales)[1] == _mapping_targets(bare, purchasing)[1] == ["main.any.orders"]
+
+
+def test_each_column_keeps_the_caption_people_gave_it_in_tableau():
+    ir = {
+        "datasource_id": "d1",
+        "datasource_name": "Sales",
+        "connections": [],
+        "relations": [{"relation_id": "r1", "relation_type": "table", "name": "Orders", "table": "[dbo].[Orders]"}],
+        "fields": [
+            {"kind": "physical", "remote_name": "sales_amt", "caption": "Sales Amount", "relation_name": "Orders"},
+            {"kind": "physical", "remote_name": "region", "caption": None, "relation_name": "Orders"},
+        ],
+    }
+    columns = datasource_columns(ir)
+    match = match_datasource(columns, by_name(table("main.sales", "orders", "sales_amt", "region")))
+
+    assert columns["captions"] == {"sales_amt": "Sales Amount"}
+    assert match["column_captions"] == {"sales_amt": "Sales Amount"}

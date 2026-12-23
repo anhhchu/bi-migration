@@ -36,6 +36,8 @@ export type DatasourceChoice = {
   columnCount: number;
   coveredCount: number;
   columnNames: string[];
+  // The name people gave a column in Tableau, by column name, where it differs.
+  columnCaptions: Record<string, string>;
   proposed: TableEvidence[];
   candidates: TableEvidence[];
   fromMapping: boolean;
@@ -175,17 +177,31 @@ function StatePill({ state }: { state: ChoiceState }) {
 }
 
 /** Column names in a sentence, each set apart from the words around it. */
-function ColumnNames({ columns, missing = false }: { columns: string[]; missing?: boolean }) {
+function ColumnNames({
+  columns,
+  captions = {},
+  missing = false,
+}: {
+  columns: string[];
+  captions?: Record<string, string>;
+  missing?: boolean;
+}) {
   return (
     <>
       {columns.map((column, index) => (
         <span key={column}>
           {index ? ', ' : ''}
           <code className={missing ? 'column-name column-name--missing' : 'column-name'}>{column}</code>
+          <ColumnCaption caption={captions[column]} />
         </span>
       ))}
     </>
   );
+}
+
+/** The name people gave the column in Tableau, beside its column name, when they gave one. */
+function ColumnCaption({ caption }: { caption?: string }) {
+  return caption ? <span className="column-caption"> ({caption})</span> : null;
 }
 
 /**
@@ -220,6 +236,7 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
                     <span key={column}>
                       {index ? ', ' : ''}
                       <code className="column-name">{column}</code>
+                      <ColumnCaption caption={item.columnCaptions[column]} />
                       {paired[column] ? (
                         <>
                           {' '}
@@ -243,8 +260,8 @@ function ColumnsDetail({ item, evidence }: { item: DatasourceChoice; evidence: M
         missing.length ? (
           <p>
             <strong>No Databricks column with the same name ({missing.length}):</strong>{' '}
-            <ColumnNames columns={missing} missing />. Genie Code matches them when it builds the Metric View. To choose
-            the column yourself, add a line to your table list, for example{' '}
+            <ColumnNames columns={missing} captions={item.columnCaptions} missing />. Genie Code matches them when it
+            builds the Metric View. To choose the column yourself, add a line to your table list, for example{' '}
             <code className="column-name">
               {missing[0]}: {item.tables[0] ?? 'catalog.schema.table'}.&lt;column&gt;
             </code>

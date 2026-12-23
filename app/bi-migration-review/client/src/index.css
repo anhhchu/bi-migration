@@ -2893,6 +2893,10 @@ button,
   border-style: dashed;
 }
 
+.column-caption {
+  color: var(--muted-foreground);
+}
+
 /* A datasource's custom SQL as Tableau shows it, read-only, under its row. */
 .custom-sql-detail {
   display: grid;

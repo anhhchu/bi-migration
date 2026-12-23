@@ -56,7 +56,7 @@ renamed_columns:
 
 Part 3 of the table list. Add a line when a Databricks column's name does not say which source column it holds (`Sales` kept as `net_amount_usd`), so that table matching would not find it by name. Write the source column first, then the Databricks column's full name, `catalog.schema.table.column`; any separator works.
 
-**Source column** means the remote field name: the original column name coming from the underlying database or data source. It is the name before anything renames it: a person's name for the field in Tableau, Tableau's "(table)" suffix, or `AS` in custom SQL.
+**Source column** means the remote field name: the original column name coming from the underlying database or data source. It is the name before anything renames it: a person's name for the field in Tableau, Tableau's "(table)" suffix, or `AS` in custom SQL. Step 2 lists columns by this name, with the name people gave the field in Tableau beside it in brackets.
 
 | Tableau shows | Why it differs | Source column to write |
 |---|---|---|

@@ -55,6 +55,8 @@ export type TableMatch = {
   covered_count?: number;
   // Every Tableau column of the datasource (runs proposed before it was recorded have none).
   column_names?: string[];
+  // The name people gave a column in Tableau, by column name, where it differs (newer runs only).
+  column_captions?: Record<string, string>;
   tables?: TableEvidence[];
   alternatives?: string[];
   candidates?: TableEvidence[];
@@ -109,6 +111,7 @@ export type DatasourceChoice = {
   columnCount: number;
   coveredCount: number;
   columnNames: string[];
+  columnCaptions: Record<string, string>;
   // The tables the Propose run found, and other listed tables with the datasource's columns, most first.
   proposed: TableEvidence[];
   candidates: TableEvidence[];
@@ -431,6 +434,7 @@ function datasourceChoice(
     columnCount: match.column_count ?? 0,
     coveredCount: match.covered_count ?? 0,
     columnNames: match.column_names ?? [],
+    columnCaptions: match.column_captions ?? {},
     proposed,
     candidates: match.candidates ?? [],
     fromMapping: Boolean(match.detailed_mapping_tables?.length),
@@ -682,6 +686,7 @@ export type MatchEvidence = {
   datasources?: Array<{
     datasource_id: string;
     column_names?: string[];
+    column_captions?: Record<string, string>;
     tables?: Array<{ table: string; columns?: string[] }>;
   }>;
 };
@@ -699,6 +704,7 @@ export function withColumnDetail(matches: TableMatch[], evidence: MatchEvidence 
     return {
       ...match,
       column_names: match.column_names?.length ? match.column_names : (full.column_names ?? []),
+      column_captions: match.column_captions ?? full.column_captions,
       tables: (match.tables ?? []).map((table) =>
         table.found_columns ? table : { ...table, found_columns: found.get(table.table) ?? [] }
       ),

@@ -188,6 +188,20 @@ describe('column detail', () => {
     expect(detailed.tables?.[0].found_columns).toEqual(['Order ID']);
     expect(withColumnDetail([matches[1]], null)).toEqual([matches[1]]);
   });
+
+  it('carries the captions people gave columns in Tableau to step 2', () => {
+    const [detailed] = withColumnDetail([matches[1]], {
+      datasources: [{ datasource_id: 'ds-orders', column_captions: { sales_amt: 'Sales Amount' } }],
+    });
+    const view = buildTableChoices({
+      groups,
+      matches: [{ ...matches[0] }, detailed, matches[2]],
+      decisions: parseTableDecisions(null),
+    });
+
+    const orders = view.groups.flatMap((group) => group.datasources).find((item) => item.datasourceId === 'ds-orders');
+    expect(orders?.columnCaptions).toEqual({ sales_amt: 'Sales Amount' });
+  });
 });
 
 describe('custom SQL', () => {
