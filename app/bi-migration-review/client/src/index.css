@@ -172,9 +172,6 @@ button,
   gap: var(--db-space-xl);
   align-items: start;
 }
-.app-body--wide {
-  grid-template-columns: minmax(0, 1fr);
-}
 .workflow-sidebar {
   position: sticky;
   top: var(--db-space-lg);

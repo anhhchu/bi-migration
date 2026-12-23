@@ -797,17 +797,20 @@ function MetricViewName({ fullName, exists = true }: { fullName?: string | null;
 }
 
 export default function App() {
-  const [view, setView] = useState<'home' | 'upload' | 'semantic' | 'runs'>(() => {
-    const requestedView = new URLSearchParams(window.location.search).get('view');
-    return requestedView === 'upload' || requestedView === 'semantic' || requestedView === 'runs'
-      ? requestedView
-      : 'home';
-  });
+  // Older links to the previous runs page (?view=runs) open step 3, which lists every run.
+  const requestedView = new URLSearchParams(window.location.search).get('view');
+  const [view, setView] = useState<'home' | 'upload' | 'semantic'>(() =>
+    requestedView === 'upload'
+      ? 'upload'
+      : requestedView === 'semantic' || requestedView === 'runs'
+        ? 'semantic'
+        : 'home'
+  );
   const [semanticRunStatus, setSemanticRunStatus] = useState<string | null>(null);
   // Which run the run browser should select when a step is opened (nonce re-applies the same request).
   const [runFocus, setRunFocus] = useState<RunFocus>({ nonce: 0 });
   // The step a user opened decides what is shown; run status only marks steps as done.
-  const [semanticStepView, setSemanticStepView] = useState<2 | 3>(2);
+  const [semanticStepView, setSemanticStepView] = useState<2 | 3>(requestedView === 'runs' ? 3 : 2);
   const semanticStep = view === 'upload' ? 1 : semanticStepView;
   const selectedRunApproved = Boolean(semanticRunStatus && !PENDING_APPROVAL_STATUSES.has(semanticRunStatus));
   // Approving moves the user forward once; they can still go back to step 2.
@@ -817,27 +820,22 @@ export default function App() {
     if (semanticRunStatus === 'MIGRATION_SUBMITTED') setSemanticStepView(3);
   }
   const pageIntro =
-    view === 'runs'
+    semanticStep === 1
       ? {
-          title: 'Previous semantic migrations',
-          description: 'Reopen any run, select a semantic group, and review migration and repair evidence.',
+          title: 'Propose semantic groups',
+          description:
+            'Provide Tableau datasources and a table list. The workflow groups them into semantic domains and finds their Databricks tables for your review; nothing is created yet.',
         }
-      : semanticStep === 1
+      : semanticStep === 2
         ? {
-            title: 'Propose semantic groups',
+            title: 'Approve and migrate',
             description:
-              'Provide Tableau datasources and a table list. The workflow groups them into semantic domains and finds their Databricks tables for your review; nothing is created yet.',
+              'Check each proposed group, then approve. Approval starts one candidate Metric View build per group.',
           }
-        : semanticStep === 2
-          ? {
-              title: 'Approve and migrate',
-              description:
-                'Check each proposed group, then approve. Approval starts one candidate Metric View build per group.',
-            }
-          : {
-              title: 'Review Metric Views',
-              description: 'Inspect each candidate Metric View, its evaluation gates, and automatic repair results.',
-            };
+        : {
+            title: 'Review Metric Views',
+            description: 'Inspect each candidate Metric View, its evaluation gates, and automatic repair results.',
+          };
   const [sessionUser, setSessionUser] = useState<{ displayName: string; userName: string } | null>(null);
   const [openDocument, setOpenDocument] = useState<AppDocument | null>(null);
 
@@ -887,25 +885,16 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={
-                view !== 'runs' && view !== 'home' ? 'app-primary-tab app-primary-tab--active' : 'app-primary-tab'
-              }
+              className={view !== 'home' ? 'app-primary-tab app-primary-tab--active' : 'app-primary-tab'}
               onClick={() => setView('upload')}
             >
               Migration
             </button>
-            <button
-              type="button"
-              className={view === 'runs' ? 'app-primary-tab app-primary-tab--active' : 'app-primary-tab'}
-              onClick={() => setView('runs')}
-            >
-              Previous runs
-            </button>
           </div>
         </nav>
 
-        <div className={view === 'runs' ? 'app-body app-body--wide' : 'app-body'}>
-          {view !== 'runs' && view !== 'home' ? (
+        <div className="app-body">
+          {view !== 'home' ? (
             <aside className="workflow-sidebar">
               <p className="workflow-sidebar__label">Migration workflow</p>
               <nav aria-label="Semantic model migration steps">
@@ -944,18 +933,10 @@ export default function App() {
 
           <main className="review-main">
             {view === 'home' ? (
-              <HomePage
-                onStart={(option) => {
-                  if (option === 'runs') {
-                    setView('runs');
-                    return;
-                  }
-                  setView('upload');
-                }}
-              />
+              <HomePage onStart={() => setView('upload')} />
             ) : (
               <section className="page-intro">
-                {view !== 'runs' ? <p className="page-intro__step">Step {semanticStep} of 3</p> : null}
+                <p className="page-intro__step">Step {semanticStep} of 3</p>
                 <h2>{pageIntro.title}</h2>
                 <p>{pageIntro.description}</p>
               </section>
@@ -971,12 +952,12 @@ export default function App() {
                 }}
               />
             ) : null}
-            {view === 'runs' || view === 'semantic' ? (
+            {view === 'semantic' ? (
               <SemanticRunBrowser
                 sessionUser={sessionUser}
-                focus={view === 'semantic' ? runFocus : undefined}
-                stage={view === 'semantic' ? semanticStepView : 3}
-                onSelectedRunStatusChange={view === 'semantic' ? setSemanticRunStatus : undefined}
+                focus={runFocus}
+                stage={semanticStepView}
+                onSelectedRunStatusChange={setSemanticRunStatus}
               />
             ) : null}
           </main>

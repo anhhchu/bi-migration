@@ -1,10 +1,8 @@
-import { ArrowRight, History, Layers3 } from 'lucide-react';
+import { ArrowRight, Layers3 } from 'lucide-react';
 import { Button } from '@databricks/appkit-ui/react';
 
-type StartOption = 'semantic' | 'runs';
-
 const OPTIONS: Array<{
-  key: StartOption;
+  key: string;
   title: string;
   body: string;
   action: string;
@@ -18,13 +16,6 @@ const OPTIONS: Array<{
     action: 'Start',
     icon: Layers3,
     primary: true,
-  },
-  {
-    key: 'runs',
-    title: 'Review previous runs',
-    body: 'Reopen a run to approve groups, answer review questions, or check Metric View results.',
-    action: 'Open runs',
-    icon: History,
   },
 ];
 
@@ -155,7 +146,7 @@ const NUMBER_CHECK = {
   use: 'Matching numbers count more than any other check, and a repair that makes a matching measure stop matching is undone.',
 };
 
-export function HomePage({ onStart }: { onStart: (option: StartOption) => void }) {
+export function HomePage({ onStart }: { onStart: () => void }) {
   return (
     <div className="home">
       <section className="home-hero">
@@ -171,7 +162,7 @@ export function HomePage({ onStart }: { onStart: (option: StartOption) => void }
               <Icon className="size-5" aria-hidden="true" />
               <h4>{title}</h4>
               <p>{body}</p>
-              <Button variant={primary ? 'default' : 'outline'} onClick={() => onStart(key)}>
+              <Button variant={primary ? 'default' : 'outline'} onClick={onStart}>
                 {action} <ArrowRight className="size-4" aria-hidden="true" />
               </Button>
             </article>

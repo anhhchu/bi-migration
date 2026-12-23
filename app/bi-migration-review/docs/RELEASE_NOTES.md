@@ -4,6 +4,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 
 ## Unreleased
 
+- The Previous runs tab and its Home page card are gone: step 3, Review Metric Views, lists every run. Older links to the previous runs page open step 3.
 - A renamed column your table list pairs for one datasource is paired for every datasource that reads the same table. Before, a datasource-scoped line (`Billing Export / Usage Day: …`) left the same column unpaired in another datasource on that table.
 - Step 2 shows the name people gave each column in Tableau beside its column name, for Propose runs from this version on.
 - In Tableau's relationship model, a field from custom SQL is now matched with that SQL, also when Tableau files the field under the SQL's internal ID. Before, its column looked like it came from another table, so a renamed column there wasn't paired.
