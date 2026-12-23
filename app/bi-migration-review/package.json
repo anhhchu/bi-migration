@@ -20,7 +20,7 @@
     "clean": "rm -rf client/dist dist build node_modules",
     "prebuild": "npm run sync && appkit generate-types --wait",
     "predev": "npm run sync && npm run typegen",
-    "sync": "appkit plugin sync --write --silent",
+    "sync": "appkit plugin sync --write --silent --require-plugins server,files,jobs",
     "typegen": "appkit generate-types",
     "setup": "appkit setup --write"
   },
