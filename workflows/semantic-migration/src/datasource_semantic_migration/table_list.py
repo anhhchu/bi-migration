@@ -332,6 +332,8 @@ def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> 
         if _words(column).strip()
     ]
     pairs = []
+    # Pairs a line narrows to a datasource or one of its tables, with the Tableau table their column is in.
+    narrowed: list[tuple[dict[str, Any], str]] = []
     for line in checked["lines"]:
         targets = [split_column(name) for kind, name in line["names"] if kind == "column"]
         if len(targets) != 1:
@@ -359,18 +361,60 @@ def pair_columns(checked: dict[str, Any], datasources: list[dict[str, Any]]) -> 
                 continue
             if table_scope and (item["datasource_id"], item["table"]) not in table_scope:
                 continue
-            pairs.append(
-                {
-                    **_place(line),
-                    "datasource_id": item["datasource_id"],
-                    "table": item["table"] if table_scope else None,
-                    "column": item["column"],
-                    "target_table": target_table,
-                    "target_column": target_column,
-                }
-            )
+            pair = {
+                **_place(line),
+                "datasource_id": item["datasource_id"],
+                "table": item["table"] if table_scope else None,
+                "column": item["column"],
+                "target_table": target_table,
+                "target_column": target_column,
+            }
+            pairs.append(pair)
+            if datasource_scope or table_scope:
+                narrowed.append((pair, item["table"]))
     unique = {(pair["datasource_id"], pair["table"], pair["column"].casefold()): pair for pair in pairs}
-    return list(unique.values())
+    return list(unique.values()) + _same_table_pairs(narrowed, pairs, columns, datasources)
+
+
+def _same_table_pairs(
+    narrowed: list[tuple[dict[str, Any], str]],
+    pairs: list[dict[str, Any]],
+    columns: list[dict[str, Any]],
+    datasources: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """A source column is one physical column: a pair a line narrows to one datasource also holds for every other
+    datasource with that column in the same physical table (``table_matching.table_identity``), unless a line pairs
+    that column for that datasource itself."""
+    identity = {
+        (item["datasource_id"], table["name"]): table.get("identity")
+        for item in datasources
+        for table in item["tables"].values()
+    }
+    paired = {(pair["datasource_id"], pair["column"].casefold()) for pair in pairs}
+    shared: dict[tuple[str, str], dict[str, Any]] = {}
+    for pair, table in narrowed:
+        source = identity.get((pair["datasource_id"], table))
+        if not source:
+            continue
+        for column in columns:
+            key = (column["datasource_id"], column["column"].casefold())
+            if (
+                column["datasource_id"] == pair["datasource_id"]
+                or key in paired
+                or identity.get((column["datasource_id"], column["table"])) != source
+                or column["words"] != _words(pair["column"])
+            ):
+                continue
+            shared.setdefault(
+                key,
+                {
+                    **pair,
+                    "datasource_id": column["datasource_id"],
+                    "table": column["table"] if pair["table"] else None,
+                    "column": column["column"],
+                },
+            )
+    return list(shared.values())
 
 
 def _longest(text: str, columns: list[dict[str, Any]]) -> list[dict[str, Any]]:

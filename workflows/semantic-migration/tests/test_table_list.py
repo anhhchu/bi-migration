@@ -349,3 +349,34 @@ def test_a_renamed_column_line_names_the_source_column_and_may_name_its_table_by
     assert [(pair["table"], pair["column"], pair["target_column"]) for pair in pairs] == [
         ("SalesDW.sales.OrderLine", "NetAmountUSD", "net_amount_usd"),
     ]
+
+
+def test_a_pair_narrowed_to_one_datasource_holds_for_others_on_the_same_physical_table(tmp_path):
+    from datasource_semantic_migration.table_list import pair_columns
+
+    def usage(datasource_id, name, identity):
+        return {"datasource_id": datasource_id, "datasource_name": name, "file_name": f"{name}.tds",
+                "tables": {"usage_export": {"name": "usage_export", "columns": ["Usage Day", "Units"],
+                                            "schemas": [], "identity": identity}}}
+
+    datasources = [
+        usage("ds-billing", "Billing Export", "srv|finance|finance.usage_export"),
+        usage("ds-regional", "Regional Usage", "srv|finance|finance.usage_export"),
+        usage("ds-other", "Other Usage", "srv|archive|finance.usage_export"),
+    ]
+    lines = "Billing Export / Usage Day: main.sales.orders.order_dt\n"
+    pairs = pair_columns(checked_with_columns(tmp_path, lines), datasources)
+
+    # One source column of one physical table: Regional Usage reads it too; Other Usage reads another database's table.
+    assert sorted((pair["datasource_id"], pair["column"], pair["target_column"]) for pair in pairs) == [
+        ("ds-billing", "Usage Day", "order_dt"),
+        ("ds-regional", "Usage Day", "order_dt"),
+    ]
+
+    # A line for that datasource itself wins.
+    lines += "Regional Usage / Usage Day: main.sales.orders.net_amount_usd\n"
+    pairs = pair_columns(checked_with_columns(tmp_path, lines), datasources)
+    assert sorted((pair["datasource_id"], pair["target_column"]) for pair in pairs) == [
+        ("ds-billing", "order_dt"),
+        ("ds-regional", "net_amount_usd"),
+    ]

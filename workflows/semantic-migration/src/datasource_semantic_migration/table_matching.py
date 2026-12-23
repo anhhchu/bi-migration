@@ -163,7 +163,22 @@ def table_metadata(table: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
-def _sql_tables(relation: dict[str, Any], server: str | None = None) -> list[dict[str, Any]]:
+def table_identity(server: str | None, database: str | None, table: str | None) -> str | None:
+    """The physical table a Tableau table reads: server, database, and schema.table, the same for a plain Tableau
+    table ([dbo].[Orders] on database SalesDW) and a table custom SQL reads (SalesDW.dbo.Orders). None when neither
+    the server nor the database is known, so two unknown Orders tables are never taken for one."""
+    parts = [part.strip().strip("[]`\"") for part in str(table or "").split(".") if part.strip()]
+    if not parts:
+        return None
+    database = parts[-3] if len(parts) >= 3 else (database or "")
+    # A file's path is its author's local path; its name is what is the same for everyone.
+    database = re.split(r"[\\/]", database)[-1]
+    if not (server or database):
+        return None
+    return "|".join((server or "", database, ".".join(parts[-2:]))).casefold()
+
+
+def _sql_tables(relation: dict[str, Any], server: str | None = None, database: str | None = None) -> list[dict[str, Any]]:
     """The tables a readable custom SQL relation reads, each with the columns the SQL reads from it (CUSTOM-SQL-PLAN
     section 5): under their names in that table, not under the SQL's output names, also through temp tables."""
     read = relation.get("custom_sql_read") or {}
@@ -188,6 +203,7 @@ def _sql_tables(relation: dict[str, Any], server: str | None = None) -> list[dic
                 "names": list(dict.fromkeys([table, ".".join(parts[-2:]), parts[-1]])),
                 "columns": list(columns.get(table) or []),
                 "schemas": parts[:-1],
+                "identity": table_identity(server, database, table),
                 "custom_sql": {
                     "relation": relation.get("name"),
                     "dialect": read.get("dialect"),
@@ -210,13 +226,14 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
     read_through_sql: set[str] = set()
     connections = {item.get("name"): item for item in datasource_ir.get("connections") or [] if item.get("name")}
     servers = {name: (item.get("attributes") or {}).get("server") for name, item in connections.items()}
+    databases = {name: (item.get("attributes") or {}).get("dbname") for name, item in connections.items()}
     relations = datasource_ir.get("relations") or []
     # Tableau's extract keeps a copy of the datasource's columns under their field names (relation Extract, read
     # from no connection or the extract's). For custom SQL those are the SQL's output names, so they are left out.
     reads_sql = any(_sql_tables(relation) for relation in relations)
     extract_copies: set[str] = set()
     for relation in relations:
-        sql_tables = _sql_tables(relation, servers.get(relation.get("connection")))
+        sql_tables = _sql_tables(relation, servers.get(relation.get("connection")), databases.get(relation.get("connection")))
         if sql_tables:
             read_through_sql.add(_relation_name(relation.get("name")))
             for item in sql_tables:
@@ -235,7 +252,17 @@ def datasource_columns(datasource_ir: dict[str, Any]) -> dict[str, Any]:
             extract_copies.add(key)
             continue
         entry = tables.setdefault(
-            key, {"name": str(relation.get("name") or relation.get("table")), "columns": [], "schemas": []}
+            key,
+            {
+                "name": str(relation.get("name") or relation.get("table")),
+                "columns": [],
+                "schemas": [],
+                "identity": table_identity(
+                    servers.get(relation.get("connection")),
+                    databases.get(relation.get("connection")),
+                    relation.get("table") or relation.get("name"),
+                ),
+            },
         )
         entry["columns"].extend(str(column.get("name")) for column in relation.get("columns") or [] if column.get("name"))
         attributes = relation.get("attributes") or {}

@@ -5,6 +5,7 @@ Decisions still in force, with the reason where one was given. Change a line whe
 ## Inputs
 
 - **A table list file is required, in any wording** (txt, csv, yaml, json), with a short example on the Upload page and no text box in the App.
+- **A table list pair is about the source table's column**, so it holds for every datasource that reads that table (same server and database); a name in front of the column only says which table is meant.
 - **Code reads the table list, not Genie Code**, so the result is repeatable: names are checked in Unity Catalog and in the uploaded files. The raw text still goes to Genie Code as notes.
 - **Each folder of inputs gets its own Propose run.** Volume files are never copied or combined to make one run.
 
