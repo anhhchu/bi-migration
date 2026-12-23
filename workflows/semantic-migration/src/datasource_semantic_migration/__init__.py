@@ -1,6 +1,6 @@
 """Datasource semantic migration workflow package."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .config import WorkflowConfig, load_workflow_config
 from .sources.tableau.discovery import discover_inputs
