@@ -1,4 +1,4 @@
-import { createApp, files, getExecutionContext, jobs, server } from '@databricks/appkit';
+import { createApp, getExecutionContext } from '@databricks/appkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -36,7 +36,8 @@ import {
   type TableMatch,
   type UnplacedMember,
 } from './table-choices';
-import { approvalRuns, migrationJobParams, type GroupingApproval } from './approval-runs';
+import { approvalRuns, type GroupingApproval } from './approval-runs';
+import { appPlugins } from './plugins';
 import { migrationInputsRoot, processingStatus } from './processing-run';
 import { BUSINESS_QUESTIONS_DROPPED_FILE, questionsToShow, withDropped } from './business-questions';
 import { GENIE_AGENT_FILE, parseGenieAgent } from './genie-agent';
@@ -120,71 +121,7 @@ function workspaceRunUrl(jobId: string | undefined, runId: number | null) {
 }
 
 await createApp({
-  plugins: [
-    server(),
-    files({
-      maxUploadSize: 100 * 1024 * 1024,
-      volumes: {
-        files: {
-          auth: 'on-behalf-of-user',
-          policy: files.policy.allowAll(),
-        },
-      },
-    }),
-    jobs({
-      jobs: {
-        semantic_proposal: {
-          params: z.object({
-            // One input folder holding datasources/ and mappings/, or the two paths separately.
-            job_parameters: z.union([
-              z.object({ input_volume_path: z.string().startsWith('/Volumes/'), migration_name: z.string() }),
-              z.object({
-                datasources_path: z.string().startsWith('/Volumes/'),
-                mappings_path: z.string().startsWith('/Volumes/'),
-                migration_name: z.string(),
-              }),
-            ]),
-          }),
-        },
-        semantic_migration: { params: migrationJobParams },
-        // "Rebuild this group": build one group's Metric View again from its (changed) mapping.
-        semantic_group: {
-          params: z.object({
-            job_parameters: z.object({
-              workflow_run_id: z.string().min(1),
-              semantic_groups_index_path: z.string().startsWith('/Volumes/'),
-              group_selector: z.string().min(1),
-            }),
-          }),
-        },
-        // After a decision is saved: rebuild that group's reports from saved files (no SQL, no Genie).
-        semantic_report_refresh: {
-          params: z.object({
-            job_parameters: z.object({ group_path: z.string().startsWith('/Volumes/') }),
-          }),
-        },
-        // "Create Genie Agent": one group's development Genie Agent on its Metric View, with its business questions.
-        semantic_genie_agent: {
-          params: z.object({
-            job_parameters: z.object({
-              group_path: z.string().startsWith('/Volumes/'),
-              requested_by: z.string(),
-            }),
-          }),
-        },
-        // "Repair and recheck": applies people's decisions to one group's Metric View, then checks its numbers.
-        semantic_repair: {
-          params: z.object({
-            job_parameters: z.object({
-              group_path: z.string().startsWith('/Volumes/'),
-              mode: z.literal('decisions'),
-              requested_by: z.string(),
-            }),
-          }),
-        },
-      },
-    }),
-  ],
+  plugins: appPlugins(),
   onPluginsReady(appkit) {
     appkit.server.extend((app) => {
       // Local development only: REPORT_PREVIEW_DIR holds reports built with local code (same /Volumes/... paths

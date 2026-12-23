@@ -56,7 +56,7 @@ Update docs in the same commit as the code. Describe what the code does now: no 
 
 **Plans.** Work with several phases or sessions gets a `PLAN.md` at the repository root of its branch: goal, design, phases (`[x]` with the commit), decisions, open items, test plan. Delete it in the merge, after moving its decisions to `DECISIONS.md` and settling each open item: fix it, add it to "Current limits", or drop it.
 
-**Issues.** Open GitHub issues only for large features not built yet, such as a new BI tool or dashboard migration; never for small items or the steps of a feature.
+**Issues.** Open GitHub issues only for large features not built yet, such as a new BI tool or dashboard migration, and for bugs (label `bug`) that can't be fixed right away or that someone else reports; never for small items or the steps of a feature.
 
 **Keep it short.**
 
@@ -83,6 +83,15 @@ To release from `main`:
 3. Run both test suites and `npm run build`. The tests check that the three versions agree and that the release notes start with this version.
 4. Commit `Release vX.Y.Z` and tag that commit: `git tag -a vX.Y.Z -m "Release vX.Y.Z"`. Push the commit and the tag only when the user asks: `git push origin main vX.Y.Z`.
 5. Deploy that commit (`scripts/install.py`, or the workflow `deploy.py` and then `scripts/deploy.py --component app`). Tag only commits that were tested and deployed.
+
+## Bug Fixes
+
+1. **Restore first.** When the App or a Job is broken for everyone, redeploy the last release tag (`git checkout vX.Y.Z`, then the deploy scripts); fix after.
+2. **Branch** `fix/<short-name>` off `main`, or off the last release tag when `main` holds unreleased features; merge the fix back into `main` after its release.
+3. **Test first:** a test that reproduces the bug fails before the fix and passes after. Rebuild a customer file's shape in the test; never copy the file.
+4. **Docs:** one release note line (what was wrong, what users see now); the Home page or a guide only if it describes the wrong behavior. No `PLAN.md`.
+5. **Check:** both test suites and `npm run build`; one live run only when the bug is in Job behavior. Fix past reports with the report refresh, not by rerunning Jobs.
+6. **Release** a patch version (`major.minor.patch+1`) as in Releases, and deploy only what changed.
 
 ## Commit & Pull Request Guidelines
 
