@@ -205,6 +205,22 @@ def _object_graph(root: ElementTree.Element) -> ElementTree.Element | None:
     )
 
 
+def _resolve_object_ids(fields: list[dict[str, Any]], relations: list[dict[str, Any]]) -> None:
+    """Tableau's relationship model can file a field under its object's id (`CustomSQL_3217…`) instead of the
+    relation's name ("Custom SQL Query"); give such a field the name of the object's relation, so it is matched with
+    that relation. An object that is a join of several tables keeps the id: it doesn't say which table."""
+    names = {_clean_tableau_name(relation.get("name")).casefold() for relation in relations if relation.get("name")}
+    by_object = {
+        _clean_tableau_name(relation["object_id"]).casefold(): relation["name"]
+        for relation in relations
+        if relation.get("object_id") and relation.get("name") and relation.get("relation_type") != "join"
+    }
+    for field in fields:
+        filed_under = str(field.get("relation_name") or "").casefold()
+        if filed_under and filed_under not in names and filed_under in by_object:
+            field["relation_name"] = by_object[filed_under]
+
+
 def _parse_relations(root: ElementTree.Element) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     relations: list[dict[str, Any]] = []
     relationships: list[dict[str, Any]] = []
@@ -579,6 +595,7 @@ def parse_tableau_datasource(
     connections = _parse_connections(root)
     relations, relationships = _parse_relations(root)
     fields, calculations, parameters = _parse_fields_and_calculations(root)
+    _resolve_object_ids(fields, relations)
     _read_custom_sql(relations, connections, parameters)
     filters = _parse_filters(root)
     metadata = _parse_semantic_metadata(root)

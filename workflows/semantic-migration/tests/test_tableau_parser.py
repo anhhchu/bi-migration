@@ -254,3 +254,31 @@ def test_one_field_per_tableau_field_with_its_caption_and_the_extracts_copy_left
     assert fields["dbus"]["caption"] is None
     measures = {item["field_name"]: item["display_name"] for item in compile_metric_ir(ir)["measures"]}
     assert measures["usage_usd"] == "Usage USD" and measures["dbus"] == "dbus"
+
+
+def test_a_field_filed_under_its_objects_id_belongs_to_that_objects_custom_sql(tmp_path):
+    path = tmp_path / "Interactions.tds"
+    path.write_text(
+        f"""<?xml version='1.0' encoding='utf-8' ?>
+<datasource caption='Interactions'>
+  <connection class='federated'>
+    <named-connections><named-connection name='c1'><connection class='postgres' dbname='crm' /></named-connection></named-connections>
+    <metadata-records>{_record('country_code', 'CustomSQL_3217ABC')}{_record('region', 'region')}</metadata-records>
+  </connection>
+  <object-graph><objects>
+    <object caption='Custom SQL Query' id='CustomSQL_3217ABC'><properties context=''>
+      <relation connection='c1' name='Custom SQL Query' type='text'>SELECT c.country_code FROM public.country c</relation>
+    </properties></object>
+    <object caption='region' id='region_9F1'><properties context=''>
+      <relation connection='c1' name='region' table='[public].[region]' type='table' />
+    </properties></object>
+  </objects></object-graph>
+</datasource>
+""",
+        encoding="utf-8",
+    )
+
+    fields = {field["name"]: field for field in _parse(path)["fields"] if field["kind"] == "physical"}
+
+    assert fields["country_code"]["relation_name"] == "Custom SQL Query"
+    assert fields["region"]["relation_name"] == "region"

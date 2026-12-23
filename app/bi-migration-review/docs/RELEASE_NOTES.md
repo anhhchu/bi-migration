@@ -4,6 +4,7 @@ The newest release comes first. Each release has a version number (`major.minor.
 
 ## Unreleased
 
+- In Tableau's relationship model, a field from custom SQL is now matched with that SQL, also when Tableau files the field under the SQL's internal ID. Before, its column looked like it came from another table, so a renamed column there wasn't paired.
 - For a datasource on a live connection, step 3 says its numbers can't be compared with Tableau and that sign-off accepts them unchecked. Before, it asked for a `.tdsx` or `.twbx` extract that doesn't exist.
 - Dashboard migration is removed and will come back redesigned. Deploying this version deletes your dashboard migration Jobs from earlier versions; `scripts/deploy.py --dry-run` lists the ones it deletes through the Jobs API.
 - After an approval, the top of step 2 shows the whole run: how many Metric Views were built, how many datasources are in them, and how many you left out. The counts of datasources ready, tables to confirm, and datasources without a table show only while a group is still to build. Before, a run with every group built or left out showed 0 in every count.
